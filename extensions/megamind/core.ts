@@ -51,6 +51,9 @@ export type CoreItem = {
   id: string;
   kind: InboxKind;
   from: CoreFrom;
+  /** Proveniência opcional atribuída pelo hub, não pelo conteúdo do item. */
+  from_owner_id?: string;
+  from_via?: string;
   to?: string;
   body?: string;
   ask?: { title?: string; status?: string };
@@ -206,6 +209,8 @@ export function parseItem(value: unknown): CoreItem | undefined {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: `kind` acabou de ser conferido contra ITEM_KINDS.
     kind: kind as CoreItem["kind"],
     from: { ...optional(from, "kind"), ...optional(from, "handle"), ...optional(from, "label"), ...optional(from, "session_id"), ...optional(from, "project_id") },
+    ...optional(value, "from_owner_id"),
+    ...optional(value, "from_via"),
     ...optional(value, "to"),
     ...optional(value, "body"),
     ...(ask && (ask.title || ask.status) ? { ask } : {}),

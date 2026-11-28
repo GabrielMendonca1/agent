@@ -1,5 +1,5 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { blamesIdleField, CORE_V6, FIELD, LIMITS, OPEN_STATUS, rejectsIdleField, rejectsValidation, TOOL } from "./contract.ts";
 import { lastPromptPreview } from "./last-prompt.ts";
@@ -12,6 +12,7 @@ import {
   type CorePriority,
   type CoreSession,
   type HelloArgs,
+  type InboxBatch,
   type MegamindCore,
 } from "./core.ts";
 import {
@@ -179,6 +180,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let sessionCwd: string | undefined;
   /** Handle do dono desta sessão, como o `hello` o devolve. */
   let selfHandle: string | undefined;
+  // O caminho do enrollment distingue empresas, inclusive perfis custom.
+  const ownerByEnrollment = new Map<string, string>();
+  const itemEnrollment = new WeakMap<CoreItem, string>();
   let autoRegistering = false;
   let autoAttempt = 0;
   let bootstrapAttempt = 0;
@@ -224,6 +228,26 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   function inboxLabel(): string | undefined {
     const profile = megamindProfile();
     return profile.id === DEFAULT_COMPANY.id ? undefined : profile.label;
+  }
+
+  function enrollment(): string | undefined {
+    return megamindDisabled() ? undefined : resolve(configPath());
+  }
+
+  async function readScoped<T extends CoreItem[] | InboxBatch>(read: () => Promise<T>): Promise<T> {
+    const source = enrollment();
+    const generation = epoch;
+    const result = await read();
+    if (source !== undefined && generation === epoch && source === enrollment()) {
+      for (const item of Array.isArray(result) ? result : result.items) itemEnrollment.set(item, source);
+    }
+    return result;
+  }
+
+  function isOperatorItem(item: CoreItem): boolean {
+    if (item.from_via !== "oauth" || !item.from_owner_id) return false;
+    const source = itemEnrollment.get(item);
+    return source !== undefined && source === enrollment() && ownerByEnrollment.get(source) === item.from_owner_id;
   }
 
   /** Núcleo desta sessão (v6 ou adaptador v5), com o regime de ack junto. */
@@ -281,6 +305,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     priorityContext = undefined;
     currentPriority = undefined;
     selfHandle = undefined;
+    ownerByEnrollment.clear();
     eventsQuota = false;
     coreVersion = undefined;
     setConnection(undefined);
@@ -301,7 +326,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // memória do que já foi entregue, e o item voltaria duplicado.
     fetch: async (session_id, cursor, limit) => {
       const engine = await core(undefined, true);
-      return engine.readInbox ? engine.readInbox(session_id, cursor, limit) : engine.read(session_id, {});
+      return readScoped(() => engine.readInbox ? engine.readInbox(session_id, cursor, limit) : engine.read(session_id, {}));
     },
     ack: async (session_id, ids) => (await core()).ack(session_id, ids),
     get acknowledges() {
@@ -328,7 +353,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     },
     onDiscarded: (count) => pi.appendEntry("megamind-inbox-discarded", { count }),
     onDelivered: (item) => trackDelivered(item),
-    self: () => selfHandle,
+    isOperatorItem,
     megamind: () => inboxLabel(),
   });
 
@@ -547,21 +572,32 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
    */
   async function sayHello(current: Presence, options: { idle?: boolean } = {}): Promise<CoreHello> {
     const engine = await core();
+    async function helloForEnrollment(args: HelloArgs): Promise<CoreHello> {
+      const source = enrollment();
+      const generation = epoch;
+      const hello = await engine.hello(args);
+      if (source !== undefined && source === enrollment() && generation === epoch) {
+        const owner = text(resultRecord(hello.session)?.owner_id);
+        if (owner?.trim()) ownerByEnrollment.set(source, owner);
+        else ownerByEnrollment.delete(source);
+      }
+      return hello;
+    }
     // `last_prompt` só sai quando o servidor o anuncia (§2.2).
     const withLastPrompt = engine.lastPrompt && !lastPromptRefused;
     try {
-      return await engine.hello(await presenceArgs(current, options.idle, withLastPrompt));
+      return await helloForEnrollment(await presenceArgs(current, options.idle, withLastPrompt));
     } catch (error) {
       const message = safeMessage(error);
       // Campo novo na chamada: ele é o suspeito, a não ser que a recusa nomeie `idle`.
       if (withLastPrompt && rejectsValidation(message)) {
         lastPromptRefused = true;
         if (idleFieldSupported && options.idle !== undefined && blamesIdleField(message)) idleFieldSupported = false;
-        return engine.hello(await presenceArgs(current, idleFieldSupported ? options.idle : undefined));
+        return helloForEnrollment(await presenceArgs(current, idleFieldSupported ? options.idle : undefined));
       }
       if (!idleFieldSupported || options.idle === undefined || !rejectsIdleField(message)) throw error;
       idleFieldSupported = false;
-      return engine.hello(await presenceArgs(current));
+      return helloForEnrollment(await presenceArgs(current));
     }
   }
 
@@ -924,6 +960,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       presence: () => presence,
       core,
       readInbox,
+      scopeRead: readScoped,
+      isOperatorItem,
       openRequests,
       reconcileRequests: (current) => reconcileRequests(current),
       selfHandle: () => selfHandle,

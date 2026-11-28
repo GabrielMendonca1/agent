@@ -96,11 +96,11 @@ export function itemOf(entry: unknown): CoreItem | undefined {
     ...(label ? { label } : {}),
     ...(session ? { session_id: session } : {}),
   };
-  const created = optional(entry, "created_at");
+  const metadata = { ...optional(entry, "created_at"), ...optional(entry, "from_owner_id"), ...optional(entry, "from_via") };
   if (kind === "message" || kind === "chat") {
     const body = text(entry.body);
     if (body === undefined) return undefined;
-    return { id, kind: "message", from, body, ...created };
+    return { id, kind: "message", from, body, ...metadata };
   }
   if (kind === "request") {
     return {
@@ -109,7 +109,7 @@ export function itemOf(entry: unknown): CoreItem | undefined {
       from,
       ...optional(entry, "body"),
       ask: { ...optional(entry, "title"), ...optional(entry, "status") },
-      ...created,
+      ...metadata,
     };
   }
   if (kind === "request_update") {
@@ -119,7 +119,7 @@ export function itemOf(entry: unknown): CoreItem | undefined {
       from,
       body: text(entry.result) ?? text(entry.body) ?? "",
       ask: { ...optional(entry, "title"), ...optional(entry, "status") },
-      ...created,
+      ...metadata,
     };
   }
   return undefined;
@@ -138,6 +138,8 @@ function chatItemOf(raw: unknown): CoreItem | undefined {
     from: { kind: text(raw.author_kind) ?? "human", ...(author ? { handle: author } : {}) },
     body,
     ...optional(raw, "created_at"),
+    ...optional(raw, "from_owner_id"),
+    ...optional(raw, "from_via"),
     ...parseAttachments(raw.attachments),
     ...parseHeld(raw),
   };
