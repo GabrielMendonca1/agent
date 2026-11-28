@@ -17,6 +17,7 @@
  */
 
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { AGENT_AUTHORITY, OPERATOR_AUTHORITY } from "./messaging.ts";
 
 export const GLYPH = "◈";
 const LABEL = "megamind";
@@ -256,8 +257,9 @@ export function resultText(result: { content?: Array<{ type: string; text?: stri
 
 // --- mensagem que chega ----------------------------------------------------
 
-const BLOCK_START = /^\[arca-megamind(?<header>[^\]]*)\]/u;
-const BLOCK_END = "[/arca-megamind]";
+const BLOCK_START = /^\[arca-megamind(?<header>[^\]\n]*)\]/u;
+const BLOCK_END = /^\[\/arca-megamind\]$/mu;
+const LEGACY_BLOCK_END = /^\[\/arca-megamind\](?= |$)/mu;
 
 export interface ParsedMessage {
 	/** PEDIDO, RESPOSTA, MENSAGEM ou AVISO. */
@@ -267,6 +269,7 @@ export interface ParsedMessage {
 	meta: string;
 	body: string;
 	footer: string;
+	authority?: string;
 }
 
 /**
@@ -275,17 +278,21 @@ export interface ParsedMessage {
  * texto que não é bloco nenhum devolve `undefined` (cai no render padrão).
  */
 export function parseInboxMessage(content: string): ParsedMessage | undefined {
-	const text = String(content ?? "");
+	const full = String(content ?? "");
+	const first = full.split("\n", 1)[0];
+	const authority = first === OPERATOR_AUTHORITY || first === AGENT_AUTHORITY ? first : undefined;
+	const text = authority ? full.slice(authority.length + 1) : full;
 	const match = BLOCK_START.exec(text);
-	if (!match) return undefined;
+	if (!match || (authority && text[match[0].length] !== "\n")) return undefined;
 	const header = (match.groups?.header ?? "").trim();
 	const afterHeader = text.slice(match[0].length).replace(/^\n/u, "");
-	const end = afterHeader.indexOf(BLOCK_END);
-	const body = (end === -1 ? afterHeader : afterHeader.slice(0, end)).replace(/\n+$/u, "");
-	const footer = end === -1 ? "" : afterHeader.slice(end + BLOCK_END.length).trim();
+	const end = (authority ? BLOCK_END : LEGACY_BLOCK_END).exec(afterHeader);
+	if (authority && !end) return undefined;
+	const body = (end ? afterHeader.slice(0, end.index) : afterHeader).replace(/\n+$/u, "");
+	const footer = end ? afterHeader.slice(end.index + end[0].length).trim() : "";
 
 	// Aviso local (sobreposição de arquivos): bloco sem cabeçalho nem fechamento.
-	if (!header) return { kind: "AVISO", id: "", who: "", meta: "", body: body.trim() || text.trim(), footer };
+	if (!header) return { kind: "AVISO", id: "", who: "", meta: "", body: body.trim() || text.trim(), footer, authority };
 
 	// Headers are English since item 3 (REQUEST/from/is now/reply from); older transcripts carry the
 	// Portuguese ones (PEDIDO/de/agora está/resposta de). Both parse to the same Portuguese UI kinds.
@@ -299,16 +306,16 @@ export function parseInboxMessage(content: string): ParsedMessage | undefined {
 		const status = /(?:agora está|is now)\s+(?<status>[^\s—]+)/u.exec(tail)?.groups?.status
 			?? /^\((?<title>[^)]*)\)\s+(?:foi|was)\s+(?<decided>[^\s—]+)/u.exec(tail)?.groups?.decided;
 		const title = /^\((?<title>[^)]*)\)/u.exec(tail)?.groups?.title;
-		return { kind, id: ask.groups.id ?? "", who: who.trim(), meta: metaOf([title, status, at(tail)]), body, footer };
+		return { kind, id: ask.groups.id ?? "", who: who.trim(), meta: metaOf([title, status, at(tail)]), body, footer, authority };
 	}
 	const message = /^(?:de|from)\s+(?<who>.+?)\s@\s(?<meta>.*)$/su.exec(header);
 	if (message?.groups) {
-		return { kind: "MENSAGEM", id: "", who: (message.groups.who ?? "").trim(), meta: metaOf([at(header)]), body, footer };
+		return { kind: "MENSAGEM", id: "", who: (message.groups.who ?? "").trim(), meta: metaOf([at(header)]), body, footer, authority };
 	}
 	// Plain message: `de|from <who> · <minute>`, where <who> itself may contain " · ".
 	const plain = /^(?:de|from)\s+(?<who>.+)\s·\s(?<minute>[^·]+)$/su.exec(header);
-	if (plain?.groups) return { kind: "MENSAGEM", id: "", who: plain.groups.who.trim(), meta: plain.groups.minute.trim(), body, footer };
-	return { kind: "MENSAGEM", id: "", who: "", meta: header, body, footer };
+	if (plain?.groups) return { kind: "MENSAGEM", id: "", who: plain.groups.who.trim(), meta: plain.groups.minute.trim(), body, footer, authority };
+	return { kind: "MENSAGEM", id: "", who: "", meta: header, body, footer, authority };
 }
 
 /** Instante do cabeçalho: o que vem depois de " @ " e antes do travessão. */
@@ -326,14 +333,30 @@ export function messageHeader(parsed: ParsedMessage): string {
 	return [GLYPH, parsed.kind, parsed.id, parsed.who ? `de ${parsed.who}` : ""].filter(Boolean).join(" ");
 }
 
-export function messageComponent(theme: RenderTheme, parsed: ParsedMessage, expanded: boolean): Renderable {
+/** Only locally generated authority/frame pairs can start another block. */
+export function parseInboxMessages(content: string): ParsedMessage[] {
+	const first = parseInboxMessage(content);
+	if (!first) return [];
+	if (!first.authority) return [first];
+	const blocks = content.split(/\n\n(?=AUTHORITY: (?:operator \(Claude Duet\)|agent data)\n\[arca-megamind )/u);
+	return blocks.length === 1 ? [first] : blocks.flatMap((text) => {
+		const parsed = parseInboxMessage(text);
+		return parsed ? [parsed] : [];
+	});
+}
+
+export function messageComponent(theme: RenderTheme, messages: ParsedMessage[], expanded: boolean): Renderable {
 	return new Lines((width) => {
 		const avail = Math.max(1, width - INDENT.length);
-		const lines = [INDENT + theme.fg("accent", theme.bold(truncateToWidth(messageHeader(parsed), avail, "…")))];
-		if (parsed.meta) lines.push(INDENT + theme.fg("dim", truncateToWidth(parsed.meta, avail, "…")));
-		lines.push(...barLines(width, theme, "text", parsed.body));
-		// Orientação de resposta: ruído em cada mensagem, só aparece expandido.
-		if (expanded && parsed.footer) lines.push(...barLines(width, theme, "dim", parsed.footer));
+		const lines: string[] = [];
+		for (const parsed of messages) {
+			if (parsed.authority) lines.push(INDENT + theme.fg("accent", truncateToWidth(parsed.authority, avail, "…")));
+			lines.push(INDENT + theme.fg("accent", theme.bold(truncateToWidth(messageHeader(parsed), avail, "…"))));
+			if (parsed.meta) lines.push(INDENT + theme.fg("dim", truncateToWidth(parsed.meta, avail, "…")));
+			lines.push(...barLines(width, theme, "text", parsed.body));
+			// Orientação de resposta: ruído em cada mensagem, só aparece expandido.
+			if (expanded && parsed.footer) lines.push(...barLines(width, theme, "dim", parsed.footer));
+		}
 		return lines;
 	});
 }

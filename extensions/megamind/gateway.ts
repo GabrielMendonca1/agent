@@ -1,8 +1,10 @@
 // Transporte da extensão arca-megamind: config do enrollment, credencial e a chamada
 // JSON-RPC ao gateway MCP. Módulo puro — nenhuma dependência de `pi`.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { URL } from "node:url";
 import { eventsUrl, FIELD } from "./contract.ts";
 import { defaultConfigPath, megamindName, megamindProfile } from "./profile.ts";
@@ -54,8 +56,12 @@ export function cacheDir(): string {
 export type Metadata = { endpoint: string; tokenFile: string; eventsUrl?: string };
 
 export async function metadata(): Promise<Metadata> {
-  if (megamindDisabled()) throw new Error(MEGAMIND_OFF);
-  const raw: unknown = JSON.parse(await readFile(configPath(), "utf8"));
+  return readMetadata(configPath(), megamindDisabled());
+}
+
+async function readMetadata(path: string, disabled: boolean): Promise<Metadata> {
+  if (disabled) throw new Error(MEGAMIND_OFF);
+  const raw: unknown = JSON.parse(await readFile(path, "utf8"));
   if (!object(raw) || typeof raw.endpoint !== "string" || typeof raw.token_file !== "string") {
     throw new Error(`${megamindName()} config is invalid`);
   }
@@ -115,18 +121,57 @@ export function assertSafeUrl(value: string): URL {
   return url;
 }
 
+// The identity object changes even when a previously observed account or hub returns.
+export type AuthContext = Readonly<{ company: string; configPath: string; endpoint: string; credentialHash: string }>;
+let observedAuth: AuthContext | undefined;
+const authObservation = new AsyncLocalStorage<Set<AuthContext>>();
+
+async function loadAuth() {
+  const profile = megamindProfile();
+  const path = resolve(profile.configPath ?? defaultConfigPath());
+  try {
+    const config = await readMetadata(path, profile.id === "none");
+    const endpoint = assertSafeUrl(config.endpoint).href;
+    const bearer = await token(config.tokenFile);
+    const credentialHash = createHash("sha256").update(bearer).digest("hex");
+    if (observedAuth?.company !== profile.id || observedAuth.configPath !== path
+      || observedAuth.endpoint !== endpoint || observedAuth.credentialHash !== credentialHash) {
+      observedAuth = { company: profile.id, configPath: path, endpoint, credentialHash };
+    }
+    return { endpoint, bearer, context: observedAuth };
+  } catch (error) {
+    observedAuth = undefined;
+    throw error;
+  }
+}
+
+export async function currentAuthContext(): Promise<AuthContext | undefined> {
+  try { return (await loadAuth()).context; } catch { return undefined; }
+}
+
+export function isCurrentAuth(context: AuthContext): boolean {
+  return context === observedAuth;
+}
+
+/** Observe the exact auth used by the RPCs, not a separate preflight snapshot. */
+export async function observeAuth<T>(run: () => Promise<T>): Promise<{ result: T; context?: AuthContext }> {
+  const contexts = new Set<AuthContext>();
+  const result = await authObservation.run(contexts, run);
+  const context = contexts.size === 1 ? contexts.values().next().value : undefined;
+  return { result, context };
+}
+
 /** `signal` do chamador cancela junto com o timeout próprio da chamada. */
 export async function callGateway(method: string, params: JsonObject, signal?: AbortSignal): Promise<unknown> {
-  const config = await metadata();
-  const bearer = await token(config.tokenFile);
-  assertSafeUrl(config.endpoint);
+  const { endpoint, bearer, context } = await loadAuth();
+  authObservation.getStore()?.add(context);
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (signal?.aborted) abort();
   signal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(abort, TIMEOUT_MS);
   try {
-    const response = await fetch(config.endpoint, {
+    const response = await fetch(endpoint, {
       method: "POST",
       redirect: "error",
       headers: {

@@ -1,5 +1,5 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { blamesIdleField, CORE_V6, FIELD, LIMITS, OPEN_STATUS, rejectsIdleField, rejectsValidation, TOOL } from "./contract.ts";
 import { lastPromptPreview } from "./last-prompt.ts";
@@ -19,6 +19,10 @@ import {
   cacheDir,
   checkedToolCall,
   configPath,
+  currentAuthContext,
+  isCurrentAuth,
+  observeAuth,
+  type AuthContext,
   ERROR_DETAIL,
   gatewayStatus,
   MEGAMIND_OFF,
@@ -180,9 +184,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let sessionCwd: string | undefined;
   /** Handle do dono desta sessão, como o `hello` o devolve. */
   let selfHandle: string | undefined;
-  // O caminho do enrollment distingue empresas, inclusive perfis custom.
-  const ownerByEnrollment = new Map<string, string>();
-  const itemEnrollment = new WeakMap<CoreItem, string>();
+  let ownerProof: { context: AuthContext; owner: string; expires: number } | undefined;
+  let helloRevision = 0;
+  const itemContext = new WeakMap<CoreItem, AuthContext>();
   let autoRegistering = false;
   let autoAttempt = 0;
   let bootstrapAttempt = 0;
@@ -230,24 +234,46 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     return profile.id === DEFAULT_COMPANY.id ? undefined : profile.label;
   }
 
-  function enrollment(): string | undefined {
-    return megamindDisabled() ? undefined : resolve(configPath());
-  }
-
   async function readScoped<T extends CoreItem[] | InboxBatch>(read: () => Promise<T>): Promise<T> {
-    const source = enrollment();
     const generation = epoch;
-    const result = await read();
-    if (source !== undefined && generation === epoch && source === enrollment()) {
-      for (const item of Array.isArray(result) ? result : result.items) itemEnrollment.set(item, source);
+    const { result, context } = await observeAuth(read);
+    if (context && generation === epoch) {
+      for (const item of Array.isArray(result) ? result : result.items) itemContext.set(item, context);
     }
     return result;
   }
 
-  function isOperatorItem(item: CoreItem): boolean {
-    if (item.from_via !== "oauth" || !item.from_owner_id) return false;
-    const source = itemEnrollment.get(item);
-    return source !== undefined && source === enrollment() && ownerByEnrollment.get(source) === item.from_owner_id;
+  async function validOwnerProof(proof: NonNullable<typeof ownerProof>): Promise<boolean> {
+    const context = await currentAuthContext();
+    if (!active || ownerProof !== proof) return false;
+    if (context !== proof.context || now() >= proof.expires) {
+      ownerProof = undefined;
+      return false;
+    }
+    return true;
+  }
+
+  function hasAuthority(proof: NonNullable<typeof ownerProof>, via: unknown, owner: unknown): boolean {
+    return ownerProof === proof && isCurrentAuth(proof.context) && now() < proof.expires
+      && via === "oauth" && owner === proof.owner;
+  }
+
+  async function itemAuthority(items: CoreItem[]) {
+    const proof = ownerProof;
+    if (!proof || !items.some((item) => itemContext.get(item) === proof.context) || !await validOwnerProof(proof)) return undefined;
+    return (item: CoreItem, field: "body" | "result") => itemContext.get(item) === proof.context && (field === "body"
+      ? hasAuthority(proof, item.from_via, item.from_owner_id)
+      : hasAuthority(proof, item.result_via, item.result_owner_id));
+  }
+
+  // ask_user is independently installed; its requests_list result uses the same hello proof.
+  const resultAuthorityKey = Symbol.for("agent.megamind.resultAuthority");
+  const shared = globalThis as Record<symbol, unknown>;
+  async function resultAuthority(source: Omit<AuthContext, "company">, session: string, via: unknown, owner: unknown): Promise<boolean> {
+    const proof = ownerProof;
+    return Boolean(proof && presence?.session_id === session && proof.context.configPath === source.configPath
+      && proof.context.endpoint === source.endpoint && proof.context.credentialHash === source.credentialHash
+      && await validOwnerProof(proof) && presence?.session_id === session && hasAuthority(proof, via, owner));
   }
 
   /** Núcleo desta sessão (v6 ou adaptador v5), com o regime de ack junto. */
@@ -267,6 +293,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** Solta a presença. Remapear o projeto não muda a sessão dona da inbox. */
   function dropPresence(): void {
+    ownerProof = undefined;
+    helloRevision++;
     presence = undefined;
     if (heartbeat !== undefined) clearInterval(heartbeat);
     heartbeat = undefined;
@@ -305,7 +333,6 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     priorityContext = undefined;
     currentPriority = undefined;
     selfHandle = undefined;
-    ownerByEnrollment.clear();
     eventsQuota = false;
     coreVersion = undefined;
     setConnection(undefined);
@@ -353,7 +380,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     },
     onDiscarded: (count) => pi.appendEntry("megamind-inbox-discarded", { count }),
     onDelivered: (item) => trackDelivered(item),
-    isOperatorItem,
+    itemAuthority,
+    canDeliver: () => isIdle?.() === true,
     megamind: () => inboxLabel(),
   });
 
@@ -571,33 +599,33 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
    * sem ele — uma vez por sessão, nunca a cada heartbeat.
    */
   async function sayHello(current: Presence, options: { idle?: boolean } = {}): Promise<CoreHello> {
+    const revision = ++helloRevision;
+    ownerProof = undefined;
+    const generation = epoch;
     const engine = await core();
-    async function helloForEnrollment(args: HelloArgs): Promise<CoreHello> {
-      const source = enrollment();
-      const generation = epoch;
-      const hello = await engine.hello(args);
-      if (source !== undefined && source === enrollment() && generation === epoch) {
-        const owner = text(resultRecord(hello.session)?.owner_id);
-        if (owner?.trim()) ownerByEnrollment.set(source, owner);
-        else ownerByEnrollment.delete(source);
+    async function helloWithProof(args: HelloArgs): Promise<CoreHello> {
+      const { result: hello, context } = await observeAuth(() => engine.hello(args));
+      const owner = text(resultRecord(hello.session)?.owner_id);
+      if (context && owner?.trim() && revision === helloRevision && generation === epoch) {
+        ownerProof = { context, owner, expires: now() + 10 * 60_000 };
       }
       return hello;
     }
     // `last_prompt` só sai quando o servidor o anuncia (§2.2).
     const withLastPrompt = engine.lastPrompt && !lastPromptRefused;
     try {
-      return await helloForEnrollment(await presenceArgs(current, options.idle, withLastPrompt));
+      return await helloWithProof(await presenceArgs(current, options.idle, withLastPrompt));
     } catch (error) {
       const message = safeMessage(error);
       // Campo novo na chamada: ele é o suspeito, a não ser que a recusa nomeie `idle`.
       if (withLastPrompt && rejectsValidation(message)) {
         lastPromptRefused = true;
         if (idleFieldSupported && options.idle !== undefined && blamesIdleField(message)) idleFieldSupported = false;
-        return helloForEnrollment(await presenceArgs(current, idleFieldSupported ? options.idle : undefined));
+        return helloWithProof(await presenceArgs(current, idleFieldSupported ? options.idle : undefined));
       }
       if (!idleFieldSupported || options.idle === undefined || !rejectsIdleField(message)) throw error;
       idleFieldSupported = false;
-      return helloForEnrollment(await presenceArgs(current));
+      return helloWithProof(await presenceArgs(current));
     }
   }
 
@@ -942,9 +970,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (messageRenderers || !render.compactToolsEnabled()) return;
     messageRenderers = true;
     const renderPeerMessage = (message: { content?: unknown }, options: { expanded: boolean }, theme: unknown) => {
-      const parsed = render.parseInboxMessage(typeof message.content === "string" ? message.content : "");
+      const parsed = render.parseInboxMessages(typeof message.content === "string" ? message.content : "");
       // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: o Theme do Pi expõe fg/bold, que é o que o componente usa.
-      return parsed ? render.messageComponent(theme as { fg(color: string, text: string): string; bold(text: string): string }, parsed, options.expanded) : undefined;
+      return parsed.length ? render.messageComponent(theme as { fg(color: string, text: string): string; bold(text: string): string }, parsed, options.expanded) : undefined;
     };
     for (const type of [MESSAGE_TYPE, PEER_TYPE]) {
       pi.registerMessageRenderer(type, renderPeerMessage as never);
@@ -961,7 +989,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       core,
       readInbox,
       scopeRead: readScoped,
-      isOperatorItem,
+      itemAuthority,
       openRequests,
       reconcileRequests: (current) => reconcileRequests(current),
       selfHandle: () => selfHandle,
@@ -1031,6 +1059,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       return;
     }
     if (ctx.hasUI) await loadRender();
+    shared[resultAuthorityKey] = resultAuthority;
     activate(ctx);
   });
 
@@ -1068,6 +1097,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const closing = reason === undefined || reason === "quit" || openRequests.size > 0;
     const sendBye = active && presence && closing;
     active = false;
+    if (shared[resultAuthorityKey] === resultAuthority) delete shared[resultAuthorityKey];
     epoch += 1;
     stopTimers();
     if (sendBye) {

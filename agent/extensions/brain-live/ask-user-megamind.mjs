@@ -1,7 +1,7 @@
 import { lstat, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { join, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import { registerAskUserRequest } from "./ask-user-requests.mjs";
 
 export const normalizeOption = option => option.replace(/\r?\n/g, " ").trim();
@@ -24,7 +24,8 @@ export async function createAskRequest(args, signal, piSessionId) {
 	// No Pi a presença usa o id da sessão do Pi; o env vem do painel do app e não está registrado.
 	const session = piSessionId || process.env.ARCA_MEGAMIND_SESSION_ID;
 	if (!session) throw new Error("sem sessão");
-	const config = JSON.parse(await readFile(process.env.ARCA_MEGAMIND_CONFIG || join(homedir(), ".config/arca-projects/config.json"), "utf8"));
+	const configPath = resolve(process.env.ARCA_MEGAMIND_CONFIG || join(homedir(), ".config/arca-projects/config.json"));
+	const config = JSON.parse(await readFile(configPath, "utf8"));
 	const endpoint = new URL(config.endpoint);
 	if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash || (endpoint.protocol !== "https:" && !(process.env.ARCA_ALLOW_INSECURE_LOCALHOST === "1" && endpoint.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname)))) throw new Error("endpoint inválido");
 	const info = await lstat(config.token_file);
@@ -64,8 +65,14 @@ export async function createAskRequest(args, signal, piSessionId) {
 		if (!item) throw new Error("pedido ausente");
 		return item;
 	}
-	const resultOf = item => item.status === "done" ? { answer: (item.result || "").trim() }
-		: item.status === "declined" ? { dismissed: true } : undefined;
+	const source = { configPath, endpoint: endpoint.href, credentialHash: createHash("sha256").update(bearer).digest("hex") };
+	async function resultOf(item) {
+		if (item.status !== "done" && item.status !== "declined") return undefined;
+		const verify = globalThis[Symbol.for("agent.megamind.resultAuthority")];
+		if (typeof verify !== "function" || !await verify(source, session, item.result_via, item.result_owner_id)) return undefined;
+		if (item.status === "declined") return { dismissed: true };
+		return typeof item.result === "string" ? { answer: item.result.trim() } : undefined;
+	}
 	const pause = ms => new Promise(resolve => {
 		const done = () => { clearTimeout(timer); controller.signal.removeEventListener("abort", done); resolve(); };
 		const timer = setTimeout(done, ms);
@@ -81,9 +88,9 @@ export async function createAskRequest(args, signal, piSessionId) {
 					const item = await current(controller.signal);
 					failures = 0;
 					onRetry(false);
-					const result = resultOf(item);
+					const result = await resultOf(item);
 					if (result) return result;
-					if (["failed", "expired"].includes(item.status)) return undefined;
+					if (["done", "declined", "failed", "expired"].includes(item.status)) return undefined;
 				} catch {
 					if (controller.signal.aborted) return;
 					onRetry(true);
@@ -101,9 +108,9 @@ export async function createAskRequest(args, signal, piSessionId) {
 				// O servidor decide; conflito exige leitura nova.
 				let item = await current(AbortSignal.any([cleanup, AbortSignal.timeout(3_000)]));
 				for (let attempt = 0; attempt < 4; attempt++) {
-					const result = resultOf(item);
+					const result = await resultOf(item);
 					if (result) return result;
-					if (["failed", "expired"].includes(item.status)) return;
+					if (["done", "declined", "failed", "expired"].includes(item.status)) return;
 					const status = item.status === "sent" ? (answer ? "accepted" : "declined") : "done";
 					try {
 						await post(url, { status, result: status === "accepted" ? "" : answer ? `Respondida no terminal: ${answer}` : "Dispensada no terminal" }, cleanup);

@@ -117,7 +117,10 @@ export function itemOf(entry: unknown): CoreItem | undefined {
       id: text(entry.request) ?? id,
       kind: "reply",
       from,
-      body: text(entry.result) ?? text(entry.body) ?? "",
+      ...optional(entry, "body"),
+      ...optional(entry, "result"),
+      ...optional(entry, "result_owner_id"),
+      ...optional(entry, "result_via"),
       ask: { ...optional(entry, "title"), ...optional(entry, "status") },
       ...metadata,
     };

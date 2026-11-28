@@ -56,6 +56,9 @@ export type CoreItem = {
   from_via?: string;
   to?: string;
   body?: string;
+  result?: string;
+  result_owner_id?: string;
+  result_via?: string;
   ask?: { title?: string; status?: string };
   created_at?: string;
   /** Arquivos de uma mensagem do chat; baixados com megamind_fetch. */
@@ -213,6 +216,9 @@ export function parseItem(value: unknown): CoreItem | undefined {
     ...optional(value, "from_via"),
     ...optional(value, "to"),
     ...optional(value, "body"),
+    ...optional(value, "result"),
+    ...optional(value, "result_owner_id"),
+    ...optional(value, "result_via"),
     ...(ask && (ask.title || ask.status) ? { ask } : {}),
     ...optional(value, "created_at"),
     ...parseAttachments(value.attachments),
