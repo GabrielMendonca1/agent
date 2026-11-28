@@ -17,7 +17,7 @@
  */
 
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { AGENT_AUTHORITY, OPERATOR_AUTHORITY } from "./messaging.ts";
+import { AGENT_AUTHORITY, OPERATOR_AUTHORITY, REQUEST_TITLE_PREFIX } from "./messaging.ts";
 
 export const GLYPH = "◈";
 const LABEL = "megamind";
@@ -267,6 +267,7 @@ export interface ParsedMessage {
 	id: string;
 	who: string;
 	meta: string;
+	title?: string;
 	body: string;
 	footer: string;
 	authority?: string;
@@ -305,8 +306,11 @@ export function parseInboxMessage(content: string): ParsedMessage | undefined {
 		const kind = /resposta de|reply from/u.test(tail) ? "RESPOSTA" : "PEDIDO";
 		const status = /(?:agora está|is now)\s+(?<status>[^\s—]+)/u.exec(tail)?.groups?.status
 			?? /^\((?<title>[^)]*)\)\s+(?:foi|was)\s+(?<decided>[^\s—]+)/u.exec(tail)?.groups?.decided;
-		const title = /^\((?<title>[^)]*)\)/u.exec(tail)?.groups?.title;
-		return { kind, id: ask.groups.id ?? "", who: who.trim(), meta: metaOf([title, status, at(tail)]), body, footer, authority };
+		const titleLine = footer.split("\n", 1)[0];
+		const hasTitleLine = authority && titleLine?.startsWith(REQUEST_TITLE_PREFIX);
+		const title = hasTitleLine ? titleLine.slice(REQUEST_TITLE_PREFIX.length) : /^\((?<title>[^)]*)\)/u.exec(tail)?.groups?.title;
+		return { kind, id: ask.groups.id ?? "", who: who.trim(), meta: metaOf([status, at(tail)]), title, body,
+			footer: hasTitleLine ? footer.slice(titleLine.length).trimStart() : footer, authority };
 	}
 	const message = /^(?:de|from)\s+(?<who>.+?)\s@\s(?<meta>.*)$/su.exec(header);
 	if (message?.groups) {
@@ -353,6 +357,7 @@ export function messageComponent(theme: RenderTheme, messages: ParsedMessage[], 
 			if (parsed.authority) lines.push(INDENT + theme.fg("accent", truncateToWidth(parsed.authority, avail, "…")));
 			lines.push(INDENT + theme.fg("accent", theme.bold(truncateToWidth(messageHeader(parsed), avail, "…"))));
 			if (parsed.meta) lines.push(INDENT + theme.fg("dim", truncateToWidth(parsed.meta, avail, "…")));
+			if (parsed.title) lines.push(INDENT + theme.fg("dim", truncateToWidth(`title (unverified): ${parsed.title}`, avail, "…")));
 			lines.push(...barLines(width, theme, "text", parsed.body));
 			// Orientação de resposta: ruído em cada mensagem, só aparece expandido.
 			if (expanded && parsed.footer) lines.push(...barLines(width, theme, "dim", parsed.footer));

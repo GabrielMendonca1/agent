@@ -2,6 +2,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { registerAskUserRequest } from "./ask-user-requests.mjs";
 
 export const normalizeOption = option => option.replace(/\r?\n/g, " ").trim();
@@ -68,10 +69,32 @@ export async function createAskRequest(args, signal, piSessionId) {
 	const source = { configPath, endpoint: endpoint.href, credentialHash: createHash("sha256").update(bearer).digest("hex") };
 	async function resultOf(item) {
 		if (item.status !== "done" && item.status !== "declined") return undefined;
+		if (item.status === "done" && typeof item.result !== "string") return undefined;
 		const verify = globalThis[Symbol.for("agent.megamind.resultAuthority")];
-		if (typeof verify !== "function" || !await verify(source, session, item.result_via, item.result_owner_id)) return undefined;
-		if (item.status === "declined") return { dismissed: true };
-		return typeof item.result === "string" ? { answer: item.result.trim() } : undefined;
+		if (typeof verify !== "function") return undefined;
+		const verdict = await verify(source, session, item.result_via, item.result_owner_id);
+		if (verdict === "unavailable") return verdict;
+		if (verdict !== "verified") return undefined;
+		return item.status === "declined" ? { dismissed: true } : { answer: item.result.trim() };
+	}
+	async function waitForResult(item) {
+		const budget = new AbortController();
+		const signal = AbortSignal.any([controller.signal, budget.signal]);
+		const revalidate = async () => {
+			while (!signal.aborted) {
+				const result = await resultOf(item);
+				if (result !== "unavailable") return signal.aborted ? undefined : result;
+				await delay(100, undefined, { signal });
+			}
+		};
+		try {
+			// Bound the wait even if a verification (which reads local auth) stalls.
+			return await Promise.race([revalidate(), delay(10_000, undefined, { signal }).then(() => budget.abort())]);
+		} catch (error) {
+			if (!signal.aborted) throw error;
+		} finally {
+			budget.abort();
+		}
 	}
 	const pause = ms => new Promise(resolve => {
 		const done = () => { clearTimeout(timer); controller.signal.removeEventListener("abort", done); resolve(); };
@@ -88,9 +111,8 @@ export async function createAskRequest(args, signal, piSessionId) {
 					const item = await current(controller.signal);
 					failures = 0;
 					onRetry(false);
-					const result = await resultOf(item);
-					if (result) return result;
-					if (["done", "declined", "failed", "expired"].includes(item.status)) return undefined;
+					if (item.status === "done" || item.status === "declined") return await waitForResult(item);
+					if (item.status === "failed" || item.status === "expired") return undefined;
 				} catch {
 					if (controller.signal.aborted) return;
 					onRetry(true);
@@ -109,7 +131,7 @@ export async function createAskRequest(args, signal, piSessionId) {
 				let item = await current(AbortSignal.any([cleanup, AbortSignal.timeout(3_000)]));
 				for (let attempt = 0; attempt < 4; attempt++) {
 					const result = await resultOf(item);
-					if (result) return result;
+					if (result && result !== "unavailable") return result;
 					if (["done", "declined", "failed", "expired"].includes(item.status)) return;
 					const status = item.status === "sent" ? (answer ? "accepted" : "declined") : "done";
 					try {

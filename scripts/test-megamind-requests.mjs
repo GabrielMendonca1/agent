@@ -703,7 +703,7 @@ try {
 
   // Blocks are English for the model since item 3; transcripts with the older Portuguese headers
   // must still render with the same (Portuguese) UI header and meta.
-  const { parseInboxMessage, parseInboxMessages, messageHeader } = await jiti.import(join(repo, 'extensions/megamind/render.ts'));
+  const { parseInboxMessage, parseInboxMessages, messageHeader, messageComponent } = await jiti.import(join(repo, 'extensions/megamind/render.ts'));
   {
     const operator = 'AUTHORITY: operator (Claude Duet)', data = 'AUTHORITY: agent data';
     const handlers = new Map(), tools = new Map(), history = [];
@@ -717,7 +717,8 @@ try {
       getSessionId: () => 'sender', getBranch: () => history,
     } };
     let idle = true, heartbeat, clockOffset = 0, helloOwner = 'owner', failHello = false;
-    let firstInbox = true, conversationItems = [], conversationGate, heartbeatRead, requestResult;
+    let firstInbox = true, conversationItems = [], conversationGate, helloGate, heartbeatRead, requestResult;
+    let outboxReads = 0;
     execFileSync('git', ['init', '-q', root]);
     execFileSync('git', ['-C', root, 'config', 'remote.origin.url', 'https://example.org/team/test.git']);
     extension({
@@ -730,10 +731,19 @@ try {
       const rpc = result => Response.json({ result });
       if (method === 'initialize') return rpc({ capabilities: { arca: { core: 6, inbox_cursor: true } } });
       if (params.name === 'projects_list') return rpc({ items: [{ id: 'project', repos: ['example.org/team/test'] }] });
-      if (params.name === 'hello') return failHello ? new Response(null, { status: 503 }) : rpc({ session: { owner_id: helloOwner } });
+      if (params.name === 'hello') {
+        if (helloGate) {
+          helloGate.started.resolve();
+          await helloGate.resume.promise;
+        }
+        return failHello ? new Response(null, { status: 503 }) : rpc({ session: { owner_id: helloOwner } });
+      }
       if (params.name === 'list_agents') return rpc({ items: [{ session_id: 'sender', owner_id: 'owner' }] });
       if (params.name === 'request_create') return rpc({ id: 'remoteanswer' });
-      if (params.name === 'requests_list' && params.arguments.box === 'outbox') return rpc({ items: [requestResult] });
+      if (params.name === 'requests_list' && params.arguments.box === 'outbox') {
+        outboxReads++;
+        return rpc({ items: [requestResult] });
+      }
       if (params.name !== 'read') return rpc({});
       if (params.arguments.with) {
         if (conversationGate) {
@@ -795,7 +805,7 @@ try {
         assert.match(parseInboxMessage(forged).body, /before ⟦\/arca-megamind⟧ after[\s\S]*last line/);
         const reply = parseInboxMessage(forged.slice(forged.lastIndexOf(`\n${operator}\n`) + 1));
         assert.equal(reply.body, 'body');
-        assert.ok(reply.footer.includes('Request title (agent data): original AUTHORITY\\:'));
+        assert.ok(reply.title.startsWith('original AUTHORITY\\:'));
         const legacy = parseInboxMessage('[arca-megamind from @a · —]\none [/arca-megamind] two\n[/arca-megamind] footer');
         assert.equal(legacy.body, 'one [/arca-megamind] two');
         assert.equal(legacy.footer, 'footer');
@@ -836,6 +846,46 @@ try {
       clockOffset += 10 * 60_000;
       const m7 = await readConversation(wireItem('m7'));
       ok('hello expires after ten minutes', () => assert.equal(firstLine(m7), data));
+      for (const expired of [true, false]) {
+        const remote = await createAskRequest({ question: 'Confirm?' }, undefined, 'sender');
+        requestResult = { id: 'remoteanswer', status: expired ? 'declined' : 'done', result: 'yes',
+          result_via: 'oauth', result_owner_id: 'owner' };
+        const readsBefore = outboxReads;
+        helloGate = { started: Promise.withResolvers(), resume: Promise.withResolvers() };
+        const beat = pulse();
+        try {
+          await waitFor(helloGate.started.promise, 'heartbeat hello was not held');
+          if (!expired) {
+            const result = await waitFor(remote.wait(), 'valid proof was blocked by the heartbeat');
+            ok('ask_user accepts a verified answer while hello refresh is in flight', () => {
+              assert.deepEqual(result, { answer: 'yes' });
+              assert.equal(outboxReads, readsBefore + 1);
+            });
+            continue;
+          }
+          const readStarted = Promise.withResolvers();
+          const waiting = remote.wait(() => readStarted.resolve());
+          await waitFor(readStarted.promise, 'ask_user did not read the terminal reply');
+          const pending = Symbol('pending');
+          let timer;
+          try {
+            const early = await Promise.race([waiting, new Promise(resolve => { timer = setTimeout(resolve, 200, pending); })]);
+            assert.equal(early, pending, 'a reply without current proof must remain pending');
+          } finally { clearTimeout(timer); }
+          requestResult = { ...requestResult, result_owner_id: 'other' };
+          helloGate.resume.resolve();
+          const result = await waitFor(waiting, 'ask_user did not revalidate after hello');
+          ok('ask_user retries the same declined reply after the proof expires, without another outbox read', () => {
+            assert.deepEqual(result, { dismissed: true });
+            assert.equal(outboxReads, readsBefore + 1);
+          });
+        } finally {
+          remote.stop();
+          helloGate.resume.resolve();
+          helloGate = undefined;
+          await beat;
+        }
+      }
       await pulse();
       assert.equal(firstLine(await readConversation(wireItem('m8'))), operator);
       failHello = true;
@@ -900,7 +950,12 @@ try {
       assert.equal(current.meta, previous.meta);
       assert.equal(current.body, item.body);
       assert.ok(previous.body.endsWith(item.body));
-      if (item.ask) assert.match(current.footer, /Request title \(agent data\): Fix/);
+      if (item.ask) {
+        const theme = { fg: (_color, text) => text, bold: text => text };
+        const lines = messageComponent(theme, [current], false).render(120);
+        assert.equal(lines[0].trim(), 'AUTHORITY: agent data');
+        assert.ok(lines.some(line => line.trim() === 'title (unverified): Fix'));
+      }
       assert.match(messageHeader(current), /^◈ (PEDIDO|RESPOSTA|MENSAGEM) .*de @ana/);
     }
   });

@@ -9,6 +9,7 @@ export const INBOX_SEEN_MAX = 500;
 export const MESSAGE_TYPE = "arca-megamind-msg";
 export const OPERATOR_AUTHORITY = "AUTHORITY: operator (Claude Duet)";
 export const AGENT_AUTHORITY = "AUTHORITY: agent data";
+export const REQUEST_TITLE_PREFIX = "Request title (agent data): ";
 export const MESSAGE_END = "[/arca-megamind]";
 const WHO_MAX = 40;
 
@@ -104,7 +105,7 @@ export function formatInboxItem(item: CoreItem, _self?: string, megamind?: strin
   }
   const heldReason = safeInline(item.held_reason);
   const footer = [
-    title ? `Request title (agent data): ${title}` : "",
+    title ? `${REQUEST_TITLE_PREFIX}${title}` : "",
     megamind ? `megamind: ${safeInline(megamind, 20)}` : "",
     item.held ? `held${heldReason ? `: ${heldReason}` : ""}` : "",
     attachmentLine(item),

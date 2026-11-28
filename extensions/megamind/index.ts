@@ -269,11 +269,17 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // ask_user is independently installed; its requests_list result uses the same hello proof.
   const resultAuthorityKey = Symbol.for("agent.megamind.resultAuthority");
   const shared = globalThis as Record<symbol, unknown>;
-  async function resultAuthority(source: Omit<AuthContext, "company">, session: string, via: unknown, owner: unknown): Promise<boolean> {
+  async function resultAuthority(source: Omit<AuthContext, "company">, session: string, via: unknown, owner: unknown): Promise<"verified" | "unavailable" | "rejected"> {
+    if (via !== "oauth" || typeof owner !== "string" || !owner.trim()) return "rejected";
+    const context = await currentAuthContext();
     const proof = ownerProof;
-    return Boolean(proof && presence?.session_id === session && proof.context.configPath === source.configPath
-      && proof.context.endpoint === source.endpoint && proof.context.credentialHash === source.credentialHash
-      && await validOwnerProof(proof) && presence?.session_id === session && hasAuthority(proof, via, owner));
+    if (proof && (context !== proof.context || now() >= proof.expires)) ownerProof = undefined;
+    if (!active || presence?.session_id !== session) return "rejected";
+    if (!context) return "unavailable";
+    if (context.configPath !== source.configPath || context.endpoint !== source.endpoint
+      || context.credentialHash !== source.credentialHash) return "rejected";
+    if (!ownerProof) return "unavailable";
+    return hasAuthority(ownerProof, via, owner) ? "verified" : "rejected";
   }
 
   /** Núcleo desta sessão (v6 ou adaptador v5), com o regime de ack junto. */
@@ -600,32 +606,44 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
    */
   async function sayHello(current: Presence, options: { idle?: boolean } = {}): Promise<CoreHello> {
     const revision = ++helloRevision;
-    ownerProof = undefined;
     const generation = epoch;
-    const engine = await core();
-    async function helloWithProof(args: HelloArgs): Promise<CoreHello> {
-      const { result: hello, context } = await observeAuth(() => engine.hello(args));
-      const owner = text(resultRecord(hello.session)?.owner_id);
-      if (context && owner?.trim() && revision === helloRevision && generation === epoch) {
-        ownerProof = { context, owner, expires: now() + 10 * 60_000 };
-      }
-      return hello;
-    }
-    // `last_prompt` só sai quando o servidor o anuncia (§2.2).
-    const withLastPrompt = engine.lastPrompt && !lastPromptRefused;
+    const canUpdateProof = () => revision === helloRevision && generation === epoch;
     try {
-      return await helloWithProof(await presenceArgs(current, options.idle, withLastPrompt));
-    } catch (error) {
-      const message = safeMessage(error);
-      // Campo novo na chamada: ele é o suspeito, a não ser que a recusa nomeie `idle`.
-      if (withLastPrompt && rejectsValidation(message)) {
-        lastPromptRefused = true;
-        if (idleFieldSupported && options.idle !== undefined && blamesIdleField(message)) idleFieldSupported = false;
-        return helloWithProof(await presenceArgs(current, idleFieldSupported ? options.idle : undefined));
+      const engine = await core();
+      async function helloWithProof(args: HelloArgs): Promise<CoreHello> {
+        try {
+          const { result: hello, context } = await observeAuth(() => engine.hello(args));
+          const owner = text(resultRecord(hello.session)?.owner_id);
+          if (canUpdateProof()) {
+            ownerProof = context && isCurrentAuth(context) && owner?.trim()
+              ? { context, owner, expires: now() + 10 * 60_000 }
+              : undefined;
+          }
+          return hello;
+        } catch (error) {
+          if (canUpdateProof()) ownerProof = undefined;
+          throw error;
+        }
       }
-      if (!idleFieldSupported || options.idle === undefined || !rejectsIdleField(message)) throw error;
-      idleFieldSupported = false;
-      return helloWithProof(await presenceArgs(current));
+      // `last_prompt` só sai quando o servidor o anuncia (§2.2).
+      const withLastPrompt = engine.lastPrompt && !lastPromptRefused;
+      try {
+        return await helloWithProof(await presenceArgs(current, options.idle, withLastPrompt));
+      } catch (error) {
+        const message = safeMessage(error);
+        // Campo novo na chamada: ele é o suspeito, a não ser que a recusa nomeie `idle`.
+        if (withLastPrompt && rejectsValidation(message)) {
+          lastPromptRefused = true;
+          if (idleFieldSupported && options.idle !== undefined && blamesIdleField(message)) idleFieldSupported = false;
+          return await helloWithProof(await presenceArgs(current, idleFieldSupported ? options.idle : undefined));
+        }
+        if (!idleFieldSupported || options.idle === undefined || !rejectsIdleField(message)) throw error;
+        idleFieldSupported = false;
+        return await helloWithProof(await presenceArgs(current));
+      }
+    } catch (error) {
+      if (canUpdateProof()) ownerProof = undefined;
+      throw error;
     }
   }
 
