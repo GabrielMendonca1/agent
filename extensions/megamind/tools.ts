@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { listProjects } from "./catalog.ts";
+import { CatalogUnavailableError, listProjects } from "./catalog.ts";
 import { LIMITS, REPLY_STATUS, SESSION_UUID, chatGroup } from "./contract.ts";
 import {
   CoreError,
@@ -166,6 +166,8 @@ const LOOKUPS = new Set(["request", "session", "caller_session", "handle", "grou
 const CONFLICT_REASONS = new Set(["closed", "expired", "transition"]);
 const REQUEST_STATUSES = new Set<string>(["sent", ...REPLY_STATUS]);
 const knownStatus = (value: unknown): value is string => typeof value === "string" && REQUEST_STATUSES.has(value);
+const validAllowed = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length <= REQUEST_STATUSES.size && value.every(knownStatus);
 const HEX_ID = /^[a-f0-9]{1,64}$/iu;
 
 function isoTimestamp(value: string): boolean {
@@ -186,7 +188,7 @@ function coreErrorDetail(detail: unknown, kind: "lookup" | "reply"): string | un
     const { reason, status, allowed, handled_by_session, updated_at } = detail;
     if (typeof reason === "string" && CONFLICT_REASONS.has(reason)) fields.push(`reason=${JSON.stringify(reason)}`);
     if (knownStatus(status)) fields.push(`status=${JSON.stringify(status)}`);
-    if (Array.isArray(allowed) && allowed.length <= REQUEST_STATUSES.size && allowed.every(knownStatus)) fields.push(`allowed=${JSON.stringify(allowed)}`);
+    if (validAllowed(allowed)) fields.push(`allowed=${JSON.stringify(allowed)}`);
     if (typeof handled_by_session === "string" && (SESSION_UUID.test(handled_by_session) || HEX_ID.test(handled_by_session))) {
       fields.push(`handled_by_session=${JSON.stringify(handled_by_session)}`);
     }
@@ -195,16 +197,32 @@ function coreErrorDetail(detail: unknown, kind: "lookup" | "reply"): string | un
   return fields.length ? `Server detail: ${fields.join(", ")}.` : undefined;
 }
 
+const CORE_ERROR_MESSAGES = new Map([
+  ["not_found", "not_found: Not found."],
+  ["conflict", "conflict: The request conflicts with the current record."],
+  ["forbidden", "forbidden: This session is not allowed to perform that action."],
+  ["rate_limited", "rate_limited: Too many requests. Wait before retrying."],
+  ["unauthenticated", "unauthenticated: Check this session's Megamind enrollment."],
+  ["invalid_request", "invalid_request: Check the tool arguments."],
+]);
+const GENERIC_CORE_ERROR = "Megamind request failed.";
+
+function coreErrorMessage(code: string | undefined): string {
+  if (!code) return GENERIC_CORE_ERROR;
+  if (code.startsWith("upstream_")) return "Megamind could not complete the request because an upstream service failed.";
+  return CORE_ERROR_MESSAGES.get(code) ?? GENERIC_CORE_ERROR;
+}
+
 /** Recusa do servidor em texto de agente; `conflict` pode trazer candidatos. */
 export function formatCoreError(error: unknown, profile: MegamindProfile = megamindProfile()): string {
-  if (!(error instanceof CoreError)) return redactServerText(safeMessage(error));
+  if (!(error instanceof CoreError)) return GENERIC_CORE_ERROR;
   if (error.code === "conflict" && error.candidates.length > 0) {
     return [
       "conflict: this address matches more than one session. Retry with the full id of one of them:",
       ...formatCandidates(error.candidates),
     ].join("\n");
   }
-  const message = redactServerText(error.message);
+  const message = coreErrorMessage(error.code);
   if (error.code !== "not_found") return message;
   const others = otherEnrollments(profile).map(megamindName);
   return [
@@ -219,10 +237,12 @@ export function formatCoreError(error: unknown, profile: MegamindProfile = megam
 function formatReplyConflict(error: CoreError, profile: MegamindProfile): string {
   if (error.candidates.length > 0) return formatCoreError(error, profile);
   return [
-    redactServerText(error.message),
-    coreErrorDetail(error.detail, "reply") ?? "The server refused the request transition.",
+    "conflict: The server refused the request transition.",
+    coreErrorDetail(error.detail, "reply"),
+    object(error.detail) && validAllowed(error.detail.allowed) ? undefined :
+      "Valid transitions are sent -> accepted|declined; accepted -> in_progress|done|failed; in_progress -> done|failed.",
     "Do not retry the same reply blindly.",
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 
 /** Resolve a sessão e seu dono com o `who` já disponível, sem rota nova. */
@@ -364,6 +384,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         ].filter(Boolean).join(" · "));
         return { content: [{ type: "text", text: lines.join("\n") || "No projects in the catalog." }], details: { projects: projects.length } };
       } catch (error) {
+        if (error instanceof CatalogUnavailableError) return toolError("This Mainframe does not advertise projects_list.");
         return toolError(formatCoreError(error, profile));
       }
     },

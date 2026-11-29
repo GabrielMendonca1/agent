@@ -49,11 +49,13 @@ async function* catalogItems(signal?: AbortSignal) {
   throw new Error(`${megamindName()} catalog page limit exceeded`);
 }
 
+export class CatalogUnavailableError extends Error {}
+
 /** `projects_list` é legada e não tem flag própria em initialize. */
 export async function listProjects(signal?: AbortSignal) {
   const listing = await callGateway("tools/list", {}, signal);
   if (!object(listing) || !Array.isArray(listing.tools) || !listing.tools.some((tool) => object(tool) && tool.name === TOOL.projects)) {
-    throw new Error(`${megamindName()} server does not advertise ${TOOL.projects}`);
+    throw new CatalogUnavailableError(`${megamindName()} server does not advertise ${TOOL.projects}`);
   }
   const projects = [];
   for await (const { id, title, status, repos } of catalogItems(signal)) {
