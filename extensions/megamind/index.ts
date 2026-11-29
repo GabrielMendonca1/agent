@@ -1,3 +1,4 @@
+import { coreErrorMessage } from "./error-message.ts";
 import { attachmentDir, downloadFiles, inboxDir, MAX_TOTAL_BYTES, sessionTempDir, type InboxImage } from "./attachments.ts";
 import { checkReleaseNotice } from "./release-notice.ts";
 import { mkdir, stat, writeFile } from "node:fs/promises";
@@ -7,6 +8,7 @@ import { blamesIdleField, CORE_V6, FIELD, LIMITS, OPEN_STATUS, rejectsIdleField,
 import { lastPromptPreview } from "./last-prompt.ts";
 import {
   resetCore,
+  CoreError,
   resolveCore,
   type CoreHello,
   type CoreItem,
@@ -24,9 +26,11 @@ import {
   currentAuthContext,
   isCurrentAuth,
   observeAuth,
+  withGatewayAuth,
   type AuthContext,
   ERROR_DETAIL,
   gatewayStatus,
+  GatewayCallError,
   MEGAMIND_OFF,
   megamindDisabled,
   metadata,
@@ -191,6 +195,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let selfHandle: string | undefined;
   let ownerProof: { context: AuthContext; owner: string; expires: number } | undefined;
   let helloRevision = 0;
+  let discoveryAuth: AuthContext | undefined;
+  let discovered = false;
+  let reconnectingAuth = false;
   const itemContext = new WeakMap<CoreItem, AuthContext>();
   let autoRegistering = false;
   let autoAttempt = 0;
@@ -301,7 +308,37 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** Núcleo desta sessão (v6 ou adaptador v5), com o regime de ack junto. */
   async function core(signal?: AbortSignal, requireProbe = false): Promise<MegamindCore> {
-    const resolved = await resolveCore(signal, requireProbe);
+    const auth = await currentAuthContext();
+    if (discovered && auth !== discoveryAuth) {
+      reconnectingAuth = true;
+      ownerProof = undefined;
+      inboxPresenceSupported = false;
+      reportedPin = false;
+      lastPromptRefused = false;
+      idleFieldSupported = true;
+      lastIdleHelloAt = 0;
+      selfHandle = undefined;
+      coreVersion = undefined;
+      acknowledges = false;
+      inbox.reset(); // Do not send old cursors or pending acknowledgments to the new hub.
+      inboxTemp = undefined;
+      openRequests.clear();
+      currentPriority = undefined;
+      setPriorityStatus(undefined);
+      peerSessions.clear();
+      announced.clear();
+      overlapsSeen.clear();
+      events?.close();
+      events = undefined;
+      eventsQuota = false;
+      setConnection("reconnecting");
+      paintInboxStatus();
+      resetCore();
+    }
+    discovered = true;
+    discoveryAuth = auth;
+    const resolved = await resolveCore(signal, requireProbe, auth, reconnectingAuth);
+    if (!auth || !isCurrentAuth(auth) || discoveryAuth !== auth) throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
     acknowledges = resolved.acknowledges;
     coreVersion = resolved.core;
     return resolved;
@@ -369,11 +406,18 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     coreVersion = undefined;
     setConnection(undefined);
     resetCore();
+    discoveryAuth = undefined;
+    discovered = false;
+    reconnectingAuth = false;
     warnedOnce.clear();
   }
 
+  function warningMessage(error: unknown): string {
+    return error instanceof GatewayCallError ? error.message : coreErrorMessage(error instanceof CoreError ? error.code : undefined);
+  }
+
   function messagingFailed(error: unknown) {
-    warnOnce("messaging", `${megamindName()} messaging failed: ${safeMessage(error)}`);
+    warnOnce("messaging", `${megamindName()} messaging failed: ${warningMessage(error)}`);
   }
 
   const inbox = new Inbox({
@@ -384,15 +428,23 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // pode passar por "caixa vazia", senão o prune apagaria fila, ack pendente e
     // memória do que já foi entregue, e o item voltaria duplicado.
     fetch: async (session_id, cursor, limit) => {
+      const before = discoveryAuth;
       const engine = await core(undefined, true);
+      if (reconnectingAuth || (before && before !== discoveryAuth)) throw new GatewayCallError("Megamind is reconnecting.");
       return readScoped(() => engine.readInbox ? engine.readInbox(session_id, cursor, limit) : engine.read(session_id, {}));
     },
-    ack: async (session_id, ids) => (await core()).ack(session_id, ids),
+    ack: async (session_id, ids) => {
+      const before = discoveryAuth;
+      const engine = await core();
+      if (before === discoveryAuth && !reconnectingAuth) await engine.ack(session_id, ids);
+    },
     get acknowledges() {
       return acknowledges;
     },
     deliver: () => { throw new Error("Megamind inbox requires follow-up delivery"); },
     followUp: async (items, markers, signal, reserve) => {
+      const auth = discoveryAuth;
+      if (!auth || await currentAuthContext() !== auth) return false;
       const imageHints: string[] = [];
       const images: InboxImage[] = [];
       const paths: string[] = [];
@@ -405,7 +457,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           // Direct message/request metadata includes expires_at; chat keeps its own endpoint.
           const route = kind === "ask" || kind === "reply" ? "requests" : expires_at && kind !== "channel" ? "messages" : "chat";
           if (expires_at && Date.parse(expires_at) <= now()) continue;
-          const result = await downloadFiles(id, attachments, dir, signal, 4 - images.length, budget, route);
+          const result = await withGatewayAuth(auth, () => downloadFiles(id, attachments, dir, signal, 4 - images.length, budget, route));
           imageHints.push(...result.imageHints);
           paths.push(...result.saved);
           images.push(...result.images);
@@ -414,7 +466,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         }
       }
       const authority = await itemAuthority(items).catch(() => undefined);
-      if (signal.aborted || !active || isIdle?.() !== true) return false;
+      if (signal.aborted || !active || !isCurrentAuth(auth) || isIdle?.() !== true) return false;
       const tools = pi.getActiveTools?.();
       if (tools && !tools.includes("megamind_reply")) pi.setActiveTools([...tools, "megamind_reply"]);
       const body = items.map((item) => formatInboxItem(item, undefined, inboxLabel(), authority)).join("\n\n");
@@ -459,7 +511,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const generation = epoch;
     let items: unknown[];
     try {
-      items = resultList(await checkedToolCall(TOOL.requestsList, { session_id: current.session_id, box: "inbox" }));
+      const auth = discoveryAuth;
+      if (!auth || reconnectingAuth) return;
+      items = resultList(await withGatewayAuth(auth, () => checkedToolCall(TOOL.requestsList, { session_id: current.session_id, box: "inbox" })));
+      if (!isCurrentAuth(auth) || discoveryAuth !== auth) return;
     } catch (error) {
       messagingFailed(error);
       return;
@@ -694,6 +749,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           const { result: hello, context } = await observeAuth(() => engine.hello(sent));
           const owner = text(resultRecord(hello.session)?.owner_id);
           if (canUpdateProof()) {
+            const reconnect = reconnectingAuth;
+            reconnectingAuth = false;
+            if (reconnect && presence) { startEvents(); pollSoon(); }
             inboxPresenceSupported = hello.features?.includes("inbox_presence") === true;
             if (!inboxPresenceSupported) reportedPin = false;
             else if (typeof sent.inbox_pin === "boolean") reportedPin = sent.inbox_pin;
@@ -718,7 +776,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       try {
         return await helloWithProof(await presenceArgs(current, options.idle, withLastPrompt));
       } catch (error) {
-        const message = safeMessage(error);
+        const message = error instanceof GatewayCallError ? error.validationHint : "";
         // Campo novo na chamada: ele é o suspeito, a não ser que a recusa nomeie `idle`.
         if (withLastPrompt && rejectsValidation(message)) {
           lastPromptRefused = true;
@@ -757,7 +815,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       repo.project_id = key ? catalog?.byRepo.get(key) : undefined;
       return project;
     } catch (error) {
-      warnOnce("resolve", `${megamindName()} repo catalog unavailable: ${safeMessage(error)}`);
+      warnOnce("resolve", `${megamindName()} repo catalog unavailable: ${warningMessage(error)}`);
       return undefined;
     } finally {
       resolving = false;
@@ -832,7 +890,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     } catch (error) {
       if (generation !== epoch || !active) return;
       const delay = REGISTER_RETRY_MS[Math.min(autoAttempt++, REGISTER_RETRY_MS.length - 1)]!;
-      warnOnce("presence", `${megamindName()} presence registration failed: ${safeMessage(error)}`);
+      warnOnce("presence", `${megamindName()} presence registration failed: ${warningMessage(error)}`);
       // Continue tentando mesmo sem atividade: a caixa não depende de prompt humano.
       setConnection(now() - lastActivity > IDLE_LIMIT_MS ? "offline" : "reconnecting");
       if (retryTimer !== undefined) clearTimeout(retryTimer);
@@ -849,9 +907,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** SSE do device: só antecipa a leitura da inbox; o polling segue como garantia. */
   function startEvents() {
-    if (events !== undefined || !active || !presence) return;
+    const auth = discoveryAuth;
+    if (events !== undefined || !active || !presence || !auth) return;
     let warned = false;
-    events = openEvents(
+    events = withGatewayAuth(auth, () => openEvents(
       () => {
         lastActivity = now();
         pollSoon();
@@ -860,7 +919,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         onError: (error, failures, authError) => {
           if (warned || (!authError && failures < 3)) return;
           warned = true;
-          notify?.(`${megamindName()} events stream offline (polling continua): ${safeMessage(error)}`, "warning");
+          notify?.(`${megamindName()} events stream offline (polling continua): ${warningMessage(error)}`, "warning");
         },
         onOpen: () => { eventsQuota = false; },
         onStable: () => {
@@ -874,7 +933,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           eventsQuota = true;
         },
       },
-    );
+    ));
   }
 
   /**
@@ -888,7 +947,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // Quem está no projeto continua em megamind_who e no contador do rodapé.
       pi.sendMessage({ customType: PEER_TYPE, content, display: false }, { deliverAs: strong ? "steer" : "nextTurn" });
     } catch (error) {
-      warnOnce("peer", `${megamindName()} peer notice failed: ${safeMessage(error)}`);
+      warnOnce("peer", `${megamindName()} peer notice failed: ${warningMessage(error)}`);
     }
   }
 
@@ -905,7 +964,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     try {
       people = await (await core()).who(current.project_id);
     } catch (error) {
-      warnOnce("peer", `${megamindName()} who unavailable: ${safeMessage(error)}`);
+      warnOnce("peer", `${megamindName()} who unavailable: ${warningMessage(error)}`);
       return;
     }
     if (!active || generation !== epoch || presence !== current) return;
@@ -995,7 +1054,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const current = presence;
     // O heartbeat marca ociosidade; a leitura tem seu próprio timer.
     const idleFor = now() - lastActivity;
-    if (idleFor <= IDLE_LIMIT_MS) {
+    const changed = await currentAuthContext() !== discoveryAuth;
+    if (!active || generation !== epoch || presence !== current) return;
+    if (changed || reconnectingAuth || idleFor <= IDLE_LIMIT_MS) {
       lastIdleHelloAt = 0;
       try {
         const hello = await sayHello(current, { idle: false });
@@ -1004,7 +1065,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         applyHello(hello);
         await announceRound(hello.session);
       } catch (error) {
-        warnOnce("presence", `${megamindName()} presence heartbeat failed: ${safeMessage(error)}`);
+        warnOnce("presence", `${megamindName()} presence heartbeat failed: ${warningMessage(error)}`);
         setConnection("reconnecting");
       }
     } else if (idleFieldSupported && now() - lastIdleHelloAt >= IDLE_REGISTER_MS) {
@@ -1016,7 +1077,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         if (!active || generation !== epoch || presence !== current) return;
         rememberDeviceLabel(text(resultRecord(hello.session)?.device_label));
       } catch (error) {
-        warnOnce("presence", `${megamindName()} idle presence failed: ${safeMessage(error)}`);
+        warnOnce("presence", `${megamindName()} idle presence failed: ${warningMessage(error)}`);
       }
     }
     if (!active || generation !== epoch || presence !== current) return;
@@ -1306,8 +1367,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         }
         await token(config.tokenFile);
         credential = `ok (${configPath()})`;
-      } catch (error) {
-        credential = `ausente/inválida: ${safeMessage(error)}`;
+      } catch {
+        credential = "ausente/inválida";
       }
       // Primeira linha: de qual empresa é o Megamind desta sessão e contra qual
       // servidor — com duas empresas, era a pergunta que faltava.

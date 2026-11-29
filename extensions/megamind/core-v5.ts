@@ -158,16 +158,19 @@ export class CoreV5 implements MegamindCore {
   readonly core = 5;
   readonly directDelivery = false;
   readonly acknowledges = true;
-  readonly lastPrompt: boolean;
+  private readonly supportsLastPrompt: boolean;
+  private awaitingHello: boolean;
+  get lastPrompt(): boolean { return !this.awaitingHello && this.supportsLastPrompt; }
   readonly group: string;
   private readonly alias: string;
   /** Dispositivo desta sessão: a v5 não marca `same_device`, o cliente compara. */
   private device = "";
   readonly features: Set<string>;
 
-  constructor(capabilities: { features?: string[]; lastPrompt?: boolean; group?: string; alias?: string } = {}) {
+  constructor(capabilities: { features?: string[]; lastPrompt?: boolean; group?: string; alias?: string } = {}, awaitingHello = false) {
+    this.awaitingHello = awaitingHello;
     this.features = new Set(parseFeatures(capabilities.features));
-    this.lastPrompt = capabilities.lastPrompt === true;
+    this.supportsLastPrompt = capabilities.lastPrompt === true;
     this.group = capabilities.group ?? CHAT_GROUP;
     this.alias = capabilities.alias ?? this.group;
   }
@@ -176,6 +179,7 @@ export class CoreV5 implements MegamindCore {
     const { cwd: _cwd, ...payload } = args;
     const session = await checkedToolCall(TOOL.register, payload, signal);
     const record = resultRecord(session);
+    this.awaitingHello = false;
     if (record && Object.hasOwn(record, "features")) {
       this.features.clear();
       for (const feature of parseFeatures(record.features)) this.features.add(feature);

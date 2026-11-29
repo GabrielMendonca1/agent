@@ -1,3 +1,4 @@
+import { coreErrorMessage } from "./error-message.ts";
 // O núcleo do Megamind visto pelo cliente: hello, who, send, read, reply, bye.
 // Este arquivo fala a v6 direto; `core-v5.ts` implementa a mesma interface sobre
 // as tools antigas. Quem decide qual dos dois vale é `resolveCore`, pelo
@@ -9,6 +10,10 @@ import {
   callGateway,
   checkedToolCall,
   gatewayError,
+  GatewayCallError,
+  currentAuthContext,
+  withGatewayAuth,
+  type AuthContext,
   object,
   optional,
   resultRecord,
@@ -126,6 +131,7 @@ export interface MegamindCore {
   /** Servidor anunciou `capabilities.<empresa>.direct_delivery`: aceita `to_session`. */
   readonly directDelivery: boolean;
   readonly features?: ReadonlySet<string>;
+  readonly authContext?: AuthContext;
   /** Servidor anunciou `capabilities.<empresa>.agent_last_prompt`: pode levar a prévia do prompt. */
   readonly lastPrompt: boolean;
   /** Canal de grupo deste servidor (`arca` no antigo, `omni` no Omni novo). */
@@ -292,10 +298,10 @@ export function parseCandidates(detail: unknown): AddressCandidate[] {
 }
 
 /** Resultado recusado pelo servidor vira `CoreError` com código e candidatos. */
-export function requireOk(name: string, result: unknown): unknown {
+export function requireOk(_name: string, result: unknown): unknown {
   const failure = gatewayError(result);
   if (!failure) return result;
-  const message = [failure.code, failure.message].filter(Boolean).join(": ") || `${name} recusado pelo gateway`;
+  const message = coreErrorMessage(failure.code);
   throw new CoreError(message, failure.code, parseCandidates(failure.detail), failure.detail);
 }
 
@@ -303,7 +309,7 @@ export function requireOk(name: string, result: unknown): unknown {
 export async function requestProject(project_id: string | undefined, signal?: AbortSignal): Promise<string | undefined> {
   if (!project_id) return undefined;
   const listing = await callGateway("tools/list", {}, signal).catch((error: unknown) => {
-    if (error instanceof Error && error.message.endsWith("(-32601)")) return undefined;
+    if (error instanceof GatewayCallError && error.rpcCode === -32601) return undefined;
     throw error;
   });
   if (object(listing) && Array.isArray(listing.tools) && listing.tools.some((tool) =>
@@ -317,8 +323,10 @@ export async function requestProject(project_id: string | undefined, signal?: Ab
 export class CoreV6 implements MegamindCore {
   readonly core = CORE_V6;
   readonly acknowledges = false;
-  readonly directDelivery: boolean;
-  readonly lastPrompt: boolean;
+  private readonly supportsDirectDelivery: boolean;
+  private readonly supportsLastPrompt: boolean;
+  get directDelivery(): boolean { return !this.awaitingHello && this.supportsDirectDelivery; }
+  get lastPrompt(): boolean { return !this.awaitingHello && this.supportsLastPrompt; }
   readonly group: string;
   private readonly alias: string;
   readonly features: Set<string>;
@@ -327,13 +335,16 @@ export class CoreV6 implements MegamindCore {
   private readonly sessionDevice: boolean;
   whoInfo?: CoreWhoInfo;
 
-  constructor(capabilities: Omit<CoreProbe, "core"> = {}) {
+  private awaitingHello: boolean;
+
+  constructor(capabilities: Omit<CoreProbe, "core"> = {}, awaitingHello = false) {
+    this.awaitingHello = awaitingHello;
     this.features = new Set(parseFeatures(capabilities.features));
     this.inboxCursor = capabilities.inboxCursor === true;
     this.agentCwd = capabilities.agentCwd === true;
     this.sessionDevice = capabilities.sessionDevice === true;
-    this.directDelivery = capabilities.directDelivery === true;
-    this.lastPrompt = capabilities.lastPrompt === true;
+    this.supportsDirectDelivery = capabilities.directDelivery === true;
+    this.supportsLastPrompt = capabilities.lastPrompt === true;
     this.group = capabilities.group ?? CHAT_GROUP;
     this.alias = capabilities.alias ?? this.group;
   }
@@ -341,12 +352,13 @@ export class CoreV6 implements MegamindCore {
   async hello(args: HelloArgs, signal?: AbortSignal): Promise<CoreHello> {
     const { cwd, ...base } = args;
     const workingDir = cwd?.trim();
-    const payload = this.agentCwd && workingDir !== undefined && !/\p{Cc}/u.test(workingDir) && [...workingDir].length <= 512
+    const payload = !this.awaitingHello && this.agentCwd && workingDir !== undefined && !/\p{Cc}/u.test(workingDir) && [...workingDir].length <= 512
       ? { ...base, cwd: workingDir }
       : base;
     const record = resultRecord(await checkedToolCall(TOOL.hello, {
       ...payload, ...(this.features.has("channel_kind") ? { kinds: ["channel"] } : {}),
     }, signal)) ?? {};
+    this.awaitingHello = false;
     if (Object.hasOwn(record, "features")) {
       this.features.clear();
       for (const feature of parseFeatures(record.features)) this.features.add(feature);
@@ -369,7 +381,7 @@ export class CoreV6 implements MegamindCore {
       ...optional(record, "org_sync_error"),
       ...(Array.isArray(record.maintainers) ? { maintainers: record.maintainers.filter((v): v is string => typeof v === "string") } : {}),
     };
-    return parsePeople(result, this.sessionDevice);
+    return parsePeople(result, !this.awaitingHello && this.sessionDevice);
   }
 
   async send(session_id: string, args: SendArgs, signal?: AbortSignal): Promise<CoreSent> {
@@ -487,25 +499,47 @@ export async function probeCore(signal?: AbortSignal): Promise<CoreProbe> {
   return { ...(Number.isFinite(version) ? { core: version } : {}), group, alias, ...optionalCapabilities };
 }
 
-let cached: Promise<MegamindCore> | undefined;
+// AuthContext is interned by endpoint, tenant and credential hash. Replacing the
+// context (even on a return to a prior hub) deliberately invalidates discovery.
+let cached: { auth: AuthContext; pending: Promise<MegamindCore> } | undefined;
+
+function bindCore(core: MegamindCore, auth: AuthContext): MegamindCore {
+  return new Proxy(core, {
+    get(target, key, receiver) {
+      if (key === "authContext") return auth;
+      const value = Reflect.get(target, key, receiver);
+      return typeof value === "function" ? (...args: unknown[]) => withGatewayAuth(auth, () => Reflect.apply(value, target, args)) : value;
+    },
+  });
+}
 
 /** O núcleo desta sessão: v6 quando o servidor o anuncia, senão o adaptador v5. */
-export async function resolveCore(signal?: AbortSignal, requireProbe = false): Promise<MegamindCore> {
-  const pending = cached ??= (async () => {
-    const probe = await probeCore(signal);
-    if (probe.core !== undefined && probe.core >= CORE_V6) return new CoreV6(probe);
-    const { CoreV5 } = await import("./core-v5.ts");
-    return new CoreV5(probe);
-  })();
+export async function resolveCore(signal?: AbortSignal, requireProbe = false, auth?: AuthContext, reconnect = false): Promise<MegamindCore> {
+  auth ??= await currentAuthContext();
+  if (!auth) { resetCore(); throw new GatewayCallError(coreErrorMessage("unauthenticated")); }
+  const context = auth;
+  if (cached?.auth !== context) {
+    const awaitingHello = reconnect || cached !== undefined;
+    const pending = withGatewayAuth(context, async () => {
+      const probe = await probeCore(signal);
+      // The new hub must first complete hello before optional comms are enabled.
+      if (awaitingHello) probe.features = [];
+      if (probe.core !== undefined && probe.core >= CORE_V6) return bindCore(new CoreV6(probe, awaitingHello), context);
+      const { CoreV5 } = await import("./core-v5.ts");
+      return bindCore(new CoreV5(probe, awaitingHello), context);
+    });
+    cached = { auth: context, pending };
+  }
+  const entry = cached;
   try {
-    return await pending;
+    return await entry.pending;
   } catch (error) {
-    if (cached === pending) cached = undefined;
+    if (cached === entry) cached = undefined;
     // Falha transitória não autoriza ler a caixa por um protocolo que confirma por ID.
-    if (requireProbe && !(error instanceof Error && error.message.endsWith("(-32601)"))) throw error;
+    if (requireProbe && !(error instanceof GatewayCallError && error.rpcCode === -32601)) throw error;
     const names = serverProfile(undefined, megamindProfile().id);
     const { CoreV5 } = await import("./core-v5.ts");
-    return new CoreV5(names);
+    return bindCore(new CoreV5(names), context);
   }
 }
 

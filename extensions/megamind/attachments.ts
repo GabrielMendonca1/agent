@@ -7,7 +7,7 @@ import { lstat, mkdir, mkdtemp, open, realpath, stat, unlink } from "node:fs/pro
 import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { assertSafeUrl, metadata, object, token, type JsonObject } from "./gateway.ts";
+import { assertSafeUrl, gatewayAuth, object, statusError, type JsonObject } from "./gateway.ts";
 import { normalizeInboxImage } from "./attachment-image.ts";
 import { LocalError } from "./local-error.ts";
 
@@ -70,10 +70,9 @@ function attachmentUrl(endpoint: string, route: string, ...segments: string[]): 
 }
 
 async function authorized(signal?: AbortSignal): Promise<{ endpoint: string; bearer: string; signal: AbortSignal }> {
-  const config = await metadata();
-  const bearer = await token(config.tokenFile);
+  const { endpoint, bearer } = await gatewayAuth();
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  return { endpoint: config.endpoint, bearer, signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
+  return { endpoint, bearer, signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
 }
 
 export type UploadArgs = { session_id: string; body: string; request_id: string; files: readonly LocalFile[] }
@@ -117,7 +116,7 @@ export async function uploadChat(args: UploadArgs, signal?: AbortSignal): Promis
     body: form,
     signal: auth.signal,
   });
-  if (!response.ok) throw new Error(`File upload refused (HTTP ${response.status})`);
+  if (!response.ok) throw statusError(response.status);
   const result: unknown = await response.json();
   return object(result) ? result : {};
 }

@@ -1,3 +1,4 @@
+import { coreErrorMessage } from "./error-message.ts";
 // As tools do Megamind que o modelo enxerga (contrato v6, §"Ferramentas do
 // agente"). Só validação e formatação: presença e transporte ficam no
 // `index.ts`, que entra por `ToolDeps`; o endereço quem resolve é o servidor.
@@ -17,7 +18,7 @@ import {
 } from "./core.ts";
 import { attachmentDir, chatChannelOf, DownloadDirectoryError, downloadFiles, inboxDir, MAX_FILES, MAX_FILE_BYTES, resolveFiles, uploadChat } from "./attachments.ts";
 import { localityOf, localMark } from "./devices.ts";
-import { MEGAMIND_OFF, object, redactBearer, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
+import { GatewayCallError, withGatewayAuth, MEGAMIND_OFF, object, redactBearer, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
 import { LocalError, type LocalIssue } from "./local-error.ts";
 import { megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
 import type { RenderTheme } from "./render.ts";
@@ -199,22 +200,6 @@ function coreErrorDetail(detail: unknown, kind: "lookup" | "reply"): string | un
   return fields.length ? `Server detail: ${fields.join(", ")}.` : undefined;
 }
 
-const CORE_ERROR_MESSAGES = new Map([
-  ["not_found", "not_found: Not found."],
-  ["conflict", "conflict: The request conflicts with the current record."],
-  ["forbidden", "forbidden: This session is not allowed to perform that action."],
-  ["rate_limited", "rate_limited: Too many requests. Wait before retrying."],
-  ["unauthenticated", "unauthenticated: Check this session's Megamind enrollment."],
-  ["invalid_request", "invalid_request: Check the tool arguments."],
-]);
-const GENERIC_CORE_ERROR = "Megamind request failed.";
-
-function coreErrorMessage(code: string | undefined): string {
-  if (!code) return GENERIC_CORE_ERROR;
-  if (code.startsWith("upstream_")) return "Megamind could not complete the request because an upstream service failed.";
-  return CORE_ERROR_MESSAGES.get(code) ?? GENERIC_CORE_ERROR;
-}
-
 function formatLocalError(issue: LocalIssue): string {
   switch (issue.kind) {
     case "v5_read_with": return "This v5 Mainframe cannot read a conversation by session. Omit `with` to read your inbox.";
@@ -236,7 +221,8 @@ function formatLocalError(issue: LocalIssue): string {
 /** Recusa do servidor em texto de agente; `conflict` pode trazer candidatos. */
 export function formatCoreError(error: unknown, profile: MegamindProfile = megamindProfile()): string {
   if (error instanceof LocalError) return formatLocalError(error.issue);
-  if (!(error instanceof CoreError)) return GENERIC_CORE_ERROR;
+  if (error instanceof GatewayCallError) return error.message;
+  if (!(error instanceof CoreError)) return coreErrorMessage(undefined);
   if (error.code === "conflict" && error.candidates.length > 0) {
     return [
       "conflict: this address matches more than one session. Retry with the full id of one of them:",
@@ -465,9 +451,10 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           const channel = chatChannelOf(to, core.group, group.slice(1));
           if (!channel && !core.features?.has("session_attachments")) return toolError("megamind_send: this Mainframe does not support session or device attachments yet");
           const files = await resolveFiles(paths, ctx?.cwd ?? process.cwd(), core.features?.has("filename_runes"));
-          const posted = await uploadChat({ session_id: current.session_id, body: body.trim(), request_id: randomUUID(), files,
+          const post = () => uploadChat({ session_id: current.session_id, body: body.trim(), request_id: randomUUID(), files,
             ...(channel ? { channel } : { to }),
           }, signal);
+          const posted = await (core.authContext ? withGatewayAuth(core.authContext, post) : post());
           const label = to;
           const names = files.map((file) => file.name).join(", ");
           const id = text(posted.id) ?? text(posted.message_id);

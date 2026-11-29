@@ -1,3 +1,5 @@
+import { debuglog } from "node:util";
+import { coreErrorMessage } from "./error-message.ts";
 // Transporte da extensão arca-megamind: config do enrollment, credencial e a chamada
 // JSON-RPC ao gateway MCP. Módulo puro — nenhuma dependência de `pi`.
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -108,6 +110,30 @@ export function redactBearer(value: string): string {
   return value.replace(/Bearer\s+\S+/giu, "Bearer [redacted]");
 }
 
+const debug = debuglog("megamind");
+function debugRemoteError(value: string | undefined, bearer: string): void {
+  if (!value || !debug.enabled) return;
+  const clean = stripControl(redactBearer(value.replaceAll(bearer, "[redacted]")))
+    .replace(/\b(token|access_token|api_key|key|sig|signature|password|secret|code)\s*[:=]\s*[^&\s]+/giu, "$1=[redacted]");
+  debug("remote error: %s", clean.slice(0, 512));
+}
+
+export class GatewayCallError extends Error {
+  readonly rpcCode?: number;
+  readonly validationHint: string;
+
+  constructor(message: string, rpcCode?: number, validationHint = message) {
+    super(message);
+    this.rpcCode = rpcCode;
+    this.validationHint = validationHint;
+  }
+}
+
+export function statusError(status: number): GatewayCallError {
+  const code = new Map([[400, "invalid_request"], [401, "unauthenticated"], [403, "forbidden"], [404, "not_found"], [409, "conflict"], [429, "rate_limited"]]).get(status);
+  return new GatewayCallError(`${coreErrorMessage(code)} (HTTP ${status})`);
+}
+
 export function safeMessage(error: unknown): string {
   return error instanceof Error ? redactBearer(error.message) : `${megamindName()} request failed`;
 }
@@ -124,6 +150,7 @@ export function assertSafeUrl(value: string): URL {
 // The identity object changes even when a previously observed account or hub returns.
 export type AuthContext = Readonly<{ company: string; configPath: string; endpoint: string; credentialHash: string }>;
 let observedAuth: AuthContext | undefined;
+const requiredAuth = new AsyncLocalStorage<AuthContext>();
 const authObservation = new AsyncLocalStorage<Set<AuthContext>>();
 
 async function loadAuth() {
@@ -138,7 +165,7 @@ async function loadAuth() {
       || observedAuth.endpoint !== endpoint || observedAuth.credentialHash !== credentialHash) {
       observedAuth = { company: profile.id, configPath: path, endpoint, credentialHash };
     }
-    return { endpoint, bearer, context: observedAuth };
+    return { endpoint, bearer, context: observedAuth, eventsEndpoint: config.eventsUrl };
   } catch (error) {
     observedAuth = undefined;
     throw error;
@@ -161,9 +188,20 @@ export async function observeAuth<T>(run: () => Promise<T>): Promise<{ result: T
   return { result, context };
 }
 
+export function withGatewayAuth<T>(context: AuthContext, run: () => T): T {
+  return requiredAuth.run(context, run);
+}
+
+export async function gatewayAuth() {
+  const auth = await loadAuth();
+  const expected = requiredAuth.getStore();
+  if (expected && expected !== auth.context) throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
+  return auth;
+}
+
 /** `signal` do chamador cancela junto com o timeout próprio da chamada. */
 export async function callGateway(method: string, params: JsonObject, signal?: AbortSignal): Promise<unknown> {
-  const { endpoint, bearer, context } = await loadAuth();
+  const { endpoint, bearer, context } = await gatewayAuth();
   authObservation.getStore()?.add(context);
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -183,7 +221,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(`gateway HTTP ${response.status}`);
+    if (!response.ok) throw statusError(response.status);
     const length = response.headers.get("content-length");
     if (length !== null && (!/^\d+$/u.test(length) || Number(length) > MAX_RESPONSE)) {
       throw new Error("gateway response is too large");
@@ -211,19 +249,27 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
     }
     const rpc: unknown = JSON.parse(new TextDecoder().decode(bytes));
     if (!object(rpc)) throw new Error("gateway returned invalid JSON");
-    // O código entra na mensagem: é por ele (`-32601`/`-32602`) que o cliente
-    // reconhece "tool que não existe neste servidor" sem depender do texto.
+    // Keep the numeric RPC code for compatibility checks, not the remote prose.
     if (object(rpc.error)) {
       const message = typeof rpc.error.message === "string" ? rpc.error.message : "gateway RPC error";
       const code = typeof rpc.error.code === "number" && Number.isFinite(rpc.error.code) ? rpc.error.code : undefined;
-      throw new Error(code === undefined ? message : `${message} (${code})`);
+      debugRemoteError(message, bearer);
+      throw new GatewayCallError(coreErrorMessage(code === -32602 ? "invalid_request" : undefined), code,
+        code === -32602 ? "invalid params" : "");
     }
-    gatewayStatus.lastOkAt = Date.now();
-    return rpc.result ?? {};
+    const result = rpc.result ?? {};
+    const failure = gatewayError(result);
+    if (failure) {
+      debugRemoteError(failure.message, bearer);
+      gatewayStatus.lastErrorAt = Date.now();
+      gatewayStatus.lastError = coreErrorMessage(failure.code);
+    } else gatewayStatus.lastOkAt = Date.now();
+    return result;
   } catch (error) {
     gatewayStatus.lastErrorAt = Date.now();
-    gatewayStatus.lastError = safeMessage(error);
-    throw error;
+    const local = error instanceof GatewayCallError ? error : new GatewayCallError(coreErrorMessage(undefined));
+    gatewayStatus.lastError = local.message;
+    throw local;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
@@ -238,26 +284,13 @@ export function toolCall(name: string, args: JsonObject, signal?: AbortSignal): 
 /** Chamadas internas só avançam estado depois de aceitas pelo MCP. */
 export async function checkedToolCall(name: string, args: JsonObject, signal?: AbortSignal): Promise<unknown> {
   const result = await toolCall(name, args, signal);
-  const failure = gatewayFailure(result);
+  const failure = gatewayError(result);
   if (failure) {
-    const error = new Error(`${megamindName()} ${name} rejected by gateway: ${failure}`);
-    gatewayStatus.lastErrorAt = Date.now();
-    gatewayStatus.lastError = error.message;
-    throw error;
+    const message = coreErrorMessage(failure.code);
+    const hint = failure.code === "invalid_request" && /\bidle\b/iu.test(failure.message ?? "") ? "invalid_request idle" : message;
+    throw new GatewayCallError(message, undefined, hint);
   }
   return result;
-}
-
-/**
- * Erro de tool do contrato (§1): resultado MCP com `isError` e
- * `content[0].text` = `{"error":{"code","message"}}`. Devolve o texto do erro
- * (`code: message`) ou `undefined` quando a chamada deu certo — sem isto uma
- * recusa do servidor passaria por sucesso.
- */
-export function gatewayFailure(result: unknown): string | undefined {
-  const failure = gatewayError(result);
-  if (!failure) return undefined;
-  return [failure.code, failure.message].filter(Boolean).join(": ") || "gateway rejected the call";
 }
 
 /** Erro de tool com o `detail` preservado: a v6 manda ali os candidatos de um endereço ambíguo. */
@@ -387,9 +420,8 @@ export function openEvents(onEvent: (event: GatewayEvent) => void, options: Even
     controller = local;
     let stableTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const config = await metadata();
-      const bearer = await token(config.tokenFile);
-      const url = assertSafeUrl(config.eventsUrl ?? eventsUrl(config.endpoint)).toString();
+      const { endpoint, bearer, eventsEndpoint } = await gatewayAuth();
+      const url = assertSafeUrl(eventsEndpoint ?? eventsUrl(endpoint)).toString();
       if (closed) return;
       const response = await fetch(url, {
         method: "GET",
@@ -405,7 +437,7 @@ export function openEvents(onEvent: (event: GatewayEvent) => void, options: Even
         return;
       }
       if (!response.ok) {
-        const error = new Error(`events HTTP ${response.status}`);
+        const error = statusError(response.status);
         reportError(error, response.status === 401 || response.status === 403);
         return;
       }
@@ -464,7 +496,7 @@ export function openEvents(onEvent: (event: GatewayEvent) => void, options: Even
 
   function reportError(error: unknown, authError = false): void {
     gatewayStatus.lastErrorAt = Date.now();
-    gatewayStatus.lastError = safeMessage(error);
+    gatewayStatus.lastError = error instanceof GatewayCallError ? error.message : coreErrorMessage(undefined);
     failures += 1;
     options.onError?.(error, failures, authError);
   }
