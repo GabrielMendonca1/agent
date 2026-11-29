@@ -97,6 +97,23 @@ try {
     assert.ok(existsSync(record.endpoint), 'owner restores the missing local socket');
   }
   console.log('ok live pid survives a missing socket and old timestamp; sweep refreshes and re-listens');
+  if (['darwin', 'linux', 'win32'].includes(process.platform)) {
+    const { endpointFor } = await jiti.import(join(repo, 'agent/extensions/agent/peers/mesh.ts'));
+    let published;
+    for (let i = 0; i < 200; i++) {
+      published = JSON.parse(readFileSync(file, 'utf8'));
+      if (published.processBirth) break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      sweep();
+    }
+    assert.ok(published.processBirth, 'owner publishes the process birth identity');
+    const stale = '019a0000-0000-7000-8000-00000000dead';
+    const staleFile = join(dir, `${stale}.json`);
+    writeFileSync(staleFile, JSON.stringify({ ...published, id: stale, endpoint: endpointFor(stale, dir), processBirth: 'wrong-birth' }));
+    await me.call('peers_list', {});
+    assert.ok(!existsSync(staleFile), 'a live but reused PID cannot preserve a stale record');
+    console.log('ok confirmed process birth mismatch removes a reused PID');
+  }
   await waitStatus('<muted>1 sessão</>', 'nova sessão atualiza sem ação local');
   await newcomer.stop();
   await waitStatus(undefined, 'saída da última outra sessão limpa sem ação local');
