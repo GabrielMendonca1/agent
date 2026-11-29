@@ -747,6 +747,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           const sent = inboxPresenceSupported ? { ...base, ...(last_input_at ? { last_input_at } : {}),
             ...(inbox_pin !== undefined ? { inbox_pin } : {}) } : base;
           const { result: hello, context } = await observeAuth(() => engine.hello(sent));
+          // A config/token change may not have been observed by any other RPC yet.
+          if (!context || await currentAuthContext() !== context || discoveryAuth !== context || !canUpdateProof()) {
+            throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
+          }
           const owner = text(resultRecord(hello.session)?.owner_id);
           if (canUpdateProof()) {
             const reconnect = reconnectingAuth;

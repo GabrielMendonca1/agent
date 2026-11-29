@@ -8,6 +8,9 @@ import {
   CoreError,
   parseAttachments,
   parseFeatures,
+  enumField,
+  REQUEST_ITEM_STATES,
+  SESSION_HARNESSES,
   deliveryOf,
   parseHeld,
   parsePriority,
@@ -26,6 +29,7 @@ import {
 } from "./core.ts";
 import {
   checkedToolCall,
+  verifyGatewayAuth,
   object,
   optional,
   resultList,
@@ -71,7 +75,7 @@ function sessionOf(value: unknown): (CoreSession & { device_id?: string; owner_n
     session_id,
     ...optional(value, "label"),
     ...optional(value, "project_id"),
-    ...optional(value, "harness"),
+    ...enumField(value, "harness", SESSION_HARNESSES),
     ...optional(value, "note"),
     ...optional(value, "branch"),
     ...optional(value, "owner_name"),
@@ -113,7 +117,7 @@ export function itemOf(entry: unknown): CoreItem | undefined {
       kind: "ask",
       from,
       ...optional(entry, "body"),
-      ask: { ...optional(entry, "title"), ...optional(entry, "status") },
+      ask: { ...optional(entry, "title"), ...enumField(entry, "status", REQUEST_ITEM_STATES) },
       ...metadata,
     };
   }
@@ -126,7 +130,7 @@ export function itemOf(entry: unknown): CoreItem | undefined {
       ...optional(entry, "result"),
       ...optional(entry, "result_owner_id"),
       ...optional(entry, "result_via"),
-      ask: { ...optional(entry, "title"), ...optional(entry, "status") },
+      ask: { ...optional(entry, "title"), ...enumField(entry, "status", REQUEST_ITEM_STATES) },
       ...metadata,
     };
   }
@@ -179,6 +183,7 @@ export class CoreV5 implements MegamindCore {
     const { cwd: _cwd, ...payload } = args;
     const session = await checkedToolCall(TOOL.register, payload, signal);
     const record = resultRecord(session);
+    await verifyGatewayAuth();
     this.awaitingHello = false;
     if (record && Object.hasOwn(record, "features")) {
       this.features.clear();

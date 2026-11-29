@@ -104,7 +104,8 @@ export function overlapNotice(o: { who: string; owner?: string; branch?: string;
 
 export function formatInboxItem(item: CoreItem, _self?: string, megamind?: string, authority?: ItemAuthority, history = false): string {
   const who = whoOf(item);
-  const at = safeInline(item.created_at);
+  const stamp = item.created_at ? new Date(item.created_at) : undefined;
+  const at = stamp && Number.isFinite(stamp.getTime()) ? stamp.toISOString().replace(/\.000Z$/u, "Z") : "—";
   const to = replyTo(item);
   const id = safeInline(item.id, 64);
   const title = safeInline(item.ask?.title);
@@ -121,17 +122,14 @@ export function formatInboxItem(item: CoreItem, _self?: string, megamind?: strin
       ? `This was your request. If you still need something, reply with megamind_send {to: "${to}"}.`
       : "This was your request; continue on your own from here.";
   } else {
-    const stamp = item.created_at ? new Date(item.created_at) : undefined;
-    const minute = stamp && Number.isFinite(stamp.getTime())
-      ? `${stamp.toISOString().slice(0, 16).replace("T", " ")}Z` : "—";
+    const minute = at === "—" ? at : `${at.slice(0, 16).replace("T", " ")}Z`;
     header = `from ${who} · ${minute}`;
     guidance = to ? `reply: megamind_send {to: "${to}"}` : "";
   }
-  const heldReason = safeInline(item.held_reason);
   const footer = [
     title ? `${REQUEST_TITLE_PREFIX}${title}` : "",
     megamind ? `megamind: ${safeInline(megamind, 20)}` : "",
-    item.held ? `held${heldReason ? `: ${heldReason}` : ""}` : "",
+    item.held ? "held: No live session was woken." : "",
     attachmentLine(item),
     history ? "" : guidance,
   ];

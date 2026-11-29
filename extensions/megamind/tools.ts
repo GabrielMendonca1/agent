@@ -367,10 +367,11 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         const info = core.whoInfo;
         if (info?.org) lines.unshift(`org: ${safeInline(info.org)}`);
         if (info?.maintainers) lines.unshift(`maintainers: ${info.maintainers.map((handle) => safeInline(handle)).join(", ") || "none listed"}`);
-        if (info?.org_sync_error) lines.unshift(`WARNING: org sync failed: ${safeInline(info.org_sync_error)}`);
+        if (info?.orgSyncFailed) lines.unshift("Organization sync is failing on the Mainframe; owners can check the server logs.");
         // `details` só alimenta a renderização da TUI; o texto do modelo não muda.
         const details = {
-          ...info,
+          ...(info?.org ? { org: info.org } : {}),
+          ...(info?.maintainers ? { maintainers: info.maintainers } : {}),
           people: people.length,
           online: people.filter((person) => person.app_online).length,
           sessions: people.reduce((total, person) => total + person.sessions.length, 0),
@@ -398,7 +399,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       try {
         const projects = await listProjects(signal);
         const lines = projects.map(({ id, title, status, repos }) => [
-          safeInline(id, 64), safeInline(title, 120), safeInline(status),
+          safeInline(id, 64), safeInline(title, 120), ["active", "paused", "archived", "completed", "planned"].find(value => value === status) ?? "",
           repos.map((repo) => safeInline(repo, 250)).join(", "),
         ].filter(Boolean).join(" · "));
         return { content: [{ type: "text", text: lines.join("\n") || "No projects in the catalog." }], details: { projects: projects.length } };

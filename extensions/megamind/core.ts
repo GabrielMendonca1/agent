@@ -13,6 +13,7 @@ import {
   GatewayCallError,
   currentAuthContext,
   withGatewayAuth,
+  verifyGatewayAuth,
   type AuthContext,
   object,
   optional,
@@ -42,7 +43,7 @@ export type CoreSession = {
 export type CorePerson = { handle: string; name?: string; org_role?: string; app_online: boolean; sessions: CoreSession[] };
 
 /** Contexto de org/repo devolvido pelo who do servidor novo. */
-export type CoreWhoInfo = { org?: string; maintainers?: string[]; org_sync_error?: string };
+export type CoreWhoInfo = { org?: string; maintainers?: string[]; orgSyncFailed?: boolean };
 
 /** Prioridade do projeto, só quando o projeto tem uma. */
 export type CorePriority = { title: string; done: number; total: number; next?: string; blocked: string[] };
@@ -72,12 +73,11 @@ export type CoreItem = {
   explicit?: boolean;
   expires_at?: string;
   held?: true;
-  held_reason?: string;
 };
 
 /** O servidor só marca posts retidos e só mostra a marca à conta autora. */
-export function parseHeld(value: JsonObject): Pick<CoreItem, "held" | "held_reason"> {
-  return value.held === true ? { held: true, ...optional(value, "held_reason") } : {};
+export function parseHeld(value: JsonObject): Pick<CoreItem, "held"> {
+  return value.held === true ? { held: true } : {};
 }
 
 export type CoreAttachment = { name: string; size?: number; mime?: string };
@@ -148,6 +148,14 @@ export interface MegamindCore {
   ack(session_id: string, ids: string[], signal?: AbortSignal): Promise<void>;
 }
 
+export const SESSION_HARNESSES = ["pi", "claude-code", "codex", "desktop"];
+export const REQUEST_ITEM_STATES = ["sent", "accepted", "declined", "in_progress", "done", "failed", "expired", "approved", "denied", "pending"];
+
+export function enumField<K extends string>(record: JsonObject, field: K, allowed: readonly string[]): Partial<Record<K, string>> {
+  const value = text(record[field]);
+  return value && allowed.includes(value) ? optional(record, field) : {};
+}
+
 function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : undefined;
 }
@@ -180,10 +188,10 @@ export function parseSession(value: unknown, sessionDevice = false): CoreSession
     ...optional(value, "label"),
     ...(sessionDevice ? optional(value, "device_label") : {}),
     ...optional(value, "project_id"),
-    ...optional(value, "harness"),
+    ...enumField(value, "harness", SESSION_HARNESSES),
     ...optional(value, "note"),
     ...optional(value, "branch"),
-    ...optional(value, "status"),
+    ...enumField(value, "status", ["working", "idle", "closed"]),
     ...optional(value, "last_seen"),
     ...(value.same_device === true ? { same_device: true } : {}),
     ...(Number.isFinite(at) ? { at } : {}),
@@ -202,7 +210,7 @@ export function parsePeople(value: unknown, sessionDevice = false): CorePerson[]
       const session = parseSession(raw, sessionDevice);
       if (session) sessions.push(session);
     }
-    people.push({ handle, ...optional(item, "name"), ...optional(item, "org_role"), app_online: item.app_online === true, sessions });
+    people.push({ handle, ...optional(item, "name"), ...enumField(item, "org_role", ["owner", "member", "none", "unknown"]), app_online: item.app_online === true, sessions });
   }
   return people;
 }
@@ -218,7 +226,7 @@ export function parseItem(value: unknown): CoreItem | undefined {
   const id = text(value.id)?.trim();
   if (!id || !RECORD_ID.test(id)) return undefined;
   const from = object(value.from) ? value.from : {};
-  const ask = object(value.ask) ? { ...optional(value.ask, "title"), ...optional(value.ask, "status") } : undefined;
+  const ask = object(value.ask) ? { ...optional(value.ask, "title"), ...enumField(value.ask, "status", REQUEST_ITEM_STATES) } : undefined;
   return {
     id,
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: `kind` acabou de ser conferido contra ITEM_KINDS.
@@ -358,6 +366,7 @@ export class CoreV6 implements MegamindCore {
     const record = resultRecord(await checkedToolCall(TOOL.hello, {
       ...payload, ...(this.features.has("channel_kind") ? { kinds: ["channel"] } : {}),
     }, signal)) ?? {};
+    await verifyGatewayAuth();
     this.awaitingHello = false;
     if (Object.hasOwn(record, "features")) {
       this.features.clear();
@@ -378,7 +387,7 @@ export class CoreV6 implements MegamindCore {
     const record = resultRecord(result) ?? {};
     this.whoInfo = {
       ...optional(record, "org"),
-      ...optional(record, "org_sync_error"),
+      ...(text(record.org_sync_error)?.trim() ? { orgSyncFailed: true } : {}),
       ...(Array.isArray(record.maintainers) ? { maintainers: record.maintainers.filter((v): v is string => typeof v === "string") } : {}),
     };
     return parsePeople(result, !this.awaitingHello && this.sessionDevice);

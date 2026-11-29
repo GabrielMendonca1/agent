@@ -192,6 +192,10 @@ export function withGatewayAuth<T>(context: AuthContext, run: () => T): T {
   return requiredAuth.run(context, run);
 }
 
+export async function verifyGatewayAuth(): Promise<void> {
+  if (requiredAuth.getStore()) await gatewayAuth();
+}
+
 export async function gatewayAuth() {
   const auth = await loadAuth();
   const expected = requiredAuth.getStore();
