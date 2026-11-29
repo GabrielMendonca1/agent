@@ -69,19 +69,19 @@ exit /b
 exit /b
 
 :overlay_update
-"%NODE_BIN%" "%UPDATER%" %REST%
+"%NODE_BIN%" "%UPDATER%" --store "%STORE%" %REST%
 exit /b
 
 :overlay_rollback
-"%NODE_BIN%" "%UPDATER%" --rollback %REST%
+"%NODE_BIN%" "%UPDATER%" --store "%STORE%" --rollback %REST%
 exit /b
 
 :overlay_status
-"%NODE_BIN%" "%UPDATER%" --status %REST%
+"%NODE_BIN%" "%UPDATER%" --store "%STORE%" --status %REST%
 exit /b
 
 :overlay_gc
-"%NODE_BIN%" "%UPDATER%" --gc %REST%
+"%NODE_BIN%" "%UPDATER%" --store "%STORE%" --gc %REST%
 exit /b
 
 :delegate
@@ -90,7 +90,7 @@ call "%ACTIVE_PI%" %*
 exit /b
 
 :missing
-echo Pi overlay is not installed; run: "%NODE_BIN%" "%UPDATER%" 1>&2
+echo Pi overlay is not installed; run: "%NODE_BIN%" "%UPDATER%" --store "%STORE%" 1>&2
 exit /b 1
 
 :update
@@ -127,11 +127,11 @@ goto :update_scan
 :update_done
 if /i "%MODE%"=="delegate" goto :delegate
 if /i "%MODE%"=="all" goto :update_all
-"%NODE_BIN%" "%UPDATER%" --install-artifact latest
+"%NODE_BIN%" "%UPDATER%" --store "%STORE%" --install-artifact latest
 exit /b
 
 :update_all
-"%NODE_BIN%" "%UPDATER%" --install-artifact latest
+"%NODE_BIN%" "%UPDATER%" --store "%STORE%" --install-artifact latest
 if errorlevel 1 exit /b
 if not exist "%ACTIVE_PI%" goto :missing
 call "%ACTIVE_PI%" update %EXTRA%

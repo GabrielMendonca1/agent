@@ -88,6 +88,12 @@ try {
   assert.match(adopt(join(root,'another','bin/pi-wrapper.cmd'),false).stderr,/Will not overwrite .*agent\.cmd/);
   assert.equal(readFileSync(cmd,'utf8'),original);
  });
+ test('Windows maintenance routes pass the selected store to the updater',()=>{
+  const wrapper=readFileSync(join(repo,'scripts/agent-wrapper.cmd'),'utf8');
+  const routes=wrapper.split(/\r?\n/u).filter(line=>line.startsWith('"%NODE_BIN%" "%UPDATER%" '));
+  assert.equal(routes.length,6);
+  for (const route of routes) assert.match(route,/^"%NODE_BIN%" "%UPDATER%" --store "%STORE%"(?: |$)/u);
+ });
  // The real PowerShell bootstrap can exercise launcher failure paths with a local,
  // hashed child fixture; no downloads or real profile needed.
  const powershell = process.platform === 'win32' ? 'powershell' : 'pwsh';
@@ -150,6 +156,18 @@ try {
    const r=ps('--adopt-launcher','--store',alternate);
    assert.equal(r.status,0,r.stdout+r.stderr);
    assert.match(r.stdout,/custom store version fixture/);
+   writeFileSync(join(fixtureOverlay,'scripts/agent-update.mjs'),`
+     if (process.env.AGENT_STORE || process.argv.slice(2).join("|") !== ${JSON.stringify(['--store',alternate,'--status'].join("|"))}) process.exit(9);
+     console.log('custom store maintenance fixture');`);
+   const maintenanceEnv={...psEnv};
+   delete maintenanceEnv.AGENT_STORE;
+   delete maintenanceEnv.AGENT_REPO;
+   const maintenance=spawnSync(powershell,['-NoProfile','-Command',
+    '& $env:FIXTURE_CMD overlay-status; exit $LASTEXITCODE'],{
+    env:{...maintenanceEnv,FIXTURE_CMD:cmd},encoding:'utf8',
+   });
+   assert.equal(maintenance.status,0,maintenance.stdout+maintenance.stderr);
+   assert.match(maintenance.stdout,/custom store maintenance fixture/);
   });
  } else {
   console.log('skip Windows bootstrap launcher fixtures (PowerShell unavailable)');
