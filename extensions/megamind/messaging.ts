@@ -206,7 +206,7 @@ export type InboxDeps = {
   acknowledges: boolean;
   /** Entrega o texto; o Pi aguarda confirmação explícita pelo histórico. */
   deliver: (text: string, signal: AbortSignal, marker: string) => void | Promise<void> | "await-insertion";
-  followUp?: (text: string, items: CoreItem[], markers: string[], signal: AbortSignal) => Promise<boolean>;
+  followUp?: (items: CoreItem[], markers: string[], signal: AbortSignal, reserve: () => void) => Promise<boolean>;
   deliveryTimeoutMs?: number;
   deliveryRetryMs?: number;
   now?: () => number;
@@ -378,6 +378,21 @@ export class Inbox {
     return confirmed;
   }
 
+  parkDiscarded(session_id: string, markers: ReadonlySet<string>): boolean {
+    const discarded = this.queue.filter(entry => entry.awaitingInsertion && markers.has(insertionMarker(entry.item)));
+    for (const entry of discarded) {
+      entry.awaitingInsertion = false;
+      this.queue = this.queue.filter(queued => queued !== entry);
+      this.parked.push(entry);
+      if (this.cursor === undefined && this.deps.acknowledges) {
+        this.pendingAck.add(entry.key);
+        void this.ack(session_id, entry.key, entry.id);
+      }
+      this.deps.warn(new Error(`Megamind inbox item ${entry.id} was discarded from Pi's queue; use megamind_read`), "parked");
+    }
+    return discarded.length > 0;
+  }
+
   private finishDelivery(session_id: string, entry: Entry): void {
     this.queue = this.queue.filter((queued) => queued !== entry);
     if (!this.deps.followUp && this.delivering?.entry === entry) {
@@ -457,15 +472,11 @@ export class Inbox {
     const attempt = this.delivering = { entry: entries[0]!, entries, controller };
     const items = entries.map((entry) => entry.item);
     try {
-      const authority = await this.deps.itemAuthority?.(items);
-      if (this.delivering !== attempt) return;
       if (!explicit && this.deps.canDeliver?.() === false) return;
-      const content = items.map((item) => formatInboxItem(item, undefined, this.deps.megamind?.(), authority)).join("\n\n");
-      // Reserve before Pi can emit insertion events. A busy turn is not a timeout.
-      for (const entry of entries) entry.awaitingInsertion = true;
-      if (!await this.deps.followUp!(content, items, items.map(insertionMarker), controller.signal)) {
-        for (const entry of entries) entry.awaitingInsertion = false;
-      }
+      await this.deps.followUp!(items, items.map(insertionMarker), controller.signal, () => {
+        // Reserve at enqueue, not during downloads or authority verification.
+        for (const entry of entries) entry.awaitingInsertion = true;
+      });
     } catch (error) {
       if (this.delivering !== attempt) return;
       for (const entry of entries) {

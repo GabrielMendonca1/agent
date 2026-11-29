@@ -221,6 +221,7 @@ function formatLocalError(issue: LocalIssue): string {
     case "attachment_total": return "Attachments exceed 50 MiB total. Choose fewer or smaller files.";
     case "attachment_count": return `At most ${MAX_FILES} files per message.`;
     case "attachment_name_length": return "Attachment filenames may contain at most 200 characters.";
+    case "attachment_path": return "An attachment path contains an invalid or reserved name.";
   }
   const fileName = redactBearer(stripControl(issue.fileName));
   const attachment = fileName && !looksSecret(fileName) ? `Attachment ${JSON.stringify(fileName)}` : "The attachment";
@@ -298,7 +299,7 @@ export function receipt(state: CoreSent["delivery"]): string {
   }
 }
 
-export type SendResult = { ok: boolean; text: string; id?: string; destination?: string };
+export type SendResult = { ok: boolean; safeToFallback?: boolean; text: string; id?: string; destination?: string };
 type LocalSender = { peers(): { id: string; self?: boolean }[]; send(to: string, body: string): Promise<SendResult> };
 const localSenders = () => (globalThis as Record<symbol, unknown>)[Symbol.for("agent.peers.localSenders")] as Map<string, LocalSender> | undefined;
 
@@ -454,6 +455,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           if (local) {
             const sent = await sender.send(local, body);
             if (sent.ok) return toolResult({ content: [{ type: "text", text: sent.text }], details: { to: local, body, id: sent.id } });
+            if (!sent.safeToFallback) return toolError(sent.text);
           }
         }
         if (!current) return toolError(noPresence);
@@ -545,11 +547,11 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       if (!message_id) return toolError("megamind_fetch: `message_id` is required");
       if (names.length === 0) return toolError("megamind_fetch: pass `name` or `names` (they are on the message's attachments: line)");
       const cwd = ctx?.cwd ?? process.cwd();
-      const rawDir = text(args.dir)?.trim();
+      const rawDir = text(args.dir);
       if (names.length > MAX_FILES) return toolError(`megamind_fetch: at most ${MAX_FILES} files per message`);
       try {
         const dir = await attachmentDir(cwd, rawDir || inboxDir(cwd, message_id));
-        const { saved, images, failed } = await downloadFiles(message_id, names, dir, signal);
+        const { saved, images, failed } = await downloadFiles(message_id, names.map(name => ({ name })), dir, signal);
         if (!saved.length) return toolError("megamind_fetch: no attachments could be downloaded");
         return toolResult({ content: [{ type: "text", text: `saved:\n${saved.join("\n")}${failed ? `\n${failed} attachment(s) could not be downloaded.` : ""}` }, ...images], details: { message_id, saved } });
       } catch (error) {

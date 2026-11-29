@@ -2,12 +2,12 @@
 // recebe. MCP não carrega bytes, então o envio é o multipart de
 // POST /chat ou /send com a credencial do dispositivo. Downloads usam /chat,
 // /messages ou /requests conforme o tipo de item. Módulo sem `pi`.
-import { mkdir, mkdtemp, open, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, realpath, rename, stat, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { assertSafeUrl, metadata, object, token, type JsonObject } from "./gateway.ts";
 import { LocalError } from "./local-error.ts";
-import { megamindName } from "./profile.ts";
 
 export const MAX_FILES = 10;
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -38,7 +38,8 @@ export async function resolveFiles(paths: readonly string[], cwd: string): Promi
   for (const raw of paths) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const expanded = expandHome(trimmed);
+    const expanded = expandHome(raw);
+    if (!portablePath(expanded)) throw new LocalError({ kind: "attachment_path" });
     const path = isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
     const info = await stat(path).catch(() => undefined);
     const fileName = basename(path);
@@ -117,18 +118,34 @@ export async function uploadChat(args: UploadArgs, signal?: AbortSignal): Promis
   return object(result) ? result : {};
 }
 
-/** Nome salvo em disco: um único componente, sem `..` nem separador. */
-export function safeFileName(name: string): string {
-  const leaf = name.split(/[/\\]/u).pop()?.replace(/[\p{Cc}<>:"|?*]/gu, "_").trim() ?? "";
-  return !leaf || leaf === "." || leaf === ".." ? "arquivo" : [...leaf].slice(0, 200).join("");
-}
-
-/** Pasta padrão da baixa: `<cwd>/.megamind/inbox/<id>`, ou o tmp sem cwd. */
-export function inboxDir(cwd: string | undefined, message_id: string): string {
-  return join(cwd || tmpdir(), ".megamind", "inbox", safeFileName(message_id));
-}
-
 export class DownloadDirectoryError extends Error {}
+
+function portableComponent(name: string): boolean {
+  return Boolean(name) && !/[\p{Cc}<>:"|?*]|[. ]$/u.test(name)
+    && !/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?: *\.|$)/iu.test(name);
+}
+
+function portablePath(path: string): boolean {
+  const root = isAbsolute(path) ? parse(path).root : "";
+  return path.slice(root.length).split(/[/\\]/u).filter(Boolean).every(part => part === "." || part === ".." || portableComponent(part));
+}
+
+export function safeFileName(name: string): string {
+  const leaf = [...name].slice(0, 200).join("");
+  if (/[/\\]/u.test(name) || !portableComponent(name) || !portableComponent(leaf)) throw new Error("Invalid attachment filename");
+  // Most Unix filesystems limit filenames to 255 bytes, not characters.
+  let short = "";
+  for (const char of leaf) {
+    if (Buffer.byteLength(short + char) > 215) break;
+    short += char;
+  }
+  if (!portableComponent(short)) throw new Error("Invalid attachment filename");
+  return short;
+}
+
+export function inboxDir(cwd: string, message_id: string): string {
+  return join(cwd, ".megamind", "inbox", safeFileName(message_id));
+}
 
 function assertInside(root: string, path: string): void {
   const rel = relative(root, path);
@@ -137,20 +154,91 @@ function assertInside(root: string, path: string): void {
   }
 }
 
-/** Check each existing component before creating anything, including symlinks. */
-export async function attachmentDir(cwd: string, requested: string): Promise<string> {
-  const path = resolve(cwd, expandHome(requested));
+type DirectoryAnchor = { path: string; verify(): Promise<void> };
+const unsafeDirectory = () => new DownloadDirectoryError("Attachment directory changed or contains a symlink or junction");
+
+/** Each component under the trusted cwd is created and pinned by its filesystem identity. */
+export async function attachmentDir(cwd: string, requested: string): Promise<DirectoryAnchor> {
+  const expanded = expandHome(requested);
+  if (!portablePath(expanded)) {
+    throw new DownloadDirectoryError("Attachment directory contains an invalid or reserved name");
+  }
+  const path = resolve(cwd, expanded);
   assertInside(resolve(cwd), path);
   const root = await realpath(cwd);
+  const chain: { path: string; dev: bigint; ino: bigint }[] = [];
+  async function remember(path: string) {
+    const info = await lstat(path, { bigint: true });
+    if (!info.isDirectory() || info.isSymbolicLink() || await realpath(path) !== path) throw unsafeDirectory();
+    chain.push({ path, dev: info.dev, ino: info.ino });
+  }
+  async function verify() {
+    for (const expected of chain) {
+      const info = await lstat(expected.path, { bigint: true }).catch(() => { throw unsafeDirectory(); });
+      if (info.isSymbolicLink() || !info.isDirectory() || info.dev !== expected.dev || info.ino !== expected.ino) throw unsafeDirectory();
+    }
+    if (await realpath(chain.at(-1)!.path).catch(() => "") !== chain.at(-1)!.path) throw unsafeDirectory();
+  }
+  await remember(root);
   let parent = root;
   for (const part of relative(cwd, path).split(sep).filter(Boolean)) {
+    await verify();
     const next = join(parent, part);
-    try { await mkdir(next, { mode: 0o700 }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-    parent = await realpath(next);
-    assertInside(root, parent);
+    if (!await lstat(next).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    })) {
+      try { await mkdir(next, { mode: 0o700 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    }
+    await remember(next);
+    parent = next;
   }
-  return parent;
+  await verify();
+  return { path: parent, verify };
+}
+
+async function saveAttachment(dir: DirectoryAnchor, leaf: string, bytes: Buffer): Promise<string> {
+  await dir.verify();
+  const temporary = join(dir.path, `.megamind-${randomUUID()}.tmp`);
+  let file: Awaited<ReturnType<typeof open>> | undefined;
+  let published: string | undefined;
+  let identity: { dev: bigint; ino: bigint } | undefined;
+  let complete = false;
+  try {
+    file = await open(temporary, "wx", 0o600);
+    const original = identity = await file.stat({ bigint: true });
+    const verifyFile = async (path: string) => {
+      await dir.verify();
+      const info = await lstat(path, { bigint: true });
+      if (!info.isFile() || info.isSymbolicLink() || info.dev !== original.dev || info.ino !== original.ino) throw unsafeDirectory();
+    };
+    await verifyFile(temporary);
+    await file.writeFile(bytes);
+    await file.close();
+    file = undefined;
+    const preferred = join(dir.path, leaf);
+    const destination = await lstat(preferred).then(() => join(dir.path, `${randomUUID()}-${leaf}`), (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return preferred;
+    });
+    await verifyFile(temporary);
+    await rename(temporary, destination);
+    published = destination;
+    await verifyFile(destination);
+    complete = true;
+    return destination;
+  } finally {
+    await file?.close().catch(() => {});
+    if (!complete) {
+      // Only remove the file we created, never one substituted after a directory swap.
+      const candidate = published ?? temporary;
+      const info = await lstat(candidate, { bigint: true }).catch(() => undefined);
+      if (info?.isFile() && info.dev === identity?.dev && info.ino === identity?.ino && !info.isSymbolicLink() && (await realpath(candidate).catch(() => "")) === candidate) {
+        await unlink(candidate).catch(() => {});
+      }
+    }
+  }
 }
 
 export function sessionTempDir(): Promise<string> {
@@ -159,22 +247,87 @@ export function sessionTempDir(): Promise<string> {
 
 export type InboxImage = { type: "image"; data: string; mimeType: string };
 
+const dimensions = (w: number, h: number) => w > 0 && h > 0 && w <= 8192 && h <= 8192;
+
 function imageMime(bytes: Buffer): string | undefined {
-  if (bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "image/png";
-  if (bytes.subarray(0, 3).equals(Buffer.from("ffd8ff", "hex"))) return "image/jpeg";
-  if (/^GIF8[79]a$/u.test(bytes.toString("ascii", 0, 6))) return "image/gif";
-  if (bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") return "image/webp";
-  return undefined;
+  const n = bytes.length;
+  const str = (i: number, end: number) => bytes.toString("latin1", i, end);
+  if (n >= 45 && bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) {
+    if (bytes.readUInt32BE(8) !== 13 || str(12, 16) !== "IHDR" || !dimensions(bytes.readUInt32BE(16), bytes.readUInt32BE(20))) return;
+    let data = false;
+    for (let i = 33; i + 12 <= n;) {
+      const length = bytes.readUInt32BE(i), chunk = str(i + 4, i + 8), end = i + 12 + length;
+      if (end > n) return;
+      if (chunk === "IDAT" && length > 0) data = true;
+      if (chunk === "IEND") return length === 0 && end === n && data ? "image/png" : undefined;
+      i = end;
+    }
+  }
+  if (n >= 11 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[n - 2] === 0xff && bytes[n - 1] === 0xd9) {
+    let frame = false;
+    for (let i = 2; i + 4 <= n - 2;) {
+      if (bytes[i++] !== 0xff) return;
+      while (bytes[i] === 0xff) i++;
+      if (i + 3 > n - 2) return;
+      const marker = bytes[i++]!, length = bytes.readUInt16BE(i);
+      if (length < 2 || i + length > n - 2) return;
+      if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
+        if (length < 11 || !dimensions(bytes.readUInt16BE(i + 5), bytes.readUInt16BE(i + 3))) return;
+        frame = true;
+      }
+      if (marker === 0xda) return frame && length >= 8 && i + length < n - 2 ? "image/jpeg" : undefined;
+      i += length;
+    }
+  }
+  if (n >= 15 && /^GIF8[79]a$/u.test(str(0, 6)) && dimensions(bytes.readUInt16LE(6), bytes.readUInt16LE(8))) {
+    let i = 13 + (bytes[10]! & 0x80 ? 3 * (2 << (bytes[10]! & 7)) : 0), frame = false;
+    while (i < n) {
+      const tag = bytes[i++];
+      if (tag === 0x3b) return frame && i === n ? "image/gif" : undefined;
+      if (tag === 0x21) i++; // extension label
+      else if (tag === 0x2c && i + 9 <= n) {
+        if (!dimensions(bytes.readUInt16LE(i + 4), bytes.readUInt16LE(i + 6))) return;
+        const flags = bytes[i + 8]!;
+        i += 9 + (flags & 0x80 ? 3 * (2 << (flags & 7)) : 0);
+        const lzw = bytes[i++];
+        if (lzw === undefined || lzw < 2 || lzw > 8 || !bytes[i]) return;
+        frame = true;
+      } else return;
+      while (i < n && bytes[i]) i += 1 + bytes[i]!;
+      if (i++ >= n) return;
+    }
+  }
+  if (n >= 25 && str(0, 4) === "RIFF" && str(8, 12) === "WEBP" && bytes.readUInt32LE(4) === n - 8) {
+    let frame = false, i = 12;
+    for (; i + 8 <= n;) {
+      const tag = str(i, i + 4), length = bytes.readUInt32LE(i + 4), p = i + 8;
+      i = p + length + (length & 1);
+      if (i > n) return;
+      if (tag === "VP8X" && (length !== 10 || !dimensions(1 + bytes.readUIntLE(p + 4, 3), 1 + bytes.readUIntLE(p + 7, 3)))) return;
+      if (tag === "VP8 " || tag === "VP8L") {
+        if (tag === "VP8 " && (length < 10 || bytes.readUIntLE(p + 3, 3) !== 0x2a019d || !dimensions(bytes.readUInt16LE(p + 6) & 0x3fff, bytes.readUInt16LE(p + 8) & 0x3fff))) return;
+        if (tag === "VP8L" && (length < 5 || bytes[p] !== 0x2f || !dimensions(1 + (bytes.readUInt32LE(p + 1) & 0x3fff), 1 + ((bytes.readUInt32LE(p + 1) >>> 14) & 0x3fff)))) return;
+        frame = true;
+      }
+    }
+    if (i === n && frame) return "image/webp";
+  }
 }
 
-export async function downloadFiles(message_id: string, names: string[], dir: string, signal?: AbortSignal, imageLimit = MAX_IMAGES, routes = ["chat", "messages", "requests"]) {
+export type AttachmentBudget = { remaining: number };
+export async function downloadFiles(message_id: string, files: { name: string; size?: number }[], dir: DirectoryAnchor, signal?: AbortSignal,
+  imageLimit = MAX_IMAGES, budget: AttachmentBudget = { remaining: MAX_TOTAL_BYTES }) {
+  safeFileName(message_id); // Reject dot segments before constructing a route.
+  const routes = ["chat", "messages", "requests"];
   const auth = await authorized(signal);
   const saved: string[] = [];
   const images: InboxImage[] = [];
-  let total = 0;
   let failed = 0;
-  for (const name of names.slice(0, MAX_FILES)) {
+  for (const { name, size: advertised } of files.slice(0, MAX_FILES)) {
     try {
+      const leaf = safeFileName(name);
+      if (budget.remaining <= 0 || (advertised !== undefined && advertised > Math.min(MAX_FILE_BYTES, budget.remaining))) throw new Error("Attachment exceeds download budget");
+      await dir.verify();
       let response: Response | undefined;
       for (const route of routes) {
         response = await fetch(attachmentUrl(auth.endpoint, route, message_id, "attachments", name), {
@@ -188,34 +341,26 @@ export async function downloadFiles(message_id: string, names: string[], dir: st
       const reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
       let size = 0;
+      const limit = Math.min(MAX_FILE_BYTES, budget.remaining);
       try {
-        if (Number(response.headers.get("content-length")) > Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - total)) throw new Error("Attachment too large");
+        if (Number(response.headers.get("content-length")) > limit) throw new Error("Attachment too large");
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
           size += value.byteLength;
-          total += value.byteLength;
-          if (size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES) throw new Error("Attachment too large");
+          budget.remaining = Math.max(0, budget.remaining - value.byteLength);
+          if (size > limit) throw new Error("Attachment too large");
           chunks.push(value);
         }
       } finally {
         await reader.cancel().catch(() => {});
       }
       const bytes = Buffer.concat(chunks, size);
-      const leaf = safeFileName(name);
-      let path = join(dir, leaf);
-      for (let n = 1; ; n++) {
-        try { await writeFile(path, bytes, { flag: "wx", mode: 0o600 }); break; }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-          path = join(dir, `${n}-${leaf}`);
-        }
-      }
-      saved.push(path);
+      saved.push(await saveAttachment(dir, leaf, bytes));
       const mimeType = size <= MAX_IMAGE_BYTES && images.length < imageLimit ? imageMime(bytes) : undefined;
       if (mimeType) images.push({ type: "image", mimeType, data: bytes.toString("base64") });
     } catch (error) {
-      if (signal?.aborted || ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      if (error instanceof DownloadDirectoryError || signal?.aborted || ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
       failed++;
     }
   }

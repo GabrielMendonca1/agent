@@ -270,7 +270,7 @@ export class CoreV5 implements MegamindCore {
 
   async send(session_id: string, args: SendArgs, signal?: AbortSignal): Promise<CoreSent> {
     const target = targetOf(args.to, this.group, this.alias);
-    const hold = args.to.trim().startsWith("@") && this.features.has("held_delivery") ? { hold_when_offline: true } : {};
+    const hold = args.to.trim().startsWith("@") && this.features.has("held_delivery");
     const request_id = randomUUID();
     if (args.ask) {
       if (target.kind === "channel") throw new CoreError("invalid_request: a channel cannot answer a request", "invalid_request");
@@ -282,9 +282,14 @@ export class CoreV5 implements MegamindCore {
         body: args.body,
         request_id,
         ...(project_id ? { project_id } : {}),
-        ...hold,
       }, signal));
       return { ...this.idOf(created), to: target.kind === "person" ? { kind: "person", label: args.to.trim() } : { kind: "session", session_id: target.address }, woke: [], held: target.kind === "person" };
+    }
+    if (hold) {
+      const sent = requireOk(TOOL.conversation, await toolCall(TOOL.conversation, {
+        session_id, to: args.to.trim(), body: args.body, request_id, hold_when_offline: true,
+      }, signal));
+      return { ...this.idOf(sent), to: { kind: "person", label: args.to.trim() }, woke: [], held: false };
     }
     if (target.kind === "channel" || target.kind === "person") {
       const posted = requireOk(TOOL.chatPost, await toolCall(TOOL.chatPost, {
@@ -292,7 +297,6 @@ export class CoreV5 implements MegamindCore {
         to: target.address,
         body: args.body,
         request_id,
-        ...hold,
       }, signal));
       const record = resultRecord(posted) ?? {};
       const woke: CoreSent["woke"] = [];

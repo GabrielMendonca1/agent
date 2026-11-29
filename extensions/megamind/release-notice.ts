@@ -3,9 +3,25 @@ import { basename, dirname, join } from "node:path";
 
 const noticeKey = Symbol.for("agent.megamind.releaseNoticeShown");
 
-async function installedAt(root: string): Promise<number> {
-  const manifest = JSON.parse(await readFile(join(root, "agent-release.json"), "utf8"));
-  return Date.parse(manifest.installedAt);
+type Identity = { tag?: string; repo?: string; assetId?: string };
+
+function newer(current: Identity | undefined, loaded: Identity | undefined): boolean {
+  if (!current?.repo || current.repo !== loaded?.repo || !current.assetId || !loaded.assetId) return false;
+  const parse = (tag?: string) => /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(tag ?? "");
+  const a = parse(current.tag), b = parse(loaded.tag);
+  if (!a || !b) return false;
+  for (let i = 1; i <= 3; i++) {
+    if (a[i] !== b[i]) return BigInt(a[i]!) > BigInt(b[i]!);
+  }
+  if (!a[4] || !b[4]) return !a[4] && Boolean(b[4]);
+  const left = a[4].split("."), right = b[4].split(".");
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const x = left[i]!, y = right[i]!;
+    if (x === y) continue;
+    const xn = /^\d+$/u.test(x), yn = /^\d+$/u.test(y);
+    return xn && yn ? BigInt(x) > BigInt(y) : xn !== yn ? yn : x > y;
+  }
+  return left.length > right.length;
 }
 
 export async function checkReleaseNotice(notify: (message: string) => void): Promise<void> {
@@ -17,8 +33,11 @@ export async function checkReleaseNotice(notify: (message: string) => void): Pro
     let loaded = await realpath(pinned);
     while (dirname(loaded) !== loaded && basename(dirname(loaded)) !== "releases") loaded = dirname(loaded);
     if (basename(dirname(loaded)) !== "releases") return;
-    const current = await realpath(join(dirname(dirname(loaded)), "current"));
-    if (loaded === current || !(await installedAt(current) > await installedAt(loaded)) || shared[noticeKey]) return;
+    const store = dirname(dirname(loaded));
+    const current = await realpath(join(store, "current"));
+    if (loaded === current || dirname(current) !== dirname(loaded)) return;
+    const identities: Record<string, Identity> = JSON.parse(await readFile(join(store, "release-identities.json"), "utf8"));
+    if (!newer(identities[basename(current)], identities[basename(loaded)]) || shared[noticeKey]) return;
     shared[noticeKey] = true;
     notify("Agent updated: open a new session to use it");
   } catch {
