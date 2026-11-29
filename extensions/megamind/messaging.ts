@@ -228,9 +228,10 @@ export function isAskUserItem(item: CoreItem): boolean {
   return ids instanceof Set && ids.has(item.id);
 }
 
-type Entry = { key: string; id: string; item: CoreItem; retryAt?: number; failures?: number; awaitingInsertion?: boolean };
+type Entry = { key: string; id: string; item: CoreItem; retryAt?: number; failures?: number; awaitingInsertion?: boolean; insertionDeadline?: number };
 class InsertionTimeout extends Error {}
 
+const INSERTION_DEADLINE_MS = 30_000;
 const MAX_DELIVERY_ATTEMPTS = 5;
 const DELIVERY_TIMEOUT_MS = 45_000;
 const DELIVERY_RETRY_MS = [10_000, 20_000, 40_000, 60_000] as const;
@@ -361,6 +362,20 @@ export class Inbox {
     return at > (this.deps.now ?? Date.now)() ? at : undefined;
   }
 
+  nextInsertionDeadline(): number | undefined {
+    return this.queue.find(entry => entry.insertionDeadline !== undefined)?.insertionDeadline;
+  }
+
+  // Caller must have checked session history and verified Pi is idle.
+  releaseExpiredReservations(at: number): void {
+    for (const entry of this.queue) {
+      if (entry.insertionDeadline !== undefined && entry.insertionDeadline <= at) {
+        entry.insertionDeadline = undefined;
+        entry.awaitingInsertion = false;
+      }
+    }
+  }
+
   /** Reconhece inserções tardias, inclusive após timeout ou estacionamento. */
   confirmInserted(session_id: string, markers: ReadonlySet<string>): boolean {
     let confirmed = false;
@@ -458,12 +473,17 @@ export class Inbox {
       if (this.deps.canDeliver?.() === false) return;
       await this.deps.followUp!(items, items.map(insertionMarker), controller.signal, () => {
         // Reserve at enqueue, not during downloads or authority verification.
-        for (const entry of entries) entry.awaitingInsertion = true;
+        const deadline = (this.deps.now ?? Date.now)() + INSERTION_DEADLINE_MS;
+        for (const entry of entries) {
+          entry.awaitingInsertion = true;
+          entry.insertionDeadline = deadline;
+        }
       });
     } catch (error) {
       if (this.delivering !== attempt) return;
       for (const entry of entries) {
         entry.awaitingInsertion = false;
+        entry.insertionDeadline = undefined;
         const failures = entry.failures = (entry.failures ?? 0) + 1;
         entry.retryAt = (this.deps.now ?? Date.now)() + (this.deps.deliveryRetryMs ?? DELIVERY_RETRY_MS[Math.min(failures, DELIVERY_RETRY_MS.length) - 1]!);
       }
