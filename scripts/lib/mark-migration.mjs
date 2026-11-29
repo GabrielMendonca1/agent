@@ -42,9 +42,21 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
       }
     }
   }
-  for (const name of ['sessions', 'subagent-jobs', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations', 'mcp.json', 'models.json', 'models-store.json', 'keybindings.json', 'project-overviews', 'session-list-index.json', 'secrets']) copy(join(source, name), join(destination, name));
-  const markAuth = join(source, 'auth.json');
-  if (info(markAuth)) record('skipped', markAuth, 'Mark auth is not migrated');
+  // Never inspect or copy stored credentials or configs that can embed them.
+  for (const [name, reason] of Object.entries({
+    'auth.json': 'stored provider credentials are not migrated',
+    'accounts.json': 'stored account credentials are not migrated',
+    'accounts-mirror.json': 'account mirror state is not migrated',
+    'accounts.rotations': 'account rotation journal can contain credentials',
+    secrets: 'stored secrets are not migrated',
+    'mcp.json': 'MCP configuration can contain credentials; reconfigure manually',
+    'models.json': 'provider configuration can contain credentials; reconfigure manually',
+    'models-store.json': 'cached model headers can contain credentials; refresh the catalog instead',
+  })) {
+    const path = join(source, name);
+    if (info(path)) record('skipped', path, reason);
+  }
+  for (const name of ['sessions', 'subagent-jobs', 'keybindings.json', 'project-overviews', 'session-list-index.json']) copy(join(source, name), join(destination, name));
   // Store-managed skills live outside the profile. Copy only personal resource files;
   // copy() skips symlinks, including any links from the profile back into the store.
   for (const name of ['skills', 'agents', 'prompts', 'themes']) copy(join(source, name), join(destination, name));

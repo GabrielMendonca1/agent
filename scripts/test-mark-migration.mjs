@@ -43,8 +43,10 @@ try {
   const session = join(source, 'sessions/--repo--/one.jsonl');
   put(session, '{"type":"session","version":3,"id":"existing"}\n');
   utimesSync(session, new Date('2024-01-01'), new Date('2024-01-01'));
-  for (const name of ['auth.json', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations/one', 'subagent-jobs/one', 'secrets/key', 'mcp.json', 'models.json', 'models-store.json', 'keybindings.json', 'project-overviews/repo', 'session-list-index.json']) put(join(source, name), 'SECRET_VALUE');
-  put(join(dest, 'accounts.json'), 'Agent account preserved');
+  const credentialFiles = ['auth.json', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations/one', 'secrets/key', 'mcp.json', 'models.json', 'models-store.json'];
+  const credentialPaths = credentialFiles.map(name => name.split('/')[0]);
+  for (const name of credentialFiles) put(join(source, name), 'SECRET_VALUE');
+  for (const name of ['subagent-jobs/one', 'keybindings.json', 'project-overviews/repo', 'session-list-index.json']) put(join(source, name), 'profile data');
   const personalResources = ['skills/personal/SKILL.md', 'agents/personal.md', 'prompts/personal.md', 'themes/personal.json'];
   for (const name of personalResources) put(join(source, name), 'Mark personal resource');
   symlinkSync(join(a, 'megamind'), join(source, 'skills/megamind'));
@@ -71,7 +73,7 @@ try {
   const dry = run('--dry-run'); assert.ok(dry.copied.length > 10); assert.ok(dry.manual.length >= 3);
   assert.deepEqual(snapshot(home), before, 'dry-run must not change fixture HOME');
   for (const name of personalResources) assert.ok(dry.copied.some(e => e.path === join(dest, name)), name);
-  assert.ok(dry.skipped.some(e => e.path === join(source, 'auth.json')));
+  for (const name of credentialPaths) assert.ok(dry.skipped.some(e => e.path === join(source, name) && e.reason), name);
   assert.ok(dry.skipped.some(e => e.path === join(source, 'skills/megamind')));
   const migrated = run(); assert.ok(migrated.copied.length > 10);
   for (const name of personalResources) assert.equal(readFileSync(join(dest, name), 'utf8'), 'Mark personal resource');
@@ -79,8 +81,11 @@ try {
   assert.deepEqual(snapshot(source), origin, 'Mark origin remains intact');
   assert.equal(statSync(join(dest, 'sessions/--repo--/one.jsonl')).mtimeMs, statSync(session).mtimeMs);
   assert.equal(statSync(join(dest, personalResources[0])).mode & 0o777, 0o600);
-  assert.ok(!existsSync(join(dest, 'auth.json')));
-  assert.equal(readFileSync(join(dest, 'accounts.json'), 'utf8'), 'Agent account preserved');
+  for (const name of credentialPaths) {
+    assert.ok(migrated.skipped.some(e => e.path === join(source, name) && e.reason), name);
+    assert.ok(!existsSync(join(dest, name)), `must not migrate ${name}`);
+  }
+  put(join(dest, 'accounts.json'), 'Agent account preserved');
   assert.deepEqual(JSON.parse(readFileSync(join(dest, 'settings.json'))), { defaultModel: 'agent-model', extensions: ['receipt'], skills: ['receipt'], defaultProvider: 'mark-provider', theme: 'dark' });
   assert.equal(realpathSync(join(links, 'megamind')), realpathSync(join(a, 'megamind')));
   writeAgentConfig({ store, config: config(idB) });
@@ -95,6 +100,7 @@ try {
   assert.equal(repeated.copied.length, 0);
   for (const name of personalResources) assert.ok(repeated.alreadyExisted.some(e => e.path === join(dest, name)), name);
   assert.deepEqual(snapshot(home), after);
+  assert.equal(readFileSync(join(dest, 'accounts.json'), 'utf8'), 'Agent account preserved');
   // Both a redirected root and project directory must skip durable publication with a pending item.
   const planned = dry.copied.find(e => e.path.endsWith('_12345678-1234-4234-8234-123456789abc.jsonl')).path;
   rmSync(planned);
