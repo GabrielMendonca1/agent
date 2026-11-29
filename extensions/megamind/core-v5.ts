@@ -2,6 +2,7 @@
 // seis chamadas, montadas sobre as tools v5. As cinco tools do agente não mudam;
 // o que muda é o que sai daqui para o gateway.
 import { randomUUID } from "node:crypto";
+import { LocalError } from "./local-error.ts";
 import { CHAT_GROUP, LIMITS, SESSION_UUID, TOOL } from "./contract.ts";
 import {
   CoreError,
@@ -320,7 +321,7 @@ export class CoreV5 implements MegamindCore {
     if (args.with) {
       const target = targetOf(args.with, this.group, this.alias);
       if (target.kind === "session") {
-        throw new CoreError("invalid_request: this Mainframe is v5 and cannot read a conversation with one session; read the inbox without `with`", "invalid_request");
+        throw new LocalError({ kind: "v5_read_with" });
       }
       const payload: JsonObject = {
         session_id,

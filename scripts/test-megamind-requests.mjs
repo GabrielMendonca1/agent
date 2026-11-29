@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync, truncateSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 const repo = resolve(import.meta.dirname, '..');
@@ -151,6 +151,35 @@ try {
     assert.equal(tools.get('megamind_fetch').exposure, 'deferred');
     assert.equal(tools.get('megamind_projects').exposure, 'deferred');
   });
+  // These validation failures must be reported without contacting the server.
+  {
+    const saved = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; throw new Error('unexpected gateway call'); };
+    try {
+      const empty = join(root, 'empty.txt');
+      const big = join(root, 'oversized.txt');
+      writeFileSync(empty, '');
+      writeFileSync(big, '');
+      truncateSync(big, 25 * 1024 * 1024 + 1);
+      for (const [path, guidance] of [
+        [join(root, 'miss\u202eing.txt'), /^Attachment "missing\.txt" was not found\. Check the file path\.$/],
+        [empty, /^Attachment "empty\.txt" is empty\. Choose a non-empty file\.$/],
+        [big, /^Attachment "oversized\.txt" exceeds 25 MiB\. Choose a smaller file\.$/],
+      ]) {
+        const answer = await tools.get('megamind_send').execute('call', { to: '@danilo', files: [path] });
+        ok(`send explains local attachment failure for ${basename(path).replace(/\p{Cf}/gu, '')}`, () => {
+          assert.match(answer.content[0].text, guidance);
+          assert.equal(calls, 0);
+        });
+      }
+      const answer = await tools.get('megamind_read').execute('call', { with: '01a224b0-0000-4000-8000-000000000000' });
+      ok('v5 read explains how to fall back to the inbox', () => {
+        assert.match(answer.content[0].text, /v5 Mainframe.*Omit `with` to read your inbox/);
+        assert.equal(calls, 0);
+      });
+    } finally { globalThis.fetch = saved; }
+  }
   const savedOmni = process.env.OMNI_MEGAMIND_CONFIG;
   let reconciled = 0;
   const refused = (code, message, detail) => async () => new Response(JSON.stringify({ result: {

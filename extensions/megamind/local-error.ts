@@ -1,0 +1,13 @@
+/** Client-side validation failures. Never construct these from a server response. */
+export type LocalIssue =
+  | { kind: "attachment_missing" | "attachment_empty" | "attachment_too_large"; fileName: string }
+  | { kind: "v5_read_with" };
+
+export class LocalError extends Error {
+  readonly issue: LocalIssue;
+
+  constructor(issue: LocalIssue) {
+    super(issue.kind);
+    this.issue = issue;
+  }
+}

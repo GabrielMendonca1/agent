@@ -6,6 +6,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { assertSafeUrl, metadata, object, redactBearer, text, token, type JsonObject } from "./gateway.ts";
+import { LocalError } from "./local-error.ts";
 import { megamindName } from "./profile.ts";
 
 export const MAX_FILES = 10;
@@ -33,9 +34,10 @@ export async function resolveFiles(paths: readonly string[], cwd: string): Promi
     const expanded = trimmed === "~" || trimmed.startsWith("~/") ? join(homedir(), trimmed.slice(1)) : trimmed;
     const path = isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
     const info = await stat(path).catch(() => undefined);
-    if (!info?.isFile()) throw new Error(`file not found: ${trimmed}`);
-    if (info.size === 0) throw new Error(`empty file: ${trimmed}`);
-    if (info.size > MAX_FILE_BYTES) throw new Error(`file larger than 25 MiB: ${trimmed}`);
+    const fileName = basename(trimmed);
+    if (!info?.isFile()) throw new LocalError({ kind: "attachment_missing", fileName });
+    if (info.size === 0) throw new LocalError({ kind: "attachment_empty", fileName });
+    if (info.size > MAX_FILE_BYTES) throw new LocalError({ kind: "attachment_too_large", fileName });
     out.push({ path, name: basename(path), mime: MIME[extname(path).toLowerCase()] ?? "application/octet-stream", size: info.size });
   }
   return out;

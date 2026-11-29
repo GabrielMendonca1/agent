@@ -15,9 +15,10 @@ import {
   type CoreSent,
   type MegamindCore,
 } from "./core.ts";
-import { chatChannelOf, downloadAttachment, inboxDir, MAX_FILES, resolveFiles, uploadChat } from "./attachments.ts";
+import { chatChannelOf, downloadAttachment, inboxDir, MAX_FILES, MAX_FILE_BYTES, resolveFiles, uploadChat } from "./attachments.ts";
 import { localityOf, localMark } from "./devices.ts";
 import { MEGAMIND_OFF, object, redactBearer, safeMessage, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
+import { LocalError, type LocalIssue } from "./local-error.ts";
 import { megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
 import type { RenderTheme } from "./render.ts";
 import {
@@ -213,8 +214,22 @@ function coreErrorMessage(code: string | undefined): string {
   return CORE_ERROR_MESSAGES.get(code) ?? GENERIC_CORE_ERROR;
 }
 
+function formatLocalError(issue: LocalIssue): string {
+  if (issue.kind === "v5_read_with") {
+    return "This v5 Mainframe cannot read a conversation by session. Omit `with` to read your inbox.";
+  }
+  const fileName = redactBearer(stripControl(issue.fileName));
+  const attachment = fileName && !looksSecret(fileName) ? `Attachment ${JSON.stringify(fileName)}` : "The attachment";
+  switch (issue.kind) {
+    case "attachment_missing": return `${attachment} was not found. Check the file path.`;
+    case "attachment_empty": return `${attachment} is empty. Choose a non-empty file.`;
+    case "attachment_too_large": return `${attachment} exceeds ${MAX_FILE_BYTES / (1024 * 1024)} MiB. Choose a smaller file.`;
+  }
+}
+
 /** Recusa do servidor em texto de agente; `conflict` pode trazer candidatos. */
 export function formatCoreError(error: unknown, profile: MegamindProfile = megamindProfile()): string {
+  if (error instanceof LocalError) return formatLocalError(error.issue);
   if (!(error instanceof CoreError)) return GENERIC_CORE_ERROR;
   if (error.code === "conflict" && error.candidates.length > 0) {
     return [
