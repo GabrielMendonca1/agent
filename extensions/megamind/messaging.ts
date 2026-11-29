@@ -355,8 +355,8 @@ export class Inbox {
 
   /** Só agenda quando nenhum item pode sair agora. */
   nextRetryAt(idle = true): number | undefined {
-    if (this.delivering || this.polling || !this.queue.length) return undefined;
-    const at = Math.min(...this.queue.filter((entry) => !entry.awaitingInsertion && (idle || entry.item.explicit !== false)).map((entry) => entry.retryAt ?? 0));
+    if (!idle || this.delivering || this.polling || !this.queue.length) return undefined;
+    const at = Math.min(...this.queue.filter((entry) => !entry.awaitingInsertion).map((entry) => entry.retryAt ?? 0));
     if (!Number.isFinite(at)) return undefined;
     return at > (this.deps.now ?? Date.now)() ? at : undefined;
   }
@@ -376,21 +376,6 @@ export class Inbox {
       return false;
     });
     return confirmed;
-  }
-
-  parkDiscarded(session_id: string, markers: ReadonlySet<string>): boolean {
-    const discarded = this.queue.filter(entry => entry.awaitingInsertion && markers.has(insertionMarker(entry.item)));
-    for (const entry of discarded) {
-      entry.awaitingInsertion = false;
-      this.queue = this.queue.filter(queued => queued !== entry);
-      this.parked.push(entry);
-      if (this.cursor === undefined && this.deps.acknowledges) {
-        this.pendingAck.add(entry.key);
-        void this.ack(session_id, entry.key, entry.id);
-      }
-      this.deps.warn(new Error(`Megamind inbox item ${entry.id} was discarded from Pi's queue; use megamind_read`), "parked");
-    }
-    return discarded.length > 0;
   }
 
   private finishDelivery(session_id: string, entry: Entry): void {
@@ -462,17 +447,15 @@ export class Inbox {
   }
 
   private async queueFollowUps(idle: boolean): Promise<void> {
-    if (this.polling || this.delivering) return;
+    if (!idle || this.polling || this.delivering || this.queue.some(entry => entry.awaitingInsertion)) return;
     const now = (this.deps.now ?? Date.now)();
-    const eligible = this.queue.filter((entry) => !entry.awaitingInsertion && (entry.retryAt ?? 0) <= now);
-    const explicit = eligible.find((entry) => entry.item.explicit !== false);
-    const entries = explicit ? [explicit] : idle ? eligible : [];
+    const entries = this.queue.filter((entry) => (entry.retryAt ?? 0) <= now);
     if (!entries.length) return;
     const controller = new AbortController();
     const attempt = this.delivering = { entry: entries[0]!, entries, controller };
     const items = entries.map((entry) => entry.item);
     try {
-      if (!explicit && this.deps.canDeliver?.() === false) return;
+      if (this.deps.canDeliver?.() === false) return;
       await this.deps.followUp!(items, items.map(insertionMarker), controller.signal, () => {
         // Reserve at enqueue, not during downloads or authority verification.
         for (const entry of entries) entry.awaitingInsertion = true;
@@ -482,21 +465,13 @@ export class Inbox {
       for (const entry of entries) {
         entry.awaitingInsertion = false;
         const failures = entry.failures = (entry.failures ?? 0) + 1;
-        if (failures >= MAX_DELIVERY_ATTEMPTS) {
-          this.queue = this.queue.filter((queued) => queued !== entry);
-          this.parked.push(entry);
-          this.deps.warn(new Error(`Megamind inbox item ${entry.id} parked after ${failures} attempts; use megamind_read`), "parked");
-        } else {
-          entry.retryAt = (this.deps.now ?? Date.now)() + (this.deps.deliveryRetryMs ?? DELIVERY_RETRY_MS[failures - 1]!);
-        }
+        entry.retryAt = (this.deps.now ?? Date.now)() + (this.deps.deliveryRetryMs ?? DELIVERY_RETRY_MS[Math.min(failures, DELIVERY_RETRY_MS.length) - 1]!);
       }
       this.deps.warn(error);
     } finally {
       if (this.delivering === attempt) this.delivering = undefined;
     }
-    if (!controller.signal.aborted && this.queue.some((entry) => !entry.awaitingInsertion && entry.item.explicit !== false && (entry.retryAt ?? 0) <= now)) {
-      await this.queueFollowUps(false);
-    }
+
   }
 
   private async waitForDelivery(delivery: Promise<void> | undefined, controller: AbortController): Promise<void> {
@@ -549,6 +524,7 @@ export class Inbox {
   takeAll(session_id: string): CoreItem[] {
     const reserved = new Set(this.delivering?.entries ?? (this.delivering ? [this.delivering.entry] : []));
     const parked = this.takeParked();
+    if (this.deps.followUp) return parked; // Only history confirmation can release the automatic batch.
     const entries = this.queue.filter((entry) => !reserved.has(entry) && !entry.awaitingInsertion);
     this.queue = this.queue.filter((entry) => reserved.has(entry) || entry.awaitingInsertion);
     for (const entry of entries) this.delivered(session_id, entry);

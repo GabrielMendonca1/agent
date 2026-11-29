@@ -2,11 +2,13 @@
 // recebe. MCP não carrega bytes, então o envio é o multipart de
 // POST /chat ou /send com a credencial do dispositivo. Downloads usam /chat,
 // /messages ou /requests conforme o tipo de item. Módulo sem `pi`.
-import { lstat, mkdir, mkdtemp, open, realpath, rename, stat, unlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, mkdtemp, open, realpath, stat, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { assertSafeUrl, metadata, object, token, type JsonObject } from "./gateway.ts";
+import { normalizeInboxImage } from "./attachment-image.ts";
 import { LocalError } from "./local-error.ts";
 
 export const MAX_FILES = 10;
@@ -199,50 +201,52 @@ export async function attachmentDir(cwd: string, requested: string): Promise<Dir
 }
 
 async function saveAttachment(dir: DirectoryAnchor, leaf: string, bytes: Buffer): Promise<string> {
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  let path = join(dir.path, leaf);
   await dir.verify();
-  const temporary = join(dir.path, `.megamind-${randomUUID()}.tmp`);
+  // Node has no portable openat: a same-user directory swap can still race the path checks and cleanup.
+  const parent = process.platform === "win32" ? undefined : await open(dir.path, constants.O_RDONLY | constants.O_DIRECTORY | (constants.O_NOFOLLOW ?? 0));
   let file: Awaited<ReturnType<typeof open>> | undefined;
-  let published: string | undefined;
   let identity: { dev: bigint; ino: bigint } | undefined;
   let complete = false;
   try {
-    file = await open(temporary, "wx", 0o600);
-    const original = identity = await file.stat({ bigint: true });
-    const verifyFile = async (path: string) => {
-      await dir.verify();
-      const info = await lstat(path, { bigint: true });
-      if (!info.isFile() || info.isSymbolicLink() || info.dev !== original.dev || info.ino !== original.ino) throw unsafeDirectory();
-    };
-    await verifyFile(temporary);
-    await file.writeFile(bytes);
-    await file.close();
-    file = undefined;
-    const preferred = join(dir.path, leaf);
-    const destination = await lstat(preferred).then(() => join(dir.path, `${randomUUID()}-${leaf}`), (error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      return preferred;
+    await dir.verify();
+    file = await open(path, flags, 0o600).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+      path = join(dir.path, `${randomUUID()}-${leaf}`);
+      return open(path, flags, 0o600);
     });
-    await verifyFile(temporary);
-    await rename(temporary, destination);
-    published = destination;
-    await verifyFile(destination);
+    identity = await file.stat({ bigint: true });
+    const verify = async () => {
+      await dir.verify();
+      if (parent) {
+        const held = await parent.stat({ bigint: true });
+        const current = await lstat(dir.path, { bigint: true });
+        if (held.dev !== current.dev || held.ino !== current.ino) throw unsafeDirectory();
+      }
+      const info = await lstat(path, { bigint: true });
+      if (!info.isFile() || info.isSymbolicLink() || info.dev !== identity?.dev || info.ino !== identity.ino) throw unsafeDirectory();
+    };
+    await verify();
+    await file.writeFile(bytes);
+    await verify();
     complete = true;
-    return destination;
+    return path;
   } finally {
     await file?.close().catch(() => {});
-    if (!complete) {
-      // Only remove the file we created, never one substituted after a directory swap.
-      const candidate = published ?? temporary;
-      const info = await lstat(candidate, { bigint: true }).catch(() => undefined);
-      if (info?.isFile() && info.dev === identity?.dev && info.ino === identity?.ino && !info.isSymbolicLink() && (await realpath(candidate).catch(() => "")) === candidate) {
-        await unlink(candidate).catch(() => {});
-      }
+    await parent?.close().catch(() => {});
+    if (!complete && identity) {
+      const info = await lstat(path, { bigint: true }).catch(() => undefined);
+      if (info?.isFile() && info.dev === identity.dev && info.ino === identity.ino) await unlink(path).catch(() => {});
     }
   }
 }
 
-export function sessionTempDir(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "megamind-inbox-"));
+export async function sessionTempDir(): Promise<string> {
+  const path = await mkdtemp(join(tmpdir(), "megamind-"));
+  const info = await lstat(path);
+  if (!info.isDirectory() || info.isSymbolicLink() || (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700))) throw unsafeDirectory();
+  return path;
 }
 
 export type InboxImage = { type: "image"; data: string; mimeType: string };
@@ -322,6 +326,7 @@ export async function downloadFiles(message_id: string, files: { name: string; s
   const auth = await authorized(signal);
   const saved: string[] = [];
   const images: InboxImage[] = [];
+  const imageHints: string[] = [];
   let failed = 0;
   for (const { name, size: advertised } of files.slice(0, MAX_FILES)) {
     try {
@@ -356,15 +361,18 @@ export async function downloadFiles(message_id: string, files: { name: string; s
         await reader.cancel().catch(() => {});
       }
       const bytes = Buffer.concat(chunks, size);
-      saved.push(await saveAttachment(dir, leaf, bytes));
+      const path = await saveAttachment(dir, leaf, bytes);
+      saved.push(path);
       const mimeType = size <= MAX_IMAGE_BYTES && images.length < imageLimit ? imageMime(bytes) : undefined;
-      if (mimeType) images.push({ type: "image", mimeType, data: bytes.toString("base64") });
+      const image = mimeType ? await normalizeInboxImage(bytes, auth.signal) : undefined;
+      if (image) images.push(image);
+      else if (mimeType || MIME[extname(leaf).toLowerCase()]?.startsWith("image/")) imageHints.push(`image saved at ${path}; use read to view it`);
     } catch (error) {
       if (error instanceof DownloadDirectoryError || signal?.aborted || ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
       failed++;
     }
   }
-  return { saved, images, failed };
+  return { saved, images, imageHints, failed };
 }
 
 /** `@handle` → handle e o grupo → seu canal: só o chat recebe arquivo. */

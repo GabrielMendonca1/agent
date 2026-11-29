@@ -551,9 +551,9 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       if (names.length > MAX_FILES) return toolError(`megamind_fetch: at most ${MAX_FILES} files per message`);
       try {
         const dir = await attachmentDir(cwd, rawDir || inboxDir(cwd, message_id));
-        const { saved, images, failed } = await downloadFiles(message_id, names.map(name => ({ name })), dir, signal);
+        const { saved, images, imageHints, failed } = await downloadFiles(message_id, names.map(name => ({ name })), dir, signal);
         if (!saved.length) return toolError("megamind_fetch: no attachments could be downloaded");
-        return toolResult({ content: [{ type: "text", text: `saved:\n${saved.join("\n")}${failed ? `\n${failed} attachment(s) could not be downloaded.` : ""}` }, ...images], details: { message_id, saved } });
+        return toolResult({ content: [{ type: "text", text: `saved:\n${[...saved, ...imageHints].join("\n")}${failed ? `\n${failed} attachment(s) could not be downloaded.` : ""}` }, ...images], details: { message_id, saved } });
       } catch (error) {
         return toolError(error instanceof DownloadDirectoryError ? `megamind_fetch: ${error.message}` : "megamind_fetch: could not save attachments");
       }
