@@ -736,12 +736,99 @@ try {
       return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), 2000); })]);
     } finally { clearTimeout(timer); }
   };
-  for (const scenario of ['turn_end', 'late confirmation', 'async failure', 'late insertion', 'timer retry', 'bye blocks wake-up', 'queued follow-up stays hidden']) {
+  for (const version of [5, 6]) {
+    const handlers = new Map(), commands = new Map(), tools = new Map();
+    const history = [], notices = [], status = [], rejects = [], calls = [];
+    const delivered = Promise.withResolvers(), acknowledged = Promise.withResolvers(), drained = Promise.withResolvers();
+    const session_id = '019a0000-0000-7000-8000-00000000abcd';
+    const peer = '019a0000-0000-7000-8000-00000000beef';
+    const presenceTool = version === 6 ? 'hello' : 'register_agent';
+    const inboxTool = version === 6 ? 'read' : 'inbox';
+    const sendTool = version === 6 ? 'send' : 'send_message';
+    const allow = {
+      [presenceTool]: ['session_id', 'project_id', 'harness', 'label', 'note', 'paths', 'branch', 'idle'],
+      [inboxTool]: version === 6 ? ['session_id', 'cursor', 'limit'] : ['session_id'],
+      [sendTool]: [version === 6 ? 'session_id' : 'from_session', 'to', 'body', 'request_id'],
+      acknowledge: ['session_id', 'ids'], list_agents: ['project_id'], priorities: ['project_id'],
+      priorities_list: ['project_id'], who: ['project_id'], requests_list: ['session_id', 'box'], projects_list: [],
+    };
+    const ctx = { cwd: root, hasUI: true, isIdle: () => true,
+      ui: { notify: msg => notices.push(msg), setStatus: (key, value) => { if (key === 'megamind-inbox') status.push(value); } },
+      sessionManager: { getSessionId: () => session_id, getBranch: () => history },
+    };
+    const fetchBefore = globalThis.fetch;
+    const interval = globalThis.setInterval;
+    const child = process.env.AGENT_CHILD;
+    delete process.env.AGENT_CHILD;
+    let heartbeat, clock = Date.now(), acked = false;
+    globalThis.setInterval = (fn, delay, ...args) => {
+      if (delay === 60_000 && !heartbeat) heartbeat = fn;
+      return interval(fn, delay, ...args);
+    };
+    extension({ on: (name, fn) => handlers.set(name, fn), registerTool: t => tools.set(t.name, t),
+      registerCommand: (name, cmd) => commands.set(name, cmd), registerMessageRenderer() {}, appendEntry() {},
+      sendMessage: message => delivered.resolve(message),
+    }, { now: () => clock });
+    globalThis.fetch = async (_url, init) => {
+      if (!init.body) return new Response(null, { status: 429 });
+      const { method, params } = JSON.parse(init.body);
+      const rpc = result => Response.json({ result });
+      if (method === 'initialize') return rpc({ capabilities: { arca: { core: version, ...(version === 6 ? { inbox_cursor: true } : {}) } } });
+      const { name, arguments: args } = params;
+      calls.push(name);
+      if (Object.keys(args).some(key => !allow[name]?.includes(key))) {
+        rejects.push({ name, args });
+        return rpc({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'invalid_request' } }) }] });
+      }
+      if (name === presenceTool) return rpc(version === 6 ? { session: { session_id } } : { session_id });
+      if (name === sendTool) return rpc({ id: 'sent1', to: { kind: 'session', session_id: peer }, woke: [], held: false });
+      if (name === 'acknowledge' || (name === inboxTool && args.cursor === 'legacy-receipt')) {
+        acknowledged.resolve(args);
+        acked = true;
+      }
+      if (name === inboxTool) {
+        if (acked) drained.resolve();
+        const items = acked ? [] : [{ id: 'legacy1', kind: 'message', from: {}, body: 'legacy inbox message' }];
+        return rpc({ items, ...(version === 6 ? { cursor: items.length ? 'legacy-receipt' : '' } : {}) });
+      }
+      return rpc({ items: [] });
+    };
+    try {
+      await handlers.get('session_start')({}, ctx);
+      const message = await waitFor(delivered.promise, 'strict legacy inbox did not deliver');
+      clock += 6000;
+      await handlers.get('input')({ source: 'interactive', text: 'human prompt' }, ctx);
+      await heartbeat();
+      for (const mode of ['here', 'auto']) await commands.get('megamind').handler(`inbox ${mode}`, ctx);
+      const sent = await tools.get('megamind_send').execute('legacy-send', { to: peer, body: 'reply' });
+      assert.match(sent.content[0].text, /sent\./);
+      history.push({ ...message, type: 'custom_message' });
+      await handlers.get('turn_end')({}, ctx);
+      const ack = await waitFor(acknowledged.promise, 'strict legacy inbox did not acknowledge');
+      await waitFor(drained.promise, 'strict legacy inbox did not finish its post-delivery poll');
+      ok(`strict v${version} legacy session registers, heartbeats, reads, sends and acks without an unknown argument`, () => {
+        assert.equal(calls.filter(name => name === presenceTool).length, 2);
+        assert.equal(notices.filter(msg => msg === 'this Mainframe does not support choosing the inbox session yet').length, 2);
+        assert.ok(status.every(value => !value?.includes('pinned')));
+        assert.deepEqual(rejects, []);
+        if (version === 5) assert.deepEqual(ack, { session_id, ids: ['legacy1'] });
+        else assert.equal(ack.cursor, 'legacy-receipt');
+      });
+    } finally {
+      await handlers.get('session_shutdown')({ reason: 'reload' }, ctx);
+      globalThis.setInterval = interval;
+      globalThis.fetch = fetchBefore;
+      if (child === undefined) delete process.env.AGENT_CHILD;
+      else process.env.AGENT_CHILD = child;
+    }
+  }
+  for (const scenario of ['turn_end', 'late confirmation', 'async failure', 'late insertion', 'twice failed', 'timer retry', 'bye blocks wake-up', 'queued follow-up stays hidden']) {
     const handlers = new Map(), extensionTools = new Map(), history = [], historyReads = [], sent = [];
     const followUp = Promise.withResolvers(), ackRead = Promise.withResolvers(), retry = Promise.withResolvers();
     const byeStarted = Promise.withResolvers(), finishBye = Promise.withResolvers();
-    const expiry = ['async failure', 'late insertion'].includes(scenario);
+    const expiry = ['async failure', 'late insertion', 'twice failed'].includes(scenario);
     let deadlineWake, idle = true;
+    const statuses = [];
     const remap = scenario === 'queued follow-up stays hidden';
     let project = 'original', refreshCatalog;
     if (remap) {
@@ -749,11 +836,12 @@ try {
       execFileSync('git', ['-C', root, 'config', 'remote.origin.url', 'https://example.org/team/test.git']);
     }
     let clockOffset = 0;
-    const ctx = { cwd: root, hasUI: false, isIdle: () => idle, sessionManager: {
+    const ctx = { cwd: root, hasUI: scenario === 'twice failed', isIdle: () => idle,
+      ui: { notify() {}, setStatus: (key, value) => { if (key === 'megamind-inbox') statuses.push(value); } }, sessionManager: {
       getSessionId: () => 'sender', getBranch: () => history,
     } };
     extension({
-      on: (event, handler) => handlers.set(event, handler), registerTool: (tool) => extensionTools.set(tool.name, tool), registerCommand() {},
+      on: (event, handler) => handlers.set(event, handler), registerTool: (tool) => extensionTools.set(tool.name, tool), registerCommand() {}, registerMessageRenderer() {},
       appendEntry() {},
       sendMessage: (message) => {
         sent.push(message);
@@ -831,12 +919,26 @@ try {
         idle = true;
         if (scenario === 'late insertion') history.push({ ...message, type: 'custom_message' });
         deadlineWake();
-        assert.equal(sent.length, 1, 'the deadline checks history and does not send a new message itself');
-        await handlers.get('agent_settled')({}, ctx);
-        if (scenario === 'async failure') {
+        if (scenario !== 'late insertion') {
           const resent = await waitFor(retry.promise, 'asynchronously failed delivery did not retry');
           assert.equal(resent.details.inboxInsertion, message.details.inboxInsertion);
           assert.deepEqual(historyReads, ['']);
+          if (scenario === 'twice failed') {
+            await new Promise(resolve => setImmediate(resolve));
+            clockOffset += 30_001;
+            deadlineWake();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(sent.length, 2);
+            assert.deepEqual(historyReads, ['']);
+            assert.equal(statuses.at(-1), 'Megamind: 1 item could not be delivered; use megamind_read');
+            await handlers.get('agent_settled')({}, ctx);
+            assert.deepEqual(historyReads, ['']);
+            const manual = await extensionTools.get('megamind_read').execute('manual', {});
+            assert.match(manual.content[0].text, /persist me/);
+            assert.equal(await waitFor(ackRead.promise, 'manual delivery did not release the parked cursor'), 'history-receipt');
+            ok('expired retry parks without ack; manual read releases the batch', () => assert.equal(sent.length, 2));
+            continue;
+          }
           history.push({ ...resent, type: 'custom_message' });
         }
       } else if (scenario === 'timer retry') {
@@ -1185,7 +1287,7 @@ try {
     const inboxItem = { id: 'message1', kind: 'message', from: { handle: 'peer' }, body: link, from_owner_id: 'owner', from_via: 'oauth', expires_at: '2099-01-01T00:00:00Z', attachments: [...names.map(name => ({ name, size: png.length, mime: 'image/png' })), { name: 'skip.png', size: 51 * 1024 * 1024 }] };
     let reads = 0, upload, delivery = 'live', oversizedGets = 0;
     const hellos = [], downloadRoutes = [];
-    const knownFeatures = ['held_delivery', 'desktop_ack_notifies', 'session_attachments', 'filename_runes', 'channel_kind'];
+    let knownFeatures = ['inbox_presence', 'held_delivery', 'desktop_ack_notifies', 'session_attachments', 'filename_runes', 'channel_kind'];
     globalThis.fetch = async (url, init) => {
       const route = new URL(url).pathname;
       if (route.includes('/attachments/')) {
@@ -1396,6 +1498,14 @@ try {
         assert.equal(hello.inbox_pin, false);
         assert.doesNotMatch(status.at(-1), /inbox pinned here/);
       });
+      await commands.get('megamind').handler('inbox here', ctx);
+      await heartbeat();
+      assert.match(status.at(-1), /inbox pinned here/);
+      knownFeatures = knownFeatures.filter(feature => feature !== 'inbox_presence');
+      await heartbeat();
+      assert.doesNotMatch(status.at(-1), /inbox pinned here/);
+      await heartbeat();
+      assert.ok(!('last_input_at' in hello) && !('inbox_pin' in hello), 'a later hello can withdraw the presence feature');
       ok('features, receipts, attachment routes, total cap and Windows home paths', () => {
         assert.equal(expandHome('~\\one\\two'), join(homedir(), 'one', 'two'));
       });

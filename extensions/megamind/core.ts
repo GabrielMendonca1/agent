@@ -42,7 +42,7 @@ export type CoreWhoInfo = { org?: string; maintainers?: string[]; org_sync_error
 /** Prioridade do projeto, só quando o projeto tem uma. */
 export type CorePriority = { title: string; done: number; total: number; next?: string; blocked: string[] };
 
-export type CoreHello = { session: unknown; handle?: string; priority?: CorePriority };
+export type CoreHello = { session: unknown; features?: string[]; handle?: string; priority?: CorePriority };
 
 export type CoreFrom = { kind?: string; handle?: string; label?: string; session_id?: string; project_id?: string };
 
@@ -355,6 +355,7 @@ export class CoreV6 implements MegamindCore {
     const priority = parsePriority(record.priority);
     return {
       session: record.session,
+      features: parseFeatures(record.features),
       ...(you ? optional(you, "handle") : {}),
       ...(priority ? { priority } : {}),
     };

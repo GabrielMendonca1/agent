@@ -8,7 +8,7 @@ const MAX_BYTES = 5_000_000;
 const TIMEOUT_MS = 5000;
 
 // Pi's resizeImage can pass through original bytes. Re-encode with its bundled
-// Photon in a disposable process so a decoder crash cannot take down the session.
+// Photon in a disposable process; 256 MB caps V8 heap only, so check the pixel budget before decoding.
 const decoder = `
 (async () => {
   const chunks = [];

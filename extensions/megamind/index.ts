@@ -205,7 +205,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let lastInputAt: string | undefined;
   let inboxPin: boolean | undefined;
   let reportedPin = false;
-  let inboxPresenceSupported = true;
+  let inboxPresenceSupported = false;
   const INBOX_PIN_ENTRY = "megamind-inbox-pin";
   let resolving = false;
   /** Pares já avisados por interseção de arquivos nesta sessão. */
@@ -317,6 +317,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   /** Solta a presença. Remapear o projeto não muda a sessão dona da inbox. */
   function dropPresence(): void {
     ownerProof = undefined;
+    inboxPresenceSupported = false;
+    reportedPin = false;
+    paintInboxStatus();
     helloRevision++;
     presence = undefined;
     if (inboxPoll !== undefined) clearInterval(inboxPoll);
@@ -341,7 +344,6 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     sshTask = undefined;
     dropPresence();
     inbox.reset();
-    reportedPin = false;
     inboxTemp = undefined;
     paintInboxStatus();
     isIdle = undefined;
@@ -353,8 +355,6 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     lastPrompt = "";
     lastInputAt = undefined;
     inboxPin = undefined;
-    reportedPin = false;
-    inboxPresenceSupported = true;
     lastPromptRefused = false;
     autoRegistering = false;
     autoAttempt = 0;
@@ -500,7 +500,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (!active) return [];
     if (presence !== current) return inbox.takeParked();
     confirmInboxInsertion(priorityContext);
+    const parked = inbox.parkedCount;
     const items = inbox.takeAll(current.session_id);
+    if (parked && items.length) pollSoon();
     paintInboxStatus();
     return items;
   }
@@ -513,7 +515,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   function paintInboxStatus(): void {
     if (!priorityContext?.hasUI) return;
     const queued = inbox.queued ? `${inbox.queued} queued` : undefined;
-    const label = [reportedPin ? "inbox pinned here" : undefined, queued].filter(Boolean).join(" · ");
+    const parked = inbox.parkedCount;
+    const failed = parked ? `${parked} ${parked === 1 ? "item" : "items"} could not be delivered; use megamind_read` : undefined;
+    const label = [failed, reportedPin ? "inbox pinned here" : undefined, queued].filter(Boolean).join(" · ");
     priorityContext.ui.setStatus?.("megamind-inbox", label ? `Megamind: ${label}` : undefined);
   }
 
@@ -524,11 +528,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const idle = isIdle?.() === true;
     const at = deadline ?? inbox.nextRetryAt(idle);
     if (at === undefined || (deadline !== undefined && !idle && at <= now())) return;
-    inboxWakeTimer = setTimeout(deadline === undefined ? deliverNext : () => {
-      inboxWakeTimer = undefined;
-      if (!active || !presence) return;
-      reconcileInboxReservation();
-    }, Math.max(0, at - now()));
+    inboxWakeTimer = setTimeout(deliverNext, Math.max(0, at - now()));
     inboxWakeTimer.unref?.();
   }
 
@@ -543,6 +543,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (!delivery) scheduleInboxWake();
     else void delivery.then(() => {
       if (!active || presence !== current) return;
+      paintInboxStatus();
       scheduleInboxWake();
     }).catch(messagingFailed);
   }
@@ -687,32 +688,28 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const engine = await core();
       async function helloWithProof(args: HelloArgs): Promise<CoreHello> {
         try {
-          let sent = args;
-          const { result: hello, context } = await observeAuth(async () => {
-            try { return await engine.hello(args); }
-            catch (error) {
-              if (engine.features?.has("channel_kind") || (!args.last_input_at && args.inbox_pin === undefined)
-                || !rejectsValidation(safeMessage(error))) throw error;
-              const { last_input_at: _input, inbox_pin: _pin, ...legacy } = args;
-              const result = await engine.hello(legacy);
-              sent = legacy;
-              if (canUpdateProof()) {
-                inboxPresenceSupported = false;
-                if (inboxPin !== undefined) warnOnce("inbox-pin-unsupported", "This Mainframe does not support inbox pins.");
-              }
-              return result;
-            }
-          });
+          const { last_input_at, inbox_pin, ...base } = args;
+          const sent = inboxPresenceSupported ? { ...base, ...(last_input_at ? { last_input_at } : {}),
+            ...(inbox_pin !== undefined ? { inbox_pin } : {}) } : base;
+          const { result: hello, context } = await observeAuth(() => engine.hello(sent));
           const owner = text(resultRecord(hello.session)?.owner_id);
           if (canUpdateProof()) {
-            if (typeof sent.inbox_pin === "boolean") { reportedPin = sent.inbox_pin; paintInboxStatus(); }
+            inboxPresenceSupported = hello.features?.includes("inbox_presence") === true;
+            if (!inboxPresenceSupported) reportedPin = false;
+            else if (typeof sent.inbox_pin === "boolean") reportedPin = sent.inbox_pin;
+            paintInboxStatus();
             ownerProof = context && isCurrentAuth(context) && owner?.trim()
               ? { context, owner, expires: now() + 10 * 60_000 }
               : undefined;
           }
           return hello;
         } catch (error) {
-          if (canUpdateProof()) ownerProof = undefined;
+          if (canUpdateProof()) {
+            ownerProof = undefined;
+            inboxPresenceSupported = false;
+            reportedPin = false;
+            paintInboxStatus();
+          }
           throw error;
         }
       }
@@ -1285,7 +1282,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         const mode = inboxCommand[1];
         if (inboxCommand.length !== 2 || (mode !== "here" && mode !== "auto")) {
           ctx.ui.notify("Use /megamind inbox here or /megamind inbox auto.", "info");
-        } else if (!active || !sessionId || !inboxPresenceSupported || process.env.AGENT_CHILD === "1") {
+        } else if (!inboxPresenceSupported) {
+          ctx.ui.notify("this Mainframe does not support choosing the inbox session yet", "info");
+        } else if (!active || !sessionId || process.env.AGENT_CHILD === "1") {
           ctx.ui.notify("Inbox pin is unavailable in this session.", "warning");
         } else {
           inboxPin = mode === "here";

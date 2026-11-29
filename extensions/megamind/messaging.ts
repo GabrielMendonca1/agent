@@ -228,7 +228,7 @@ export function isAskUserItem(item: CoreItem): boolean {
   return ids instanceof Set && ids.has(item.id);
 }
 
-type Entry = { key: string; id: string; item: CoreItem; retryAt?: number; failures?: number; awaitingInsertion?: boolean; insertionDeadline?: number };
+type Entry = { key: string; id: string; item: CoreItem; retryAt?: number; failures?: number; awaitingInsertion?: boolean; insertionDeadline?: number; deliveryAttempts?: number; manualDelivery?: boolean };
 class InsertionTimeout extends Error {}
 
 const INSERTION_DEADLINE_MS = 30_000;
@@ -274,6 +274,8 @@ export class Inbox {
 
   get queued(): number { return this.queue.length; }
 
+  get parkedCount(): number { return this.parked.filter(entry => entry.manualDelivery).length; }
+
   get pending(): number {
     return this.queue.length + this.parked.length;
   }
@@ -303,7 +305,7 @@ export class Inbox {
   /** Lê a caixa; nunca lança (erro vira aviso do chamador). */
   poll(session_id: string, at: number): Promise<void> {
     if (this.polling) return this.polling.done;
-    if (this.full || (!this.deps.followUp && this.delivering) || (this.cursor !== undefined && this.queue.length > 0)) return Promise.resolve();
+    if (this.full || (!this.deps.followUp && this.delivering) || (this.cursor !== undefined && (this.queue.length > 0 || this.parkedCount > 0))) return Promise.resolve();
     this.polledAt = at;
     const limit = INBOX_QUEUE_MAX - this.queue.length;
     const poll = { done: Promise.resolve().then(() => this.pollOnce(session_id, limit, poll)) };
@@ -370,10 +372,19 @@ export class Inbox {
   releaseExpiredReservations(at: number): void {
     for (const entry of this.queue) {
       if (entry.insertionDeadline !== undefined && entry.insertionDeadline <= at) {
-        entry.insertionDeadline = undefined;
-        entry.awaitingInsertion = false;
+        this.releaseReservation(entry);
       }
     }
+  }
+
+  private releaseReservation(entry: Entry): void {
+    entry.insertionDeadline = undefined;
+    entry.awaitingInsertion = false;
+    if ((entry.deliveryAttempts ?? 0) < 2 || !this.queue.includes(entry)) return;
+    this.queue = this.queue.filter(queued => queued !== entry);
+    // The cursor covers all items in a batch, so hold it until manual delivery or late insertion.
+    entry.manualDelivery = true;
+    this.parked.push(entry);
   }
 
   /** Reconhece inserções tardias, inclusive após timeout ou estacionamento. */
@@ -386,7 +397,8 @@ export class Inbox {
     }
     this.parked = this.parked.filter((entry) => {
       if (!markers.has(insertionMarker(entry.item))) return true;
-      this.trackDelivered(entry);
+      if (entry.manualDelivery) this.delivered(session_id, entry);
+      else this.trackDelivered(entry);
       confirmed = true;
       return false;
     });
@@ -475,6 +487,7 @@ export class Inbox {
         // Reserve at enqueue, not during downloads or authority verification.
         const deadline = (this.deps.now ?? Date.now)() + INSERTION_DEADLINE_MS;
         for (const entry of entries) {
+          entry.deliveryAttempts = (entry.deliveryAttempts ?? 0) + 1;
           entry.awaitingInsertion = true;
           entry.insertionDeadline = deadline;
         }
@@ -482,8 +495,7 @@ export class Inbox {
     } catch (error) {
       if (this.delivering !== attempt) return;
       for (const entry of entries) {
-        entry.awaitingInsertion = false;
-        entry.insertionDeadline = undefined;
+        this.releaseReservation(entry);
         const failures = entry.failures = (entry.failures ?? 0) + 1;
         entry.retryAt = (this.deps.now ?? Date.now)() + (this.deps.deliveryRetryMs ?? DELIVERY_RETRY_MS[Math.min(failures, DELIVERY_RETRY_MS.length) - 1]!);
       }
@@ -528,12 +540,13 @@ export class Inbox {
   }
 
   /** Itens locais não precisam de presença nem de um novo ack. */
-  takeParked(): CoreItem[] {
+  takeParked(session_id?: string): CoreItem[] {
     const readable: CoreItem[] = [];
     this.parked = this.parked.filter((entry) => {
       // Sem confirmação nem falha atribuível, só o reset libera este estado.
       if (this.parkedInFlight.has(insertionMarker(entry.item))) return true;
-      this.trackDelivered(entry);
+      if (session_id && entry.manualDelivery) this.delivered(session_id, entry);
+      else this.trackDelivered(entry);
       readable.push(entry.item);
       return false;
     });
@@ -543,8 +556,8 @@ export class Inbox {
   /** Esvazia os itens que ainda não foram reservados ao follow-up automático. */
   takeAll(session_id: string): CoreItem[] {
     const reserved = new Set(this.delivering?.entries ?? (this.delivering ? [this.delivering.entry] : []));
-    const parked = this.takeParked();
-    if (this.deps.followUp) return parked; // Only history confirmation can release the automatic batch.
+    const parked = this.takeParked(session_id);
+    if (this.deps.followUp) return parked; // Unconfirmed automatic deliveries stay reserved.
     const entries = this.queue.filter((entry) => !reserved.has(entry) && !entry.awaitingInsertion);
     this.queue = this.queue.filter((entry) => reserved.has(entry) || entry.awaitingInsertion);
     for (const entry of entries) this.delivered(session_id, entry);

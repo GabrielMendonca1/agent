@@ -186,7 +186,7 @@ export class CoreV5 implements MegamindCore {
       this.handleOf(text(args.session_id) ?? "", signal),
       this.priorityOf(text(args.project_id) ?? "", signal),
     ]);
-    return { session, ...(handle ? { handle } : {}), ...(priority ? { priority } : {}) };
+    return { session, features: parseFeatures(record?.features), ...(handle ? { handle } : {}), ...(priority ? { priority } : {}) };
   }
 
   /** Handle do dono: só `chat_members` o revela na v5. */
