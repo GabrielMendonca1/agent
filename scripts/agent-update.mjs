@@ -249,7 +249,9 @@ function parseArgs(argv) {
 	}
 	// Preserve previously accepted check/rollback flags; restrictions above belong to the new modes.
 	if (parsed.promote !== undefined) validateReleaseId(parsed.promote);
-	parsed.adoptLauncher = parsed.adoptLauncher || parsed.store === defaultStore;
+	parsed.adoptLauncher = parsed.adoptLauncher || (isWindows
+		? parsed.store.toLowerCase() === defaultStore.toLowerCase()
+		: parsed.store === defaultStore);
 	parsed.with = parseLayerNames(parsed.with);
 	parsed.without = parseLayerNames(parsed.without);
 	// Pedir explicitamente uma camada removida é erro; a registrada no store só vira aviso (build()).
@@ -978,26 +980,28 @@ function backupLauncher(store, path) {
 function adoptWindowsLauncher(store, wrapper, overlayRepo) {
 	const localBin = join(homedir(), ".local", "bin");
 	mkdirSync(localBin, { recursive: true });
-	const launchers = [
-		{ path: join(localBin, "agent.cmd"), body: `@echo off\r\ncall "${wrapper}" %*\r\nexit /b\r\n` },
-		{
-			path: join(localBin, "agent.ps1"),
-			body: `#!/usr/bin/env pwsh\r\n& "${wrapper}" @args\r\nexit $LASTEXITCODE\r\n`,
-		},
-	];
-	for (const launcher of launchers) {
-		let current;
-		try {
-			current = readFileSync(launcher.path, "utf8");
-		} catch {
-			current = undefined;
+	const cmd = join(localBin, "agent.cmd");
+	const body = `@echo off\r\ncall "${wrapper}" %*\r\nexit /b\r\n`;
+	try {
+		// Exclusive creation also protects a launcher created by another installer.
+		writeFileSync(cmd, body, { flag: "wx" });
+	} catch (error) {
+		if (error.code !== "EEXIST") throw error;
+		if (!lstatSync(cmd).isFile() || readFileSync(cmd, "utf8").replaceAll("\r\n", "\n").toLowerCase() !==
+			body.replaceAll("\r\n", "\n").toLowerCase()) {
+			throw new Error(`Will not overwrite ${cmd}: it does not forward to ${wrapper}. Inspect it and move it aside manually before retrying.`);
 		}
-		if (current === launcher.body) continue;
-		if (linkExists(launcher.path)) backupLauncher(store, launcher.path);
-		const temporary = `${launcher.path}.tmp-${process.pid}`;
-		writeFileSync(temporary, launcher.body);
-		removeLink(launcher.path);
-		renameSync(temporary, launcher.path);
+	}
+
+	const ps1 = join(localBin, "agent.ps1");
+	const ps1Body = `#!/usr/bin/env pwsh\r\n& "${wrapper}" @args\r\nexit $LASTEXITCODE\r\n`;
+	let currentPs1;
+	try { currentPs1 = readFileSync(ps1, "utf8"); } catch { /* keep backing up unreadable launchers */ }
+	if (currentPs1 !== ps1Body) {
+		if (linkExists(ps1)) backupLauncher(store, ps1);
+		const temporary = `${ps1}.tmp-${process.pid}`;
+		writeFileSync(temporary, ps1Body);
+		renameSync(temporary, ps1);
 	}
 	const inPath = (process.env.PATH ?? "")
 		.split(";")
@@ -1008,7 +1012,7 @@ function adoptWindowsLauncher(store, wrapper, overlayRepo) {
 				`  setx PATH "%PATH%;${localBin}"   (abra um terminal novo depois)`,
 		);
 	}
-	return { wrapper, localPi: launchers[0].path, localLaunchers: launchers.map((entry) => entry.path), overlayRepo };
+	return { wrapper, localPi: cmd, localLaunchers: [cmd, ps1], overlayRepo };
 }
 
 function installWrapper(store, adoptLauncher) {
@@ -2351,7 +2355,9 @@ async function installArtifact(options) {
 	}
 	// Capture only transaction-owned launcher/metadata files; auth and sessions never enter backups.
 	const paths = [join(options.store,"release-identities.json"), join(options.store,"active.json"), join(options.store,"layers.json"), join(options.store,"bin", isWindows ? "pi-wrapper.cmd" : "pi-wrapper")];
-	if (options.adoptLauncher) paths.push(join(homedir(), ".local", "bin", isWindows ? "agent.cmd" : "agent"));
+	// Windows agent.cmd is create-only and references the stable store wrapper. Never
+	// restore over a foreign launcher (including one that appeared during activation).
+	if (options.adoptLauncher && !isWindows) paths.push(join(homedir(), ".local", "bin", "agent"));
 	const snapshots = paths.map(path => ({ path, exists: linkExists(path), link: linkExists(path) && lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null,
 		body: linkExists(path) && lstatSync(path).isFile() ? readFileSync(path) : null, mode: linkExists(path) ? lstatSync(path).mode : 0o755 }));
 	try {
@@ -3171,7 +3177,7 @@ function discardOwnStaging(installDir) {
 	}
 }
 
-export { overlayStatus, overlayGc, planOverlayGc, parseArgs, digestTree, writePrepared, collectOrphanReleases, collectOverlayBundles, allocateReleaseDir, discardOwnStaging, agentStatusReport, installOverlayBundle, requireVerified, verifyRelease, assertContainedTree };
+export { adoptWindowsLauncher, overlayStatus, overlayGc, planOverlayGc, parseArgs, digestTree, writePrepared, collectOrphanReleases, collectOverlayBundles, allocateReleaseDir, discardOwnStaging, agentStatusReport, installOverlayBundle, requireVerified, verifyRelease, assertContainedTree };
 
 if (process.argv[1] && resolvedPath(resolve(process.argv[1])) === resolvedPath(fileURLToPath(import.meta.url))) {
 	try {

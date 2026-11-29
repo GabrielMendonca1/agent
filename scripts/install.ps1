@@ -10,17 +10,45 @@ $tmp = $null
 $stage = $null
 $lock = $null
 $code = 1
+$launcher = $null
+
+function Confirm-AgentCmd([string]$Path, [string]$Wrapper, [switch]$Required) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (!$item) {
+        if ($Required) { throw "Installer did not create $Path" }
+        return
+    }
+    $expected = "@echo off`ncall `"$Wrapper`" %*`nexit /b`n"
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ![string]::Equals(([IO.File]::ReadAllText($Path) -replace "`r`n", "`n"), $expected, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Installer will not overwrite $Path because it does not forward to $Wrapper. Inspect it and move it aside manually if you want to adopt this store."
+    }
+}
+
 try {
-    $store = if ($env:AGENT_STORE) { $env:AGENT_STORE } else { Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.local/share/agent' }
+    $profileHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+    $defaultStore = Join-Path $profileHome '.local/share/agent'
+    $store = if ($env:AGENT_STORE) { $env:AGENT_STORE } else { $defaultStore }
+    $adoptLauncher = $false
     for ($i = 0; $i -lt $argv.Count; $i++) {
         if ($argv[$i] -ceq '--tag') {
             if ((++$i) -ge $argv.Count) { throw '--tag requires a value' }
+        } elseif ($argv[$i] -ceq '--adopt-launcher') {
+            $adoptLauncher = $true
         } elseif ($argv[$i] -ceq '--store') {
             if ((++$i) -ge $argv.Count) { throw '--store requires a value' }
             $store = if ($argv[$i]) { [string]$argv[$i] } else { '.' }
         }
     }
     $store = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($store)
+    $isDefaultStore = [string]::Equals($store.TrimEnd('\', '/'), $defaultStore, [StringComparison]::OrdinalIgnoreCase)
+    if ($isDefaultStore -or $adoptLauncher) {
+        $launcher = Join-Path $profileHome '.local/bin/agent.cmd'
+        $wrapper = Join-Path $store 'bin/pi-wrapper.cmd'
+        # Guard before calling the release updater, which may be an older version.
+        Confirm-AgentCmd $launcher $wrapper
+        if (!$adoptLauncher) { $argv = @($argv) + '--adopt-launcher' }
+    }
     $nodeRoot = Join-Path $store 'node'
     $versionDir = Join-Path $nodeRoot $version
     $nodeBin = Join-Path $versionDir 'node.exe'
@@ -233,9 +261,25 @@ install().catch(error => { console.error(error instanceof SyntaxError ? 'Invalid
 '@
     [IO.File]::WriteAllText($bootstrap, $source)
     & $nodeBin $bootstrap $tmp @argv
-    $code = $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) {
+        $code = $LASTEXITCODE
+        throw "Agent install failed (exit $code)."
+    }
+    if ($launcher) { Confirm-AgentCmd $launcher $wrapper -Required }
+    if ($isDefaultStore) {
+        # Test with the PATH the caller will have after install, not the staging PATH.
+        $env:PATH = $oldPath
+        & $launcher --version
+        if ($LASTEXITCODE -ne 0) { throw "$launcher --version failed (exit $LASTEXITCODE)." }
+    }
+    $code = 0
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
+    if ($launcher) {
+        $quotedStore = $store.Replace("'", "''")
+        [Console]::Error.WriteLine("After addressing the error, save this installer as install.ps1 and run:")
+        [Console]::Error.WriteLine("  powershell -NoProfile -File .\install.ps1 --adopt-launcher --store '$quotedStore'")
+    }
 } finally {
     if ($lock) { $lock.Dispose() }
     $env:PATH = $oldPath

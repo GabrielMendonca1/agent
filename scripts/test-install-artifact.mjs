@@ -57,6 +57,61 @@ try {
   return dir;
  }
  const dist=join(source,'scripts/agent-dist.mjs'), updater=join(source,'scripts/agent-update.mjs');
+ test('Windows updater creates its agent.cmd but never replaces another store’s launcher',()=>{
+  const updaterHome=join(root,'win-launcher-home'), cmd=join(updaterHome,'.local/bin/agent.cmd');
+  const adopt=(wrapper,ok=true)=>run(process.execPath,['--input-type=module','-e',
+   `import { adoptWindowsLauncher } from ${JSON.stringify(pathToFileURL(updater).href)};
+    adoptWindowsLauncher(process.env.AGENT_STORE, process.env.FIXTURE_WRAPPER, 'fixture');`],
+   ok,{HOME:updaterHome,USERPROFILE:updaterHome,FIXTURE_WRAPPER:wrapper});
+  const wrapper=join(env.AGENT_STORE,'bin/pi-wrapper.cmd');
+  adopt(wrapper);
+  const original=readFileSync(cmd,'utf8');
+  assert.ok(original.includes(`call "${wrapper}" %*`));
+  adopt(wrapper);
+  const rejected=adopt(join(root,'another','bin/pi-wrapper.cmd'),false);
+  assert.match(rejected.stderr,/Will not overwrite .*agent\.cmd/);
+  assert.equal(readFileSync(cmd,'utf8'),original);
+ });
+ // The real PowerShell bootstrap can exercise launcher failure paths with a local,
+ // hashed child fixture; no downloads or real profile needed.
+ const powershell = process.platform === 'win32' ? 'powershell' : 'pwsh';
+ if (spawnSync(powershell, ['-NoProfile', '-Command', 'exit 0']).status === 0) {
+  const psDist=join(root,'ps-dist'), psHome=join(root,'ps-home'), psStore=join(psHome,'.local/share/agent');
+  mkdirSync(psDist);
+  const moduleName='agent-distribution.mjs';
+  const fixture=Buffer.from(`import { writeFileSync } from 'node:fs';
+    writeFileSync(process.env.FIXTURE_ARGS, JSON.stringify(process.argv.slice(2)));`);
+  writeFileSync(join(psDist,moduleName),fixture);
+  writeFileSync(join(psDist,'SHA256SUMS'),`${hash(fixture)}  ${moduleName}\n`);
+  const argsFile=join(root,'ps-args.json'), cmd=join(psHome,'.local/bin/agent.cmd');
+  const psEnv={...process.env,HOME:psHome,USERPROFILE:psHome,AGENT_STORE:psStore,
+   AGENT_RELEASE_DIR:psDist,AGENT_PORTABLE_NODE:'0',FIXTURE_ARGS:argsFile};
+  const ps=(...args)=>spawnSync(powershell,['-NoProfile','-File',join(repo,'scripts/install.ps1'),...args],{env:psEnv,encoding:'utf8'});
+  test('Windows bootstrap rejects a successful install missing the default launcher',()=>{
+   const r=ps();
+   assert.deepEqual(load(argsFile),['install','--adopt-launcher']);
+   assert.notEqual(r.status,0,r.stdout+r.stderr);
+   assert.match(r.stderr,/agent\.cmd/);
+   assert.match(r.stderr,/powershell -NoProfile -File .*install\.ps1 --adopt-launcher --store/);
+  });
+  test('Windows bootstrap does not hand a foreign agent.cmd to an older updater',()=>{
+   mkdirSync(dirname(cmd),{recursive:true});
+   writeFileSync(cmd,'@echo off\r\ncall "C:\\another\\pi-wrapper.cmd" %*\r\nexit /b\r\n');
+   const original=readFileSync(cmd);
+   rmSync(argsFile);
+   const r=ps();
+   assert.notEqual(r.status,0,r.stdout+r.stderr);
+   assert.match(r.stderr,/will not overwrite/);
+   assert.deepEqual(readFileSync(cmd),original);
+   assert.equal(existsSync(argsFile),false);
+   const alternate=ps('--store',join(root,'ps-alt'));
+   assert.equal(alternate.status,0,alternate.stdout+alternate.stderr);
+   assert.deepEqual(load(argsFile),['install','--store',join(root,'ps-alt')]);
+   assert.deepEqual(readFileSync(cmd),original);
+  });
+ } else {
+  console.log('skip Windows bootstrap launcher fixtures (PowerShell unavailable)');
+ }
  const a=release('release-a'),b=release('release-b'),outA=join(root,'dist-a'),outB=join(root,'dist-b');
  const { publicKey, privateKey }=generateKeyPairSync('ed25519');
  const keyPath=join(root,'fixture-signing.pem'),tagA='v-agent-a',tagB='v-agent-b';
