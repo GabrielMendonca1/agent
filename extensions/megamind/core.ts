@@ -64,6 +64,7 @@ export type CoreItem = {
   /** Arquivos de uma mensagem do chat; baixados com megamind_fetch. */
   attachments?: CoreAttachment[];
   body_placeholder?: boolean;
+  explicit?: boolean;
   held?: true;
   held_reason?: string;
 };
@@ -89,7 +90,8 @@ export function parseAttachments(value: unknown): { attachments?: CoreAttachment
 }
 
 export type CoreTarget = { kind?: string; label?: string; handle?: string; session_id?: string };
-export type CoreSent = { id?: string; to?: CoreTarget; woke: Array<{ session_id: string; label?: string }>; held: boolean };
+export type DeliveryState = "live" | "queued" | "held";
+export type CoreSent = { delivery?: DeliveryState; id?: string; to?: CoreTarget; woke: Array<{ session_id: string; label?: string }>; held: boolean };
 
 export type HelloArgs = JsonObject & { session_id: string; project_id: string; harness: string; label: string; cwd?: string };
 export type AskArgs = { title: string; ttl_hours?: number; project_id?: string };
@@ -122,6 +124,7 @@ export interface MegamindCore {
   readonly acknowledges: boolean;
   /** Servidor anunciou `capabilities.<empresa>.direct_delivery`: aceita `to_session`. */
   readonly directDelivery: boolean;
+  readonly features?: ReadonlySet<string>;
   /** Servidor anunciou `capabilities.<empresa>.agent_last_prompt`: pode levar a prévia do prompt. */
   readonly lastPrompt: boolean;
   /** Canal de grupo deste servidor (`arca` no antigo, `omni` no Omni novo). */
@@ -224,6 +227,7 @@ export function parseItem(value: unknown): CoreItem | undefined {
     ...(ask && (ask.title || ask.status) ? { ask } : {}),
     ...optional(value, "created_at"),
     ...parseAttachments(value.attachments),
+    ...(typeof value.explicit === "boolean" ? { explicit: value.explicit } : {}),
     ...(value.body_placeholder === true ? { body_placeholder: true } : {}),
     ...(kind === "message" ? parseHeld(value) : {}),
   };
@@ -239,6 +243,11 @@ export function parseItems(value: unknown): CoreItem[] {
   return items;
 }
 
+export function deliveryOf(record: JsonObject): { delivery?: DeliveryState } {
+  const state = object(record.delivery) ? record.delivery.state : undefined;
+  return state === "live" || state === "queued" || state === "held" ? { delivery: state } : {};
+}
+
 export function parseSent(value: unknown): CoreSent {
   const record = resultRecord(value) ?? {};
   const woke: CoreSent["woke"] = [];
@@ -248,8 +257,10 @@ export function parseSent(value: unknown): CoreSent {
     if (session_id) woke.push({ session_id, ...optional(raw, "label") });
   }
   const target = object(record.to) ? record.to : undefined;
+  const id = text(record.id) ?? text(record.message_id);
   return {
-    ...optional(record, "id"),
+    ...(id ? { id } : {}),
+    ...deliveryOf(record),
     ...(target
       ? { to: { ...optional(target, "kind"), ...optional(target, "label"), ...optional(target, "handle"), ...optional(target, "session_id") } }
       : {}),
@@ -304,12 +315,14 @@ export class CoreV6 implements MegamindCore {
   readonly lastPrompt: boolean;
   readonly group: string;
   private readonly alias: string;
+  readonly features: Set<string>;
   private readonly inboxCursor: boolean;
   private readonly agentCwd: boolean;
   private readonly sessionDevice: boolean;
   whoInfo?: CoreWhoInfo;
 
   constructor(capabilities: Omit<CoreProbe, "core"> = {}) {
+    this.features = new Set(capabilities.features);
     this.inboxCursor = capabilities.inboxCursor === true;
     this.agentCwd = capabilities.agentCwd === true;
     this.sessionDevice = capabilities.sessionDevice === true;
@@ -326,6 +339,9 @@ export class CoreV6 implements MegamindCore {
       ? { ...base, cwd: workingDir }
       : base;
     const record = resultRecord(await checkedToolCall(TOOL.hello, payload, signal)) ?? {};
+    if (Array.isArray(record.features)) {
+      for (const feature of record.features) if (typeof feature === "string") this.features.add(feature);
+    }
     const you = object(record.you) ? record.you : undefined;
     const priority = parsePriority(record.priority);
     return {
@@ -350,7 +366,9 @@ export class CoreV6 implements MegamindCore {
     const project_id = await requestProject(args.ask?.project_id, signal);
     const address = args.to.trim();
     const person = /^(?:@|actor:)/u.test(address);
-    if (args.ask && (person || project_id)) {
+    const hold = address.startsWith("@") && this.features.has("held_delivery") ? { hold_when_offline: true } : {};
+    // Explicit projects require request_create; that route already holds actor requests.
+    if (args.ask && (project_id || (person && !hold.hold_when_offline))) {
       const to = SESSION_UUID.test(address) ? address.toLowerCase() : address;
       const record = resultRecord(requireOk(TOOL.requestCreate, await toolCall(TOOL.requestCreate, {
         from_session: session_id,
@@ -361,7 +379,7 @@ export class CoreV6 implements MegamindCore {
         ...(project_id ? { project_id } : {}),
       }, signal))) ?? {};
       const id = text(record.id) ?? text(record.message_id);
-      return { ...(id ? { id } : {}), to: person ? { kind: "person", label: to } : { kind: "session", session_id: to }, woke: [], held: person };
+      return { ...deliveryOf(record), ...(id ? { id } : {}), to: person ? { kind: "person", label: to } : { kind: "session", session_id: to }, woke: [], held: person };
     }
     if (args.to_session && !this.directDelivery) throw new CoreError("this Mainframe cannot deliver to a specific session yet");
     const payload: JsonObject = {
@@ -371,6 +389,7 @@ export class CoreV6 implements MegamindCore {
       request_id: randomUUID(),
       ...(args.to_session && this.directDelivery ? { to_session: args.to_session } : {}),
       ...(args.reply_to ? { reply_to: args.reply_to } : {}),
+      ...hold,
       ...(args.ask ? { ask: { title: args.ask.title } } : {}),
     };
     return parseSent(requireOk(TOOL.conversation, await toolCall(TOOL.conversation, payload, signal)));
@@ -430,7 +449,7 @@ export class CoreV6 implements MegamindCore {
 }
 
 /** O que o `initialize` revela: a versão do núcleo e os campos opcionais. */
-export type CoreProbe = { core?: number; lastPrompt?: boolean; directDelivery?: boolean; inboxCursor?: boolean; agentCwd?: boolean; sessionDevice?: boolean; group?: string; alias?: string };
+export type CoreProbe = { core?: number; features?: string[]; lastPrompt?: boolean; directDelivery?: boolean; inboxCursor?: boolean; agentCwd?: boolean; sessionDevice?: boolean; group?: string; alias?: string };
 
 /** `capabilities.<empresa>.core` e `serverInfo` do `initialize`. */
 export async function probeCore(signal?: AbortSignal): Promise<CoreProbe> {
@@ -446,6 +465,7 @@ export async function probeCore(signal?: AbortSignal): Promise<CoreProbe> {
   const core = server ? integer(server.core) : undefined;
   // Servidor antigo não anuncia os campos opcionais e pode recusar o argumento desconhecido.
   const optionalCapabilities = {
+    features: (Array.isArray(server?.features) ? server.features : Array.isArray(capabilities?.features) ? capabilities.features : []).filter((value): value is string => typeof value === "string"),
     lastPrompt: server?.agent_last_prompt === true,
     directDelivery: server?.direct_delivery === true,
     inboxCursor: server?.inbox_cursor === true,

@@ -342,7 +342,7 @@ export function checkBody(body: unknown): { text?: string; error?: string } {
       : "";
   if (!value) return { error: "`body` is empty" };
   if (bytes(value) > BODY_MAX) return { error: `\`body\` exceeds ${BODY_MAX} bytes; send the essentials or point to a file` };
-  if (looksSecret(value)) return { error: "the body looks like a secret; peers never carries tokens, passwords or keys" };
+  if (looksSecret(value.replaceAll(/([?&])[^=&\s]+=%5Bredacted%5D(?=[&#\s]|$)/gu, "$1redacted"))) return { error: "the body looks like a secret; peers never carries tokens, passwords or keys" };
   return { text: value };
 }
 

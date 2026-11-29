@@ -7,6 +7,7 @@ import { CHAT_GROUP, LIMITS, SESSION_UUID, TOOL } from "./contract.ts";
 import {
   CoreError,
   parseAttachments,
+  deliveryOf,
   parseHeld,
   parsePriority,
   requireOk,
@@ -145,6 +146,7 @@ function chatItemOf(raw: unknown): CoreItem | undefined {
     ...optional(raw, "from_owner_id"),
     ...optional(raw, "from_via"),
     ...parseAttachments(raw.attachments),
+    ...(typeof raw.explicit === "boolean" ? { explicit: raw.explicit } : {}),
     ...parseHeld(raw),
   };
 }
@@ -158,8 +160,10 @@ export class CoreV5 implements MegamindCore {
   private readonly alias: string;
   /** Dispositivo desta sessão: a v5 não marca `same_device`, o cliente compara. */
   private device = "";
+  readonly features: Set<string>;
 
-  constructor(capabilities: { lastPrompt?: boolean; group?: string; alias?: string } = {}) {
+  constructor(capabilities: { features?: string[]; lastPrompt?: boolean; group?: string; alias?: string } = {}) {
+    this.features = new Set(capabilities.features);
     this.lastPrompt = capabilities.lastPrompt === true;
     this.group = capabilities.group ?? CHAT_GROUP;
     this.alias = capabilities.alias ?? this.group;
@@ -266,6 +270,7 @@ export class CoreV5 implements MegamindCore {
 
   async send(session_id: string, args: SendArgs, signal?: AbortSignal): Promise<CoreSent> {
     const target = targetOf(args.to, this.group, this.alias);
+    const hold = args.to.trim().startsWith("@") && this.features.has("held_delivery") ? { hold_when_offline: true } : {};
     const request_id = randomUUID();
     if (args.ask) {
       if (target.kind === "channel") throw new CoreError("invalid_request: a channel cannot answer a request", "invalid_request");
@@ -277,6 +282,7 @@ export class CoreV5 implements MegamindCore {
         body: args.body,
         request_id,
         ...(project_id ? { project_id } : {}),
+        ...hold,
       }, signal));
       return { ...this.idOf(created), to: target.kind === "person" ? { kind: "person", label: args.to.trim() } : { kind: "session", session_id: target.address }, woke: [], held: target.kind === "person" };
     }
@@ -286,6 +292,7 @@ export class CoreV5 implements MegamindCore {
         to: target.address,
         body: args.body,
         request_id,
+        ...hold,
       }, signal));
       const record = resultRecord(posted) ?? {};
       const woke: CoreSent["woke"] = [];
@@ -297,6 +304,7 @@ export class CoreV5 implements MegamindCore {
       return {
         ...(text(record.message_id) ? { id: text(record.message_id)! } : {}),
         to: { kind: target.kind, label: `${target.kind === "channel" ? "#" : "@"}${target.address}` },
+        ...deliveryOf(record),
         woke,
         held: woke.length === 0,
       };
@@ -311,10 +319,10 @@ export class CoreV5 implements MegamindCore {
     return { ...this.idOf(sent), to: { kind: "session", session_id: target.address }, woke: [], held: false };
   }
 
-  private idOf(result: unknown): { id?: string } {
+  private idOf(result: unknown): { id?: string; delivery?: CoreSent["delivery"] } {
     const record = resultRecord(result) ?? {};
     const id = text(record.id) ?? text(record.message_id);
-    return id ? { id } : {};
+    return { ...deliveryOf(record), ...(id ? { id } : {}) };
   }
 
   async read(session_id: string, args: ReadArgs, signal?: AbortSignal): Promise<CoreItem[]> {

@@ -2,22 +2,22 @@
 // agente"). Só validação e formatação: presença e transporte ficam no
 // `index.ts`, que entra por `ToolDeps`; o endereço quem resolve é o servidor.
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CatalogUnavailableError, listProjects } from "./catalog.ts";
 import { LIMITS, REPLY_STATUS, SESSION_UUID, chatGroup } from "./contract.ts";
 import {
   CoreError,
+  deliveryOf,
   type AddressCandidate,
   type CoreItem,
   type CorePerson,
   type CoreSent,
   type MegamindCore,
 } from "./core.ts";
-import { chatChannelOf, downloadAttachment, inboxDir, MAX_FILES, MAX_FILE_BYTES, resolveFiles, uploadChat } from "./attachments.ts";
+import { attachmentDir, chatChannelOf, DownloadDirectoryError, downloadFiles, inboxDir, MAX_FILES, MAX_FILE_BYTES, resolveFiles, uploadChat } from "./attachments.ts";
 import { localityOf, localMark } from "./devices.ts";
-import { MEGAMIND_OFF, object, redactBearer, safeMessage, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
+import { MEGAMIND_OFF, object, redactBearer, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
 import { LocalError, type LocalIssue } from "./local-error.ts";
 import { megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
 import type { RenderTheme } from "./render.ts";
@@ -60,6 +60,7 @@ export type ToolDeps = {
   /** Renderização compacta, quando o módulo da TUI carregou. */
   render?: RenderModule;
   presence: () => Presence | undefined;
+  sessionId?: () => string | undefined;
   /** Núcleo desta sessão (v6, ou o adaptador v5 com o servidor antigo). */
   core: () => Promise<MegamindCore>;
   /** Fila local da caixa: `megamind_read` sem `with` entrega o que já chegou. */
@@ -215,8 +216,11 @@ function coreErrorMessage(code: string | undefined): string {
 }
 
 function formatLocalError(issue: LocalIssue): string {
-  if (issue.kind === "v5_read_with") {
-    return "This v5 Mainframe cannot read a conversation by session. Omit `with` to read your inbox.";
+  switch (issue.kind) {
+    case "v5_read_with": return "This v5 Mainframe cannot read a conversation by session. Omit `with` to read your inbox.";
+    case "attachment_total": return "Attachments exceed 50 MiB total. Choose fewer or smaller files.";
+    case "attachment_count": return `At most ${MAX_FILES} files per message.`;
+    case "attachment_name_length": return "Attachment filenames may contain at most 200 characters.";
   }
   const fileName = redactBearer(stripControl(issue.fileName));
   const attachment = fileName && !looksSecret(fileName) ? `Attachment ${JSON.stringify(fileName)}` : "The attachment";
@@ -285,11 +289,23 @@ function destination(sent: CoreSent, en = false): string {
   return `${label ? `${label} · ` : ""}${safeInline(target.session_id) || (en ? "the session" : "a sessão")}`;
 }
 
-function wokeLine(sent: CoreSent): string {
-  if (sent.woke.length > 0) {
-    return `woke ${sent.woke.map((entry) => safeInline(entry.label) || safeInline(entry.session_id)).join(", ")}.`;
+export function receipt(state: CoreSent["delivery"]): string {
+  switch (state) {
+    case "live": return "sent; live session woken.";
+    case "queued": return "sent; queued for the busy session's next turn.";
+    case "held": return "sent; no live session. Available in the recipient's app and held for their next session.";
+    default: return "sent.";
   }
-  return "nobody was woken now: it waits in the inbox until the session is back, and the recipient's app notifies them.";
+}
+
+export type SendResult = { ok: boolean; text: string; id?: string; destination?: string };
+type LocalSender = { peers(): { id: string; self?: boolean }[]; send(to: string, body: string): Promise<SendResult> };
+const localSenders = () => (globalThis as Record<symbol, unknown>)[Symbol.for("agent.peers.localSenders")] as Map<string, LocalSender> | undefined;
+
+export async function sendOnServer(core: MegamindCore, sessionId: string, to: string, body: string, signal?: AbortSignal): Promise<SendResult> {
+  const sent = await core.send(sessionId, { to, body }, signal);
+  const target = sent.to ? destination(sent, true) : safeInline(to);
+  return { ok: true, text: `message${sent.id ? ` ${safeInline(sent.id)}` : ""} to ${target}: ${receipt(sent.delivery)}`, id: sent.id, destination: target };
 }
 
 export function formatConversation(items: CoreItem[], authority?: ItemAuthority, megamind?: string): string {
@@ -345,7 +361,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
   registerTool({
     name: "megamind_who",
     label: "Megamind Who",
-    description: `List ${owners}, their sessions, device labels and org_role when available; with project_id, org/maintainers/sync error. Works without local presence. Use id, prefix or name as the destination; on this machine, prefer peers_send.`,
+    description: `List ${owners}, their sessions, device labels and org_role when available; with project_id, org/maintainers/sync error. Works without local presence. Use id, prefix or name as the destination.`,
     parameters: Type.Object({
       project_id: Type.Optional(Type.String({ description: "limit sessions to one project; omit to show every partner" })),
     }),
@@ -417,7 +433,6 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     ...compact("megamind_send"),
     async execute(_id, params, signal, _onUpdate, ctx) {
       const current = deps.presence();
-      if (!current) return toolError(noPresence);
       const args: JsonObject = object(params) ? params : {};
       const to = oneLine(args.to).trim();
       const body = outgoing(redactBearer(text(args.body) ?? ""), LIMITS.body);
@@ -426,31 +441,41 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       if (!body.trim() && paths.length === 0) return toolError("megamind_send: `body` is required");
       if (looksSecret(to, body)) return toolError(`megamind_send: the message ${SECRET_MSG}`);
       try {
+        const id = current?.session_id ?? deps.sessionId?.();
+        const sender = id ? localSenders()?.get(id) : undefined;
+        if (sender && !paths.length && !/^(?:[@#]|actor:|device:)/iu.test(to)) {
+          const exact = sender.peers().find((peer) => !peer.self && peer.id.toLowerCase() === to.toLowerCase());
+          let local = exact?.id;
+          if (!local && current && !SESSION_UUID.test(to) && sender.peers().some((peer) => !peer.self)) {
+            const resolved = await deps.core().then((core) => core.who(undefined, signal))
+              .then((people) => sessionOwner(people, to)).catch(() => undefined);
+            if (resolved && sender.peers().some((peer) => !peer.self && peer.id === resolved.to_session)) local = resolved.to_session;
+          }
+          if (local) {
+            const sent = await sender.send(local, body);
+            if (sent.ok) return toolResult({ content: [{ type: "text", text: sent.text }], details: { to: local, body, id: sent.id } });
+          }
+        }
+        if (!current) return toolError(noPresence);
         const core = await deps.core();
         if (paths.length > 0) {
-          let channel = chatChannelOf(to, core.group, group.slice(1));
-          let to_session: string | undefined;
-          if (!channel) {
-            if (!core.directDelivery) return toolError("megamind_send: this Mainframe cannot deliver to a specific session yet");
-            const target = sessionOwner(await core.who(undefined, signal), to);
-            channel = target.channel;
-            to_session = target.to_session;
-          }
+          const channel = chatChannelOf(to, core.group, group.slice(1));
+          const hold = to.startsWith("@") && core.features?.has("held_delivery") === true;
+          if (!channel && !core.features?.has("session_attachments")) return toolError("megamind_send: this Mainframe does not support session or device attachments yet");
           const files = await resolveFiles(paths, ctx?.cwd ?? process.cwd());
-          const posted = await uploadChat({ session_id: current.session_id, channel, ...(to_session ? { to_session } : {}), body: body.trim(), request_id: randomUUID(), files }, signal);
-          const woken = Array.isArray(posted.woken) ? posted.woken.filter(object).map((entry) => text(entry.label) ?? text(entry.session_id) ?? "") : [];
-          const label = channel === core.group ? `#${channel}` : `@${channel}`;
+          const posted = await uploadChat({ session_id: current.session_id, body: body.trim(), request_id: randomUUID(), files,
+            ...(channel && !(hold && core.features?.has("session_attachments")) ? { channel } : { to, ...(hold ? { hold_when_offline: true } : {}) }),
+          }, signal);
+          const label = to;
           const names = files.map((file) => file.name).join(", ");
+          const id = text(posted.id) ?? text(posted.message_id);
           return toolResult({
-            content: [{ type: "text", text: `message ${text(posted.message_id) ?? ""} with ${files.length} file(s) (${names}) to ${label}: ${woken.filter(Boolean).length > 0 ? `woke ${woken.filter(Boolean).join(", ")}` : "in the partner's inbox"}`.replace(/\s{2,}/gu, " ") }],
-            details: { to: label, body, files: files.map((file) => file.name), ...(text(posted.message_id) ? { id: text(posted.message_id)! } : {}) },
+            content: [{ type: "text", text: `message${id ? ` ${safeInline(id)}` : ""} with ${files.length} file(s) (${names}) to ${label}: ${receipt(deliveryOf(posted).delivery)}` }],
+            details: { to: label, body, files: files.map((file) => file.name), ...(id ? { id } : {}) },
           });
         }
-        const sent = await core.send(current.session_id, { to, body }, signal);
-        return toolResult({
-          content: [{ type: "text", text: `message ${sent.id ?? ""} to ${destination(sent, true)}: ${wokeLine(sent)}`.replace(/\s{2,}/gu, " ") }],
-          details: { to: destination(sent), body, ...(sent.id ? { id: sent.id } : {}) },
-        });
+        const sent = await sendOnServer(core, current.session_id, to, body, signal);
+        return toolResult({ content: [{ type: "text", text: sent.text }], details: { to: sent.destination ?? to, body, ...(sent.id ? { id: sent.id } : {}) } });
       } catch (error) {
         return toolError(formatCoreError(error, profile));
       }
@@ -521,13 +546,14 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       if (names.length === 0) return toolError("megamind_fetch: pass `name` or `names` (they are on the message's attachments: line)");
       const cwd = ctx?.cwd ?? process.cwd();
       const rawDir = text(args.dir)?.trim();
-      const dir = rawDir ? resolve(cwd, rawDir) : inboxDir(cwd, message_id);
+      if (names.length > MAX_FILES) return toolError(`megamind_fetch: at most ${MAX_FILES} files per message`);
       try {
-        const saved: string[] = [];
-        for (const name of names) saved.push(await downloadAttachment(message_id, name, dir, signal));
-        return toolResult({ content: [{ type: "text", text: `saved:\n${saved.join("\n")}` }], details: { message_id, saved } });
+        const dir = await attachmentDir(cwd, rawDir || inboxDir(cwd, message_id));
+        const { saved, images, failed } = await downloadFiles(message_id, names, dir, signal);
+        if (!saved.length) return toolError("megamind_fetch: no attachments could be downloaded");
+        return toolResult({ content: [{ type: "text", text: `saved:\n${saved.join("\n")}${failed ? `\n${failed} attachment(s) could not be downloaded.` : ""}` }, ...images], details: { message_id, saved } });
       } catch (error) {
-        return toolError(`megamind_fetch: ${safeMessage(error)}`);
+        return toolError(error instanceof DownloadDirectoryError ? `megamind_fetch: ${error.message}` : "megamind_fetch: could not save attachments");
       }
     },
   });
@@ -569,7 +595,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         return toolResult({
           content: [{
             type: "text",
-            text: `${tracked} to ${destination(sent, true)}. The reply arrives in this session on its own; do not wait for it.`,
+            text: `${tracked} to ${destination(sent, true)}: ${receipt(sent.delivery)}`,
           }],
           details: { to: destination(sent), title, ...(sent.id ? { id: sent.id } : {}) },
         });

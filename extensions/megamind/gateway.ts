@@ -400,8 +400,8 @@ export function openEvents(onEvent: (event: GatewayEvent) => void, options: Even
       // 429 = o dispositivo já tem conexões demais (contrato v6: 16). Nada a
       // avisar ao usuário: a leitura periódica continua entregando tudo.
       if (response.status === 429) {
-        closed = true;
         options.onQuota?.();
+        schedule(60_000);
         return;
       }
       if (!response.ok) {
@@ -451,9 +451,9 @@ export function openEvents(onEvent: (event: GatewayEvent) => void, options: Even
     }
   }
 
-  function schedule(): void {
+  function schedule(minDelay = 0): void {
     if (closed || timer !== undefined) return;
-    const delay = backoff[Math.min(attempt, backoff.length - 1)]!;
+    const delay = Math.max(minDelay, backoff[Math.min(attempt, backoff.length - 1)]!);
     attempt += 1;
     timer = setTimeout(() => {
       timer = undefined;

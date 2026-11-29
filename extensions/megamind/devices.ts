@@ -23,10 +23,7 @@ export function localityOf(session: { same_device?: boolean; harness?: string } 
 
 /** Como falar com a outra sessão, em uma frase, conforme onde ela está. */
 export function coordinateHint(session_id: string, place: Locality, harness?: string): string {
-  if (place === "peers") {
-    const id = short6(session_id);
-    return `It is on this same machine: use peers_send {to: "${id}"} (CLI: pi-peers send ${id}), not megamind_send.`;
-  }
+  if (place === "peers") return `It is on this same machine. Use megamind_send {to: "${session_id}"}.`;
   if (place === "local") {
     const what = harness ? ` (${harness})` : "";
     return `It is on this same machine but is not a Pi session${what}: peers cannot reach it; coordinate through ${megamindApp()} or with your user, and use megamind_send {to: "${session_id}"} only as a last resort.`;
@@ -35,8 +32,8 @@ export function coordinateHint(session_id: string, place: Locality, harness?: st
 }
 
 /** Sufixo de `megamind_who` para sessão desta mesma máquina. */
-export function localMark(session_id: string, place: Locality, harness?: string): string | undefined {
-  if (place === "peers") return `this machine; use peers_send ${short6(session_id)}`;
+export function localMark(_session_id: string, place: Locality, harness?: string): string | undefined {
+  if (place === "peers") return "this machine";
   if (place === "local") return `this machine${harness ? ` (${harness})` : ""}, outside peers`;
   return undefined;
 }
