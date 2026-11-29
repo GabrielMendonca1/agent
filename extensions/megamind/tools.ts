@@ -179,13 +179,9 @@ function coreErrorDetail(detail: unknown, kind: "lookup" | "reply"): string | un
   if (!object(detail)) return undefined;
   const fields: string[] = [];
   if (kind === "lookup") {
-    const { lookup, tenant, value } = detail;
+    const { lookup, tenant } = detail;
     if (typeof lookup === "string" && LOOKUPS.has(lookup)) fields.push(`lookup=${JSON.stringify(lookup)}`);
     if (typeof tenant === "string" && /^[a-z0-9-]{1,40}$/u.test(tenant)) fields.push(`tenant=${JSON.stringify(tenant)}`);
-    if (typeof value === "string" && [...value].length <= 120) {
-      const clean = redactServerText(value);
-      if (clean && clean !== "[redacted]") fields.push(`value (untrusted): ${JSON.stringify(clean)}`);
-    }
   } else {
     const { reason, status, allowed, handled_by_session, updated_at } = detail;
     if (typeof reason === "string" && CONFLICT_REASONS.has(reason)) fields.push(`reason=${JSON.stringify(reason)}`);
