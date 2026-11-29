@@ -3,7 +3,7 @@
  * Carrega a extensão real com Pi falso e malha IPC num diretório temporário.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -75,7 +75,28 @@ try {
     }
     assert.equal(me.writes.at(-1), expected, message);
   };
-  const newcomer = await session();
+  let sweep;
+  const interval = globalThis.setInterval;
+  globalThis.setInterval = (fn, delay, ...args) => {
+    if (delay === 15_000) sweep = fn;
+    return interval(fn, delay, ...args);
+  };
+  let newcomer;
+  try { newcomer = await session(); } finally { globalThis.setInterval = interval; }
+  const file = join(dir, `${newcomer.id}.json`);
+  const record = JSON.parse(readFileSync(file, 'utf8'));
+  const old = Date.now() - 25 * 60 * 60 * 1000;
+  writeFileSync(file, JSON.stringify({ ...record, at: old }));
+  if (process.platform !== 'win32') unlinkSync(record.endpoint);
+  assert.match(await me.call('peers_list', {}), new RegExp(newcomer.short));
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).at, old, 'reader must not drop the live record');
+  sweep();
+  assert.ok(JSON.parse(readFileSync(file, 'utf8')).at > old, 'owner refreshes its record on sweep');
+  if (process.platform !== 'win32') {
+    for (let i = 0; i < 40 && !existsSync(record.endpoint); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(existsSync(record.endpoint), 'owner restores the missing local socket');
+  }
+  console.log('ok live pid survives a missing socket and old timestamp; sweep refreshes and re-listens');
   await waitStatus('<muted>1 sessão</>', 'nova sessão atualiza sem ação local');
   await newcomer.stop();
   await waitStatus(undefined, 'saída da última outra sessão limpa sem ação local');
