@@ -7,7 +7,10 @@ export default function (pi: ExtensionAPI) {
   // Relies on Pi 1.4.0 reading options.mode lazily on each loadout.
   // Keep interactive tools declared without removing their script-callable exposure.
   // subagent: its schema exceeds the codemode inline budget, so hiding it left the model without it.
-  const alwaysDeclared = new Set(['ask_user', 'plan', 'subagent']);
+  const alwaysDeclared = new Set([
+    'ask_user', 'plan', 'subagent',
+    'megamind_who', 'megamind_send', 'megamind_reply', 'megamind_ask', 'megamind_read',
+  ]);
   const codemodePi = new Proxy(pi, {
     get(target, property, receiver) {
       if (property !== 'registerTool') return Reflect.get(target, property, receiver);

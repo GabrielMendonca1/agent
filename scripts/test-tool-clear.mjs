@@ -139,6 +139,27 @@ assert.equal(existsSync(join(profile, 'auth.json')), false);
 const fake = await startFakeAnthropic([{ text: 'offline reply', usage: { input: 300000 } }]);
 try {
   writeFileSync(join(profile, 'models.json'), JSON.stringify({ providers: { fake: { api: 'anthropic-messages', apiKey: 'offline', baseUrl: fake.baseUrl, models: [{ id: 'claude-test', name: 'test', reasoning: false, input: ['text'], cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 }, contextWindow: 1000000, maxTokens: 32000 }] } } }));
+  const activate = join(root, 'activate-codemode.ts');
+  writeFileSync(activate, `export default pi => pi.on('session_start', () => pi.setActiveTools([...pi.getActiveTools(), 'codemode']));`);
+  for (const mode of ['on', 'only']) {
+    const before = fake.messages().length;
+    const p = spawn(process.execPath, [join(piRoot, 'dist/cli.js'), '-p', '--no-session', '--no-extensions',
+      '-e', join(repo, 'agent/extensions/brain-live/codemode-mode.ts'),
+      '-e', join(repo, 'extensions/megamind/index.ts'), '-e', activate, '--model', 'fake/claude-test', 'hello'], {
+      cwd: root, env: { ...process.env, PI_OFFLINE: '1', ARCA_MEGAMIND_CONFIG: 'none', AGENT_CODEMODE_MODE: mode },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = ''; p.stderr.on('data', data => stderr += data); p.stdout.resume();
+    const timer = setTimeout(() => p.kill('SIGKILL'), 15000);
+    try { assert.equal(await new Promise((done, reject) => { p.once('error', reject); p.once('close', done); }), 0, stderr); }
+    finally { clearTimeout(timer); }
+    const declared = fake.messages()[before]?.tools?.map(tool => tool.name) ?? [];
+    for (const name of ['codemode', 'megamind_who', 'megamind_send', 'megamind_reply', 'megamind_ask', 'megamind_read']) {
+      assert.ok(declared.includes(name), `${mode}: ${name} absent from the first provider request (${declared.join(', ')})`);
+    }
+    for (const name of ['megamind_fetch', 'megamind_projects']) assert.ok(!declared.includes(name), `${mode}: ${name} was not deferred`);
+  }
+  console.log('ok first provider request declares the five direct Megamind tools in both Codemode modes');
   const manager = SessionManager.create(root, join(root, 'sessions'));
   // Images were tested above; omit fake image bytes from wire test.
   for (const m of messages.filter(m => m.toolCallId !== 'image' && !m.content?.some?.(c => c.id === 'image'))) manager.appendMessage(m);

@@ -163,7 +163,7 @@ try {
       presence: () => ({ session_id: 'sender' }), core: async () => new CoreV5(), now: Date.now,
       reconcileRequests: async () => { reconciled++; },
     });
-    for (const detail of [undefined, { lookup: 'partner', tenant: 'arca', value: '@danilo' }]) {
+    for (const detail of [undefined, { lookup: 'handle', tenant: 'arca', value: '@danilo' }]) {
       globalThis.fetch = refused('not_found', 'Not found.', detail);
       const answer = await tools.get('megamind_send').execute('call', { to: '@danilo', body: 'hello' });
       ok(`send gives a tenant hint ${detail ? 'with' : 'without'} server detail`, () => {
@@ -172,24 +172,44 @@ try {
         assert.match(text, /Other enrollments.*Omni Megamind/);
         assert.match(text, /another company.*not reachable/);
         assert.match(text, /megamind_who/);
-        if (detail) assert.match(text, /lookup="partner", tenant="arca", value="@danilo"/);
+        if (detail) assert.match(text, /lookup="handle", tenant="arca", value \(untrusted\): "@danilo"/);
       });
     }
-    for (const detail of [undefined, { reason: 'invalid_transition', status: 'accepted', allowed: ['failed', 'done'] }]) {
+    for (const detail of [undefined, { reason: 'transition', status: 'accepted', allowed: ['failed', 'done'], handled_by_session: '01a224b0', updated_at: '2026-01-01T10:00:00Z' }]) {
       globalThis.fetch = refused('conflict', 'The record has changed.', detail);
       const answer = await tools.get('megamind_reply').execute('call', { id: 'request123', status: 'done', result: 'finished' });
       ok(`reply explains a conflict ${detail ? 'with' : 'without'} server detail`, () => {
         const text = answer.content[0].text;
-        assert.match(text, /closed.*expired.*not allowed/);
-        assert.match(text, /Do not repeat the same reply.*megamind_read/);
-        if (detail) assert.match(text, /reason="invalid_transition", status="accepted", allowed=\["failed","done"\]/);
-        else assert.match(text, /sent -> accepted\|declined; accepted -> in_progress\|done\|failed; in_progress -> done\|failed/);
+        assert.match(text, /Do not retry the same reply blindly/);
+        assert.doesNotMatch(text, /megamind_read/);
+        if (detail) assert.match(text, /reason="transition", status="accepted", allowed=\["failed","done"\], handled_by_session="01a224b0", updated_at="2026-01-01T10:00:00Z"/);
+        else assert.match(text, /The server refused the request transition/);
       });
     }
+    for (const value of ['Bearer\u0020x', String.raw`Bearer\u0020x`]) {
+      globalThis.fetch = refused('not_found', 'Not fo\u202eund. Bearer\u0020x', {
+        lookup: { token: 'nested-secret' }, tenant: 'NOT-VALID', value: `@da\u200bnilo ${value}`,
+      });
+      const answer = await tools.get('megamind_send').execute('call', { to: '@danilo', body: 'hello' });
+      ok(`not_found sanitizes ${value.includes("\\") ? "literal-escaped" : "decoded"} bearer text`, () => {
+        assert.match(answer.content[0].text, /Not found\. Bearer \[redacted\]/);
+        assert.match(answer.content[0].text, /value \(untrusted\): "@danilo Bearer \[redacted\]"/);
+        assert.doesNotMatch(answer.content[0].text, /nested-secret|NOT-VALID|Bearer x|\\u0020|[\u200b\u202e]/);
+      });
+    }
+    globalThis.fetch = refused('conflict', 'The record has changed.', {
+      reason: 'other', status: 'unknown_status', allowed: ['done', { token: 'nested-secret' }],
+      handled_by_session: 'not-hex', updated_at: 'tomorrow',
+    });
+    const invalid = await tools.get('megamind_reply').execute('call', { id: 'request123', status: 'done', result: 'finished' });
+    ok('reply omits invalid status, transition list, session and timestamp', () => {
+      assert.match(invalid.content[0].text, /The server refused the request transition/);
+      assert.doesNotMatch(invalid.content[0].text, /unknown_status|nested-secret|Server detail/);
+    });
     globalThis.fetch = refused('conflict', 'The record has changed.', { candidates: [{ session_id: 'abc123', label: 'fixture' }] });
     const ambiguous = await tools.get('megamind_reply').execute('call', { id: 'request123', status: 'done', result: 'finished' });
     ok('reply reconciles conflicts and preserves ambiguous-address candidates', () => {
-      assert.equal(reconciled, 3);
+      assert.equal(reconciled, 4);
       assert.match(ambiguous.content[0].text, /more than one session[\s\S]*abc123/);
       assert.doesNotMatch(ambiguous.content[0].text, /expired/);
     });

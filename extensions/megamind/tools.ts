@@ -147,37 +147,73 @@ export function formatPeople(people: CorePerson[], mine: Presence | undefined, a
 export function formatCandidates(candidates: AddressCandidate[]): string[] {
   return candidates.slice(0, CANDIDATES_MAX).map((candidate) => {
     const fields = [
-      safeInline(candidate.label) || "agent",
-      safeInline(candidate.owner),
-      safeInline(candidate.status),
+      safeInline(redactServerText(candidate.label ?? "")) || "agent",
+      safeInline(redactServerText(candidate.owner ?? "")),
+      safeInline(redactServerText(candidate.status ?? "")),
     ].filter(Boolean);
-    return `- ${safeInline(candidate.session_id)} · ${fields.join(" · ")}`;
+    return `- ${safeInline(redactServerText(candidate.session_id ?? ""))} · ${fields.join(" · ")}`;
   });
 }
 
-/** Só mostra os campos do contrato, sem despejar outros dados do servidor. */
-function coreErrorDetail(detail: unknown, keys: readonly string[]): string | undefined {
+function redactServerText(value: string): string {
+  // Also catch whitespace spelled as a literal escape in server-provided text.
+  const clean = stripControl(value.replace(/\\+(?:u0020|x20|u000[9ad]|[trn])/giu, " ").replace(/[\r\n\t]/gu, " "));
+  const redacted = redactBearer(clean);
+  return looksSecret(redacted) ? "[redacted]" : redacted;
+}
+
+const LOOKUPS = new Set(["request", "session", "caller_session", "handle", "group", "device", "actor"]);
+const CONFLICT_REASONS = new Set(["closed", "expired", "transition"]);
+const REQUEST_STATUSES = new Set<string>(["sent", ...REPLY_STATUS]);
+const knownStatus = (value: unknown): value is string => typeof value === "string" && REQUEST_STATUSES.has(value);
+const HEX_ID = /^[a-f0-9]{1,64}$/iu;
+
+function isoTimestamp(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u.test(value)) return false;
+  const date = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  return Number.isFinite(Date.parse(value)) && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value.slice(0, 10);
+}
+
+/** Render only validated scalars and status lists from the server contract. */
+function coreErrorDetail(detail: unknown, kind: "lookup" | "reply"): string | undefined {
   if (!object(detail)) return undefined;
-  const fields = keys.flatMap((key) => Object.hasOwn(detail, key)
-    ? [`${key}=${redactBearer(JSON.stringify(detail[key]) ?? "null")}`] : []);
+  const fields: string[] = [];
+  if (kind === "lookup") {
+    const { lookup, tenant, value } = detail;
+    if (typeof lookup === "string" && LOOKUPS.has(lookup)) fields.push(`lookup=${JSON.stringify(lookup)}`);
+    if (typeof tenant === "string" && /^[a-z0-9-]{1,40}$/u.test(tenant)) fields.push(`tenant=${JSON.stringify(tenant)}`);
+    if (typeof value === "string" && [...value].length <= 120) {
+      const clean = redactServerText(value);
+      if (clean && clean !== "[redacted]") fields.push(`value (untrusted): ${JSON.stringify(clean)}`);
+    }
+  } else {
+    const { reason, status, allowed, handled_by_session, updated_at } = detail;
+    if (typeof reason === "string" && CONFLICT_REASONS.has(reason)) fields.push(`reason=${JSON.stringify(reason)}`);
+    if (knownStatus(status)) fields.push(`status=${JSON.stringify(status)}`);
+    if (Array.isArray(allowed) && allowed.length <= REQUEST_STATUSES.size && allowed.every(knownStatus)) fields.push(`allowed=${JSON.stringify(allowed)}`);
+    if (typeof handled_by_session === "string" && (SESSION_UUID.test(handled_by_session) || HEX_ID.test(handled_by_session))) {
+      fields.push(`handled_by_session=${JSON.stringify(handled_by_session)}`);
+    }
+    if (typeof updated_at === "string" && isoTimestamp(updated_at)) fields.push(`updated_at=${JSON.stringify(updated_at)}`);
+  }
   return fields.length ? `Server detail: ${fields.join(", ")}.` : undefined;
 }
 
 /** Recusa do servidor em texto de agente; `conflict` pode trazer candidatos. */
 export function formatCoreError(error: unknown, profile: MegamindProfile = megamindProfile()): string {
-  if (!(error instanceof CoreError)) return safeMessage(error);
+  if (!(error instanceof CoreError)) return redactServerText(safeMessage(error));
   if (error.code === "conflict" && error.candidates.length > 0) {
     return [
       "conflict: this address matches more than one session. Retry with the full id of one of them:",
       ...formatCandidates(error.candidates),
     ].join("\n");
   }
-  const message = redactBearer(error.message);
+  const message = redactServerText(error.message);
   if (error.code !== "not_found") return message;
   const others = otherEnrollments(profile).map(megamindName);
   return [
     message,
-    coreErrorDetail(error.detail, ["lookup", "tenant", "value"]),
+    coreErrorDetail(error.detail, "lookup"),
     `Active Mainframe: ${safeInline(megamindName(profile))}.`,
     others.length ? `Other enrollments on this machine: ${others.join(", ")}.` : undefined,
     "Partners, sessions and requests from another company are not reachable from this session. See megamind_who for reachable partners and sessions.",
@@ -187,11 +223,9 @@ export function formatCoreError(error: unknown, profile: MegamindProfile = megam
 function formatReplyConflict(error: CoreError, profile: MegamindProfile): string {
   if (error.candidates.length > 0) return formatCoreError(error, profile);
   return [
-    redactBearer(error.message),
-    "The request may be closed or expired, or the requested transition is not allowed.",
-    coreErrorDetail(error.detail, ["reason", "status", "allowed"]) ??
-      "Valid transitions: sent -> accepted|declined; accepted -> in_progress|done|failed; in_progress -> done|failed.",
-    "Do not repeat the same reply. Use megamind_read to check the current request state.",
+    redactServerText(error.message),
+    coreErrorDetail(error.detail, "reply") ?? "The server refused the request transition.",
+    "Do not retry the same reply blindly.",
   ].join("\n");
 }
 
