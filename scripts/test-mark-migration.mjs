@@ -45,6 +45,9 @@ try {
   utimesSync(session, new Date('2024-01-01'), new Date('2024-01-01'));
   for (const name of ['auth.json', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations/one', 'subagent-jobs/one', 'secrets/key', 'mcp.json', 'models.json', 'models-store.json', 'keybindings.json', 'project-overviews/repo', 'session-list-index.json']) put(join(source, name), 'SECRET_VALUE');
   put(join(dest, 'accounts.json'), 'Agent account preserved');
+  const personalResources = ['skills/personal/SKILL.md', 'agents/personal.md', 'prompts/personal.md', 'themes/personal.json'];
+  for (const name of personalResources) put(join(source, name), 'Mark personal resource');
+  symlinkSync(join(a, 'megamind'), join(source, 'skills/megamind'));
   json(join(source, 'settings.json'), { defaultProvider: 'mark-provider', defaultModel: 'mark-model', theme: 'dark', extensions: ['mark-ii'], skills: ['pi-overlay'], 'mark-ii': true });
   json(join(dest, 'settings.json'), { defaultModel: 'agent-model', extensions: ['receipt'], skills: ['receipt'] });
   put(join(source, 'superagent/state'), 'not migrated');
@@ -67,10 +70,16 @@ try {
   const before = snapshot(home), origin = snapshot(source);
   const dry = run('--dry-run'); assert.ok(dry.copied.length > 10); assert.ok(dry.manual.length >= 3);
   assert.deepEqual(snapshot(home), before, 'dry-run must not change fixture HOME');
+  for (const name of personalResources) assert.ok(dry.copied.some(e => e.path === join(dest, name)), name);
+  assert.ok(dry.skipped.some(e => e.path === join(source, 'auth.json')));
+  assert.ok(dry.skipped.some(e => e.path === join(source, 'skills/megamind')));
   const migrated = run(); assert.ok(migrated.copied.length > 10);
+  for (const name of personalResources) assert.equal(readFileSync(join(dest, name), 'utf8'), 'Mark personal resource');
+  assert.ok(!existsSync(join(dest, 'skills/megamind')));
   assert.deepEqual(snapshot(source), origin, 'Mark origin remains intact');
   assert.equal(statSync(join(dest, 'sessions/--repo--/one.jsonl')).mtimeMs, statSync(session).mtimeMs);
-  assert.equal(statSync(join(dest, 'auth.json')).mode & 0o777, 0o600);
+  assert.equal(statSync(join(dest, personalResources[0])).mode & 0o777, 0o600);
+  assert.ok(!existsSync(join(dest, 'auth.json')));
   assert.equal(readFileSync(join(dest, 'accounts.json'), 'utf8'), 'Agent account preserved');
   assert.deepEqual(JSON.parse(readFileSync(join(dest, 'settings.json'))), { defaultModel: 'agent-model', extensions: ['receipt'], skills: ['receipt'], defaultProvider: 'mark-provider', theme: 'dark' });
   assert.equal(realpathSync(join(links, 'megamind')), realpathSync(join(a, 'megamind')));
@@ -81,7 +90,11 @@ try {
   assert.equal(forwarded.status, 0); assert.equal(forwarded.stdout, dest);
   assert.ok(!existsSync(join(links, 'prometheus'))); assert.equal(readlinkSync(join(links, 'custom')), '/unrelated');
   assert.ok(lstatSync(join(home, '.agents/mark-migration-backups/prometheus.before-agent-migration')).isSymbolicLink());
-  const after = snapshot(home); assert.equal(run().copied.length, 0); assert.deepEqual(snapshot(home), after);
+  put(join(dest, personalResources[0]), 'Agent skill edited locally');
+  const after = snapshot(home), repeated = run();
+  assert.equal(repeated.copied.length, 0);
+  for (const name of personalResources) assert.ok(repeated.alreadyExisted.some(e => e.path === join(dest, name)), name);
+  assert.deepEqual(snapshot(home), after);
   // Both a redirected root and project directory must skip durable publication with a pending item.
   const planned = dry.copied.find(e => e.path.endsWith('_12345678-1234-4234-8234-123456789abc.jsonl')).path;
   rmSync(planned);
@@ -101,7 +114,7 @@ try {
     rmSync(redirected);
   }
   // A destination symlink must never redirect credentials outside the fixture profile.
-  rmSync(join(dest, 'auth.json')); symlinkSync(join(root, 'outside'), join(dest, 'auth.json'));
+  symlinkSync(join(root, 'outside'), join(dest, 'auth.json'));
   assert.ok(!run().copied.some(e => e.path === join(dest, 'auth.json'))); assert.ok(!existsSync(join(root, 'outside')));
   // Simulate the Windows branch without touching the host profile or requiring symlink privileges.
   const winHome = join(root, 'win-home'), winStore = join(winHome, '.local/share/agent');

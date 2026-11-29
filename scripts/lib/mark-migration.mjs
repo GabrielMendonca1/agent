@@ -42,7 +42,12 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
       }
     }
   }
-  for (const name of ['sessions', 'subagent-jobs', 'auth.json', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations', 'mcp.json', 'models.json', 'models-store.json', 'keybindings.json', 'project-overviews', 'session-list-index.json', 'secrets']) copy(join(source, name), join(destination, name));
+  for (const name of ['sessions', 'subagent-jobs', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations', 'mcp.json', 'models.json', 'models-store.json', 'keybindings.json', 'project-overviews', 'session-list-index.json', 'secrets']) copy(join(source, name), join(destination, name));
+  const markAuth = join(source, 'auth.json');
+  if (info(markAuth)) record('skipped', markAuth, 'Mark auth is not migrated');
+  // Store-managed skills live outside the profile. Copy only personal resource files;
+  // copy() skips symlinks, including any links from the profile back into the store.
+  for (const name of ['skills', 'agents', 'prompts', 'themes']) copy(join(source, name), join(destination, name));
   const settings = join(source, 'settings.json'), targetSettings = join(destination, 'settings.json');
   if (info(settings)?.isFile()) {
     safeParents(targetSettings);
