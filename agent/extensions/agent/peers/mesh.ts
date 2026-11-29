@@ -45,7 +45,7 @@ const PROJECT_MAX = 40;
 const BRANCH_MAX = 60;
 const TITLE_MAX = 200;
 const GIT_TIMEOUT_MS = 1500;
-/** Estado sem atualização por tanto tempo é lixo, mesmo com pid vivo (pid reciclado). */
+/** Idade máxima de um registro sem pid conhecido. */
 const STALE_MS = 24 * 60 * 60 * 1000;
 
 export const REPLY_STATUS = ["accepted", "declined", "done", "failed"] as const;
@@ -248,8 +248,8 @@ function drop(dir: string, record: PeerRecord): void {
 }
 
 /**
- * Sessões vivas nesta máquina. Limpa estado morto (pid inexistente, socket
- * sumido, ou registro parado há mais de um dia).
+ * Sessões vivas nesta máquina. O dono recupera seu socket; leitores só
+ * limpam pids mortos ou registros antigos sem pid conhecido.
  */
 export function readPeers(options: { dir?: string; now?: number; self?: string } = {}): PeerRecord[] {
   const dir = options.dir ?? meshDir();
@@ -271,9 +271,9 @@ export function readPeers(options: { dir?: string; now?: number; self?: string }
     }
     if (!record) continue;
     const mine = options.self === record.id;
-    const dead = !mine && (!pidAlive(record.pid) || now - record.at > STALE_MS);
-    const orphan = !record.endpoint.startsWith("\\\\.\\pipe\\") && !existsSync(record.endpoint);
-    if (dead || (!mine && orphan)) {
+    const knownPid = Number.isInteger(record.pid) && record.pid > 0;
+    const dead = !mine && (knownPid ? !pidAlive(record.pid) : now - record.at > STALE_MS);
+    if (dead) {
       drop(dir, record);
       continue;
     }
@@ -576,6 +576,9 @@ export interface Outgoing {
  * Presença + servidor IPC de uma sessão. Uma instância por sessão do Pi; os
  * testes criam duas no mesmo processo.
  */
+const bridge = globalThis as Record<symbol, unknown>;
+const localSenders = (bridge[Symbol.for("agent.peers.localSenders")] ??= new Map()) as Map<string, Mesh>;
+
 export class Mesh {
   readonly dir: string;
   private readonly pi: ExtensionAPI;
@@ -607,6 +610,7 @@ export class Mesh {
   private draining = false;
   private drainBlocked = false;
   private started = 0;
+  private presenceErrors = new Set<string>();
 
   constructor(pi: ExtensionAPI, options: MeshOptions = {}) {
     this.pi = pi;
@@ -632,6 +636,7 @@ export class Mesh {
     this.started = this.now();
     this.subject = this.subjectOf(ctx);
     this.endpoint = endpointFor(id, this.dir);
+    localSenders.set(id, this);
     ensureDir(this.dir);
     this.watchPresence();
     this.listen();
@@ -660,6 +665,12 @@ export class Mesh {
     // varredura lenta repinta só quando o conjunto de sessões vivas muda.
     let seen = this.peerSignature();
     this.presenceSweep = setInterval(() => {
+      this.publish();
+      if (this.server?.listening && this.endpoint && process.platform !== "win32" && !existsSync(this.endpoint)) {
+        this.server.close();
+        this.server = null;
+      }
+      this.listen();
       const now = this.peerSignature();
       if (now === seen) return;
       seen = now;
@@ -717,6 +728,14 @@ export class Mesh {
     this.publish();
   }
 
+  private presenceFailure(op: string): void {
+    if (this.presenceErrors.has(op)) return;
+    this.presenceErrors.add(op);
+    const message = `Peers: could not ${op}; retrying on the next presence sweep`;
+    if (this.ctx?.hasUI) this.ctx.ui.notify(message, "warning");
+    else this.pi.appendEntry("pi-peers-error", { message });
+  }
+
   publish(): void {
     if (!this.id || !this.endpoint) return;
     const record: PeerRecord = {
@@ -740,7 +759,9 @@ export class Mesh {
       const tmp = `${file}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
       renameSync(tmp, file);
+      this.presenceErrors.delete("publish presence");
     } catch {
+      this.presenceFailure("publish presence");
     }
   }
 
@@ -776,12 +797,16 @@ export class Mesh {
         void this.handle(socket, line);
       });
     });
+    server.on("listening", () => this.presenceErrors.delete("listen on the local socket"));
     server.on("error", () => {
+      if (this.server !== server) return;
       this.server = null;
+      this.presenceFailure("listen on the local socket");
     });
     try {
       server.listen(this.endpoint);
     } catch {
+      this.presenceFailure("listen on the local socket");
       return;
     }
     server.unref?.();
@@ -1079,11 +1104,20 @@ export class Mesh {
   }
 
   /** Manda uma mensagem para outra sessão desta máquina. */
-  async send(to: string, body: unknown, replyTo?: string): Promise<{ ok: boolean; text: string; id?: string; peer?: PeerRecord }> {
+  async send(to: string, body: unknown, replyTo?: string, serverFallback = false): Promise<{ ok: boolean; text: string; id?: string; peer?: PeerRecord }> {
     const checked = checkBody(body);
     if (checked.error) return { ok: false, text: `peers_send: ${checked.error}` };
     const found = this.target("peers_send", to);
-    if (!found.peer) return { ok: false, text: found.error! };
+    const fallback = async (id: string, error: string) => {
+      const servers = bridge[Symbol.for("agent.megamind.serverSenders")] as Map<string, (to: string, body: string) => Promise<{ok: boolean; text: string; id?: string}>> | undefined;
+      const send = this.id ? servers?.get(this.id) : undefined;
+      if (!serverFallback || !send || id === this.id || replyTo) return { ok: false, text: error };
+      return send(id, checked.text!);
+    };
+    if (!found.peer) {
+      if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(to.trim())) return fallback(to.trim(), found.error!);
+      return { ok: false, text: found.error! };
+    }
     const peer = found.peer;
     const chain = typeof replyTo === "string" && replyTo.trim() ? replyTo.trim() : undefined;
     if (chain && !isId(chain)) {
@@ -1124,7 +1158,9 @@ export class Mesh {
           : `message ${id} queued for ${where}: ${how}; queue ${response.queued}/${QUEUE_MAX}. The delivery receipt arrives on its own.`,
       };
     } catch (error) {
-      return { ok: false, text: `peers_send: ${(error as Error).message}` };
+      const message = `peers_send: ${(error as Error).message}`;
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === "ENOENT" || code === "ECONNREFUSED" ? fallback(peer.id, message) : { ok: false, text: message };
     }
   }
 
@@ -1256,6 +1292,7 @@ export class Mesh {
     } catch {
     }
     if (this.id) {
+      if (localSenders.get(this.id) === this) localSenders.delete(this.id);
       const file = stateFile(this.id, this.dir);
       for (const path of [file, this.endpoint?.startsWith("\\\\.\\pipe\\") ? null : this.endpoint]) {
         if (!path) continue;

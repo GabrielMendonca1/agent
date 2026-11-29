@@ -149,7 +149,7 @@ export function registerPeerTools(pi: ExtensionAPI, mesh: Mesh): void {
     }),
     async execute(_id, params) {
       const args = (params ?? {}) as Record<string, unknown>;
-      const sent = await mesh.send(str(args.to), args.body, str(args.reply_to) || undefined);
+      const sent = await mesh.send(str(args.to), args.body, str(args.reply_to) || undefined, true);
       return result(sent.text, sent.ok, {
         ok: sent.ok,
         op: "send",
