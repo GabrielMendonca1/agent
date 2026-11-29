@@ -5,7 +5,7 @@ export const AUTOMATIC_GLOBAL_SKILLS = Object.freeze(['peers', 'megamind']);
 const SYSTEM_SKILLS = Object.freeze(loadSkillCategories().find(c => c.name === 'system')?.skills ?? []);
 /** Skills de empresa (ARCA/Omni) entram só para quem tem o enrollment, e aí são automáticas. */
 const COMPANY_SKILLS = Object.freeze(loadCompanySkillCategories().flatMap(c => c.skills));
-/** Skills pessoais comuns, a categoria system e as de empresa do usuário ficam sempre visíveis. */
+/** Nomes automáticos do runtime. O formatter inclui as skills pessoais pelo metadado do loader. */
 export function automaticSkillNames() {
   return [...new Set([...AUTOMATIC_GLOBAL_SKILLS, ...SYSTEM_SKILLS, ...COMPANY_SKILLS])];
 }
@@ -41,7 +41,8 @@ export function installSkillPolicy(formatSkillsForPrompt) {
   env[PREVIOUS_SKILL_POLICY_ENV] ??= JSON.stringify(env.PI_AUTOMATIC_SKILLS ?? null);
   // Subagent with an allowlist (runner.ts): advertise exactly what the parent resolved.
   const child = env.AGENT_CHILD === '1' && env[CHILD_SKILLS_ENV] !== undefined;
-  env.PI_AUTOMATIC_SKILLS = child ? env[CHILD_SKILLS_ENV] : automaticSkillNames().join(',');
+  // @user directs the formatter to include personal skills from the loaded catalog.
+  env.PI_AUTOMATIC_SKILLS = child ? env[CHILD_SKILLS_ENV] : [...automaticSkillNames(), '@user'].join(',');
   const probe = { name: 'agent-policy-probe', description: 'compatibility probe', filePath: '/agent-policy-probe/SKILL.md', baseDir: '/agent-policy-probe', source: 'user', disableModelInvocation: false };
   if (typeof formatSkillsForPrompt !== 'function' || formatSkillsForPrompt([probe]) !== '') {
     restoreSkillPolicyEnvironment(env);

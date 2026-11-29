@@ -14,6 +14,8 @@ process.env.ARCA_MEGAMIND_CONFIG = 'none';
 const policy = await import('../agent/core/skill-policy.mjs');
 const dir = mkdtempSync(join(tmpdir(), 'agent-skill-policy-'));
 const savedEnv = { ...process.env };
+delete process.env.AGENT_CHILD;
+delete process.env.AGENT_CHILD_SKILLS;
 const names = ['peers', 'megamind', 'arca-ops', 'omni-ops', 'goal', 'grill', 'cua', 'computer-use', 'debug', 'tdd', 'pr', 'handoff', 'sources', 'html-plan', 'ui-review', 'pessoal'];
 try {
   for (const name of names) {
@@ -45,10 +47,10 @@ try {
     assert.equal(process.env.PI_AUTOMATIC_SKILLS, 'pessoal', 'opt-out restaura env nativa anterior');
     assert.deepEqual([...sdk.formatSkillsForPrompt(result.skills).matchAll(/<name>([^<]+)<\/name>/g)].map(m => m[1]), ['pessoal']);
     delete process.env.PI_AUTOMATIC_SKILLS;
-    console.log(`ok ${entry}: pessoais e system automáticas, catálogo inteiro, fonte intacta e reload`);
+    console.log(`ok ${entry}: system automáticas, catálogo inteiro, fonte intacta e reload`);
   }
   // Subagent com allowlist: o preload anuncia exatamente AGENT_CHILD_SKILLS (vazia = nenhuma).
-  for (const [child, expected] of [['1', 'debug,tdd'], [undefined, policy.automaticSkillNames().join(',')]]) {
+  for (const [child, expected] of [['1', 'debug,tdd'], [undefined, [...policy.automaticSkillNames(), '@user'].join(',')]]) {
     const sdk = await import(pathToFileURL(join(root, 'dist/index.js')).href);
     if (child) process.env.AGENT_CHILD = child; else delete process.env.AGENT_CHILD;
     process.env.AGENT_CHILD_SKILLS = 'debug,tdd';
@@ -60,7 +62,7 @@ try {
   }
   console.log('ok filho com AGENT_CHILD_SKILLS anuncia só a allowlist; fora de filho, a curadoria normal');
   assert.deepEqual(policy.automaticSkillNames(), ['peers', 'megamind', 'computer-use', 'handoff', 'html-plan', 'sources']);
-  for (const name of ['arca-ops', 'omni-ops', 'pessoal']) assert.equal(policy.isAutomaticSkill(name), false, `${name}: sem enrollment não é automática`);
+  for (const name of ['arca-ops', 'omni-ops', 'pessoal']) assert.equal(policy.isAutomaticSkill(name), false, `${name}: não é um nome automático do runtime`);
   assert.equal(policy.isAutomaticSkill('debug'), false);
   assert.equal(policy.isAutomaticSkill('review'), false);
   assert.equal(policy.isAutomaticSkill('peers'), true);
