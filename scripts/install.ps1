@@ -6,22 +6,23 @@ $sha = 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
 $argv = $args
 $oldPath = $env:PATH
 $oldNodeOptions = $env:NODE_OPTIONS
+$oldStore = $env:AGENT_STORE
+$oldRepo = $env:AGENT_REPO
 $tmp = $null
 $stage = $null
 $lock = $null
 $code = 1
 $launcher = $null
 
-function Confirm-AgentCmd([string]$Path, [string]$Wrapper, [switch]$Required) {
+function Confirm-AgentCmd([string]$Path, [string]$Wrapper) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if (!$item) {
-        if ($Required) { throw "Installer did not create $Path" }
-        return
+        throw "Installer did not create $Path"
     }
     $expected = "@echo off`ncall `"$Wrapper`" %*`nexit /b`n"
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         ![string]::Equals(([IO.File]::ReadAllText($Path) -replace "`r`n", "`n"), $expected, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Installer will not overwrite $Path because it does not forward to $Wrapper. Inspect it and move it aside manually if you want to adopt this store."
+        throw "Installer did not verify $Path as the launcher for $Wrapper."
     }
 }
 
@@ -45,8 +46,6 @@ try {
     if ($isDefaultStore -or $adoptLauncher) {
         $launcher = Join-Path $profileHome '.local/bin/agent.cmd'
         $wrapper = Join-Path $store 'bin/pi-wrapper.cmd'
-        # Guard before calling the release updater, which may be an older version.
-        Confirm-AgentCmd $launcher $wrapper
         if (!$adoptLauncher) { $argv = @($argv) + '--adopt-launcher' }
     }
     $nodeRoot = Join-Path $store 'node'
@@ -116,8 +115,8 @@ try {
     [IO.Directory]::CreateDirectory($tmp) | Out-Null
     $bootstrap = Join-Path $tmp 'bootstrap.cjs'
     $source = @'
-// Keep this embedded bootstrap identical in install.sh and install.ps1. It is
-// local code: do not import anything from a release until after verification.
+// Keep release verification in sync with install.sh. Do not execute release
+// code until it is verified and supports protected Windows launcher adoption.
 const { readFileSync, copyFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { createHash, createPublicKey, verify } = require('node:crypto');
@@ -253,6 +252,10 @@ async function install() {
     copyFileSync(join(local, moduleName), modulePath);
     checkHash(readFileSync(join(local, sumsName)), moduleName, readFileSync(modulePath));
   } else await remote();
+  if (!/^export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;\r?$/m.test(readFileSync(modulePath, 'utf8'))) {
+    fail('This release bootstrap does not support protected Windows launcher adoption; select a newer release.');
+  }
+  env.AGENT_REQUIRE_SAFE_WINDOWS_LAUNCHER = '1';
   const child = spawnSync(process.execPath, [modulePath, 'install', ...args], { stdio: 'inherit' });
   if (child.error) throw child.error;
   process.exitCode = child.status ?? 1;
@@ -265,9 +268,10 @@ install().catch(error => { console.error(error instanceof SyntaxError ? 'Invalid
         $code = $LASTEXITCODE
         throw "Agent install failed (exit $code)."
     }
-    if ($launcher) { Confirm-AgentCmd $launcher $wrapper -Required }
-    if ($isDefaultStore) {
-        # Test with the PATH the caller will have after install, not the staging PATH.
+    if ($launcher) {
+        Confirm-AgentCmd $launcher $wrapper
+        # Verify the launcher's store selection without inheriting AGENT_STORE or staging PATH.
+        Remove-Item Env:AGENT_STORE, Env:AGENT_REPO -ErrorAction SilentlyContinue
         $env:PATH = $oldPath
         & $launcher --version
         if ($LASTEXITCODE -ne 0) { throw "$launcher --version failed (exit $LASTEXITCODE)." }
@@ -284,6 +288,8 @@ install().catch(error => { console.error(error instanceof SyntaxError ? 'Invalid
     if ($lock) { $lock.Dispose() }
     $env:PATH = $oldPath
     $env:NODE_OPTIONS = $oldNodeOptions
+    $env:AGENT_STORE = $oldStore
+    $env:AGENT_REPO = $oldRepo
     if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     if ($tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }

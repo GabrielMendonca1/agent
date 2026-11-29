@@ -19,7 +19,7 @@ if not defined PI_CODING_AGENT_DIR set "PI_CODING_AGENT_DIR=%USERPROFILE%\.agent
 setlocal EnableExtensions DisableDelayedExpansion
 
 if defined AGENT_REPO (set "OVERLAY_REPO=%AGENT_REPO%") else (set "OVERLAY_REPO=__OVERLAY_REPO__")
-if defined AGENT_STORE (set "STORE=%AGENT_STORE%") else (set "STORE=%USERPROFILE%\.local\share\agent")
+if defined AGENT_STORE (set "STORE=%AGENT_STORE%") else (set "STORE=__AGENT_STORE__")
 set "NODE_BIN=node"
 if exist "%STORE%\node\current\node.exe" (
 	set "NODE_BIN=%STORE%\node\current\node.exe"

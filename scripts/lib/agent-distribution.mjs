@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { gzipSync, gunzipSync } from 'node:zlib';
+// Checked by install.ps1 after verifying this module's checksum.
+export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;
 export const schema = 1;
 export const nodeMin = '22.19.0';
 // Provision the official SPKI PEM before publication. Empty means remote access fails closed.
@@ -295,7 +297,12 @@ export function bootstrap(archive, args = [], expectedAssetId) {
   const root=join(temporary,'payload');
   const artifact = extractArchive(archive,root);
   if (expectedAssetId !== undefined && artifact.releaseId !== expectedAssetId) fail('artifact release ID does not match latest.json');
-  const result=spawnSync(process.execPath,[join(root,'bundle/scripts/agent-update.mjs'),'--install-artifact',root,...args],{stdio:'inherit'});
+  const updater = join(root,'bundle/scripts/agent-update.mjs');
+  if (process.env.AGENT_REQUIRE_SAFE_WINDOWS_LAUNCHER === '1' &&
+      !/^export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;\r?$/m.test(readFileSync(updater, 'utf8'))) {
+   fail('this release updater does not support protected Windows launcher adoption; select a newer release');
+  }
+  const result=spawnSync(process.execPath,[updater,'--install-artifact',root,...args],{stdio:'inherit'});
   if (result.error) throw result.error;
   return result.status ?? 1;
  } finally { rmSync(temporary,{recursive:true,force:true}); }

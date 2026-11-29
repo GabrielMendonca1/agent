@@ -57,19 +57,35 @@ try {
   return dir;
  }
  const dist=join(source,'scripts/agent-dist.mjs'), updater=join(source,'scripts/agent-update.mjs');
- test('Windows updater creates its agent.cmd but never replaces another store’s launcher',()=>{
+ test('Windows adoption preserves both foreign launchers and only rolls back unchanged new ones',()=>{
   const updaterHome=join(root,'win-launcher-home'), cmd=join(updaterHome,'.local/bin/agent.cmd');
-  const adopt=(wrapper,ok=true)=>run(process.execPath,['--input-type=module','-e',
-   `import { adoptWindowsLauncher } from ${JSON.stringify(pathToFileURL(updater).href)};
-    adoptWindowsLauncher(process.env.AGENT_STORE, process.env.FIXTURE_WRAPPER, 'fixture');`],
-   ok,{HOME:updaterHome,USERPROFILE:updaterHome,FIXTURE_WRAPPER:wrapper});
+  const ps1=join(dirname(cmd),'agent.ps1');
+  const adopt=(wrapper,ok=true,extra='')=>run(process.execPath,['--input-type=module','-e',
+   `import { adoptWindowsLauncher, removeCreatedWindowsLaunchers } from ${JSON.stringify(pathToFileURL(updater).href)};
+    import { writeFileSync } from 'node:fs';
+    const created = [];
+    adoptWindowsLauncher(process.env.FIXTURE_WRAPPER, 'fixture', created);
+    ${extra}`],ok,{HOME:updaterHome,USERPROFILE:updaterHome,FIXTURE_WRAPPER:wrapper});
   const wrapper=join(env.AGENT_STORE,'bin/pi-wrapper.cmd');
+  mkdirSync(dirname(ps1),{recursive:true});
+  writeFileSync(ps1,'# foreign');
+  assert.match(adopt(wrapper,false).stderr,/Will not overwrite .*agent\.ps1/);
+  assert.equal(existsSync(cmd),false);
+  assert.equal(readFileSync(ps1,'utf8'),'# foreign');
+  rmSync(ps1);
+  adopt(wrapper,true,'removeCreatedWindowsLaunchers(created);');
+  assert.equal(existsSync(cmd),false);
+  assert.equal(existsSync(ps1),false);
+  adopt(wrapper,true,`writeFileSync(${JSON.stringify(ps1)}, '# externally edited'); removeCreatedWindowsLaunchers(created);`);
+  assert.equal(existsSync(cmd),false);
+  assert.equal(readFileSync(ps1,'utf8'),'# externally edited');
+  rmSync(ps1);
   adopt(wrapper);
   const original=readFileSync(cmd,'utf8');
   assert.ok(original.includes(`call "${wrapper}" %*`));
-  adopt(wrapper);
-  const rejected=adopt(join(root,'another','bin/pi-wrapper.cmd'),false);
-  assert.match(rejected.stderr,/Will not overwrite .*agent\.cmd/);
+  adopt(wrapper,true,'removeCreatedWindowsLaunchers(created);');
+  assert.equal(readFileSync(cmd,'utf8'),original);
+  assert.match(adopt(join(root,'another','bin/pi-wrapper.cmd'),false).stderr,/Will not overwrite .*agent\.cmd/);
   assert.equal(readFileSync(cmd,'utf8'),original);
  });
  // The real PowerShell bootstrap can exercise launcher failure paths with a local,
@@ -81,8 +97,12 @@ try {
   const moduleName='agent-distribution.mjs';
   const fixture=Buffer.from(`import { writeFileSync } from 'node:fs';
     writeFileSync(process.env.FIXTURE_ARGS, JSON.stringify(process.argv.slice(2)));`);
-  writeFileSync(join(psDist,moduleName),fixture);
-  writeFileSync(join(psDist,'SHA256SUMS'),`${hash(fixture)}  ${moduleName}\n`);
+  const capability='export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;';
+  const writeModule=body=>{
+   writeFileSync(join(psDist,moduleName),body);
+   writeFileSync(join(psDist,'SHA256SUMS'),`${hash(body)}  ${moduleName}\n`);
+  };
+  writeModule(Buffer.concat([fixture,Buffer.from(`\n${capability}\n`)]));
   const argsFile=join(root,'ps-args.json'), cmd=join(psHome,'.local/bin/agent.cmd');
   const psEnv={...process.env,HOME:psHome,USERPROFILE:psHome,AGENT_STORE:psStore,
    AGENT_RELEASE_DIR:psDist,AGENT_PORTABLE_NODE:'0',FIXTURE_ARGS:argsFile};
@@ -94,20 +114,42 @@ try {
    assert.match(r.stderr,/agent\.cmd/);
    assert.match(r.stderr,/powershell -NoProfile -File .*install\.ps1 --adopt-launcher --store/);
   });
-  test('Windows bootstrap does not hand a foreign agent.cmd to an older updater',()=>{
+  test('Windows bootstrap refuses an older verified distribution module before running it',()=>{
    mkdirSync(dirname(cmd),{recursive:true});
    writeFileSync(cmd,'@echo off\r\ncall "C:\\another\\pi-wrapper.cmd" %*\r\nexit /b\r\n');
    const original=readFileSync(cmd);
    rmSync(argsFile);
+   writeModule(fixture);
    const r=ps();
    assert.notEqual(r.status,0,r.stdout+r.stderr);
-   assert.match(r.stderr,/will not overwrite/);
+   assert.match(r.stderr,/release bootstrap does not support protected Windows launcher adoption/);
    assert.deepEqual(readFileSync(cmd),original);
    assert.equal(existsSync(argsFile),false);
+   writeModule(Buffer.concat([fixture,Buffer.from(`\n${capability}\n`)]));
    const alternate=ps('--store',join(root,'ps-alt'));
    assert.equal(alternate.status,0,alternate.stdout+alternate.stderr);
    assert.deepEqual(load(argsFile),['install','--store',join(root,'ps-alt')]);
    assert.deepEqual(readFileSync(cmd),original);
+  });
+  if (process.platform === 'win32') test('Windows bootstrap smokes an explicitly adopted custom store without AGENT_STORE',()=>{
+   rmSync(cmd);
+   const alternate=join(root,'ps-adopt-alt');
+   const wrapper=join(alternate,'bin/pi-wrapper.cmd');
+   const fixtureOverlay=join(root,'ps-smoke-overlay');
+   mkdirSync(join(fixtureOverlay,'scripts'),{recursive:true});
+   writeFileSync(join(fixtureOverlay,'scripts/agent-launch.mjs'),`
+     if (process.env.AGENT_STORE || process.argv[3] !== ${JSON.stringify(alternate)} || process.argv.at(-1) !== '--version') process.exit(8);
+     console.log('custom store version fixture');`);
+   mkdirSync(dirname(wrapper),{recursive:true});
+   writeFileSync(wrapper,readFileSync(join(repo,'scripts/agent-wrapper.cmd'),'utf8')
+    .replaceAll('__OVERLAY_REPO__',()=>fixtureOverlay).replaceAll('__AGENT_STORE__',()=>alternate));
+   const body=Buffer.from(`${capability}\nimport { adoptWindowsLauncher } from ${JSON.stringify(pathToFileURL(updater).href)};
+     if (!process.argv.includes('--adopt-launcher')) process.exit(7);
+     adoptWindowsLauncher(${JSON.stringify(wrapper)}, ${JSON.stringify(fixtureOverlay)});`);
+   writeModule(body);
+   const r=ps('--adopt-launcher','--store',alternate);
+   assert.equal(r.status,0,r.stdout+r.stderr);
+   assert.match(r.stdout,/custom store version fixture/);
   });
  } else {
   console.log('skip Windows bootstrap launcher fixtures (PowerShell unavailable)');
@@ -195,6 +237,14 @@ try {
   const m=load(join(payload,'artifact.json'));m.files=inventory(payload);m.contentDigest=hash(JSON.stringify(m.files));json(join(payload,'artifact.json'),m);
   const tar=join(dir,`${name}.tar.gz`);packArchive(payload,tar);writeFileSync(join(dir,'SHA256SUMS'),`${hash(readFileSync(tar))}  ${name}.tar.gz\n`);return tar;
  }
+ test('protected Windows bootstrap rejects an older verified payload updater before running it',()=>{
+  const older=altered('old-launcher-updater',p=>writeFileSync(join(p,'bundle/scripts/agent-update.mjs'),
+   `console.error('unprotected updater was executed');`));
+  const rejected=run(process.execPath,[join(source,'scripts/lib/agent-distribution.mjs'),older,'--adopt-launcher'],false,
+   {AGENT_REQUIRE_SAFE_WINDOWS_LAUNCHER:'1'});
+  assert.match(rejected.stderr,/release updater does not support protected Windows launcher adoption/);
+  assert.doesNotMatch(rejected.stderr,/unprotected updater was executed/);
+ });
  test('wrong platform and content fail before executing payload',()=>{
   const before=snapshot();const wrong=altered('wrong-platform',p=>{const m=load(join(p,'artifact.json'));m.platforms=[{os:'wrong',arch:process.arch}];json(join(p,'artifact.json'),m);});
   run(process.execPath,[updater,'--install-artifact',wrong],false);assert.deepEqual(snapshot(),before);

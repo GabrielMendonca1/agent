@@ -3,12 +3,15 @@ import { createHash } from "node:crypto";
 import { validateDirectory, downloadArtifact, bootstrap, normalizeReleaseBaseUrl, validReleaseTag, validReleaseRepo } from "./lib/agent-distribution.mjs";
 import {
 	chmodSync,
+	closeSync,
 	copyFileSync,
 	cpSync,
 	existsSync,
+	fstatSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readFileSync,
 	readdirSync,
 	readlinkSync,
@@ -977,31 +980,56 @@ function backupLauncher(store, path) {
  * PowerShell, `agent.ps1` para quando o PowerShell prefere o .ps1), ambos encaminhando para o wrapper
  * do store — que é quem carrega a semântica e é reescrito a cada update.
  */
-function adoptWindowsLauncher(store, wrapper, overlayRepo) {
+// Checked by the verified distribution bootstrap before launching this updater.
+export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;
+
+function inspectWindowsLauncher(path, body, wrapper) {
+	let stat;
+	try { stat = lstatSync(path); }
+	catch (error) { if (error.code === "ENOENT") return false; throw error; }
+	const normalize = value => value.replaceAll("\r\n", "\n");
+	if (!stat.isFile() || normalize(readFileSync(path, "utf8")) !== normalize(body)) {
+		throw new Error(`Will not overwrite ${path}: it is not the Agent launcher for ${wrapper}. Inspect it and move it aside manually before retrying.`);
+	}
+	return true;
+}
+
+function removeCreatedWindowsLaunchers(created) {
+	for (const { path, body, identity } of created) {
+		let stat;
+		try { stat = lstatSync(path, { bigint: true }); }
+		catch (error) { if (error.code === "ENOENT") continue; throw error; }
+		if (stat.isFile() && stat.dev === identity.dev && stat.ino === identity.ino &&
+			(body === undefined || readFileSync(path, "utf8") === body)) {
+			unlinkSync(path);
+		}
+	}
+}
+
+function adoptWindowsLauncher(wrapper, overlayRepo, created = []) {
 	const localBin = join(homedir(), ".local", "bin");
 	mkdirSync(localBin, { recursive: true });
 	const cmd = join(localBin, "agent.cmd");
-	const body = `@echo off\r\ncall "${wrapper}" %*\r\nexit /b\r\n`;
-	try {
-		// Exclusive creation also protects a launcher created by another installer.
-		writeFileSync(cmd, body, { flag: "wx" });
-	} catch (error) {
-		if (error.code !== "EEXIST") throw error;
-		if (!lstatSync(cmd).isFile() || readFileSync(cmd, "utf8").replaceAll("\r\n", "\n").toLowerCase() !==
-			body.replaceAll("\r\n", "\n").toLowerCase()) {
-			throw new Error(`Will not overwrite ${cmd}: it does not forward to ${wrapper}. Inspect it and move it aside manually before retrying.`);
-		}
-	}
-
 	const ps1 = join(localBin, "agent.ps1");
-	const ps1Body = `#!/usr/bin/env pwsh\r\n& "${wrapper}" @args\r\nexit $LASTEXITCODE\r\n`;
-	let currentPs1;
-	try { currentPs1 = readFileSync(ps1, "utf8"); } catch { /* keep backing up unreadable launchers */ }
-	if (currentPs1 !== ps1Body) {
-		if (linkExists(ps1)) backupLauncher(store, ps1);
-		const temporary = `${ps1}.tmp-${process.pid}`;
-		writeFileSync(temporary, ps1Body);
-		renameSync(temporary, ps1);
+	const launchers = [
+		{ path: cmd, body: `@echo off\r\ncall "${wrapper}" %*\r\nexit /b\r\n` },
+		{ path: ps1, body: `#!/usr/bin/env pwsh\r\n& "${wrapper}" @args\r\nexit $LASTEXITCODE\r\n` },
+	];
+	// Check both before creating either, and never replace a file that races the check.
+	const missing = launchers.filter(({ path, body }) => !inspectWindowsLauncher(path, body, wrapper));
+	for (const { path, body } of missing) {
+		let fd;
+		try { fd = openSync(path, "wx"); }
+		catch (error) {
+			if (error.code === "EEXIST" && inspectWindowsLauncher(path, body, wrapper)) continue;
+			throw error;
+		}
+		try {
+			const entry = { path, body: undefined, identity: fstatSync(fd, { bigint: true }) };
+			created.push(entry);
+			writeFileSync(fd, body);
+			entry.body = body;
+		} finally { closeSync(fd); }
 	}
 	const inPath = (process.env.PATH ?? "")
 		.split(";")
@@ -1015,11 +1043,12 @@ function adoptWindowsLauncher(store, wrapper, overlayRepo) {
 	return { wrapper, localPi: cmd, localLaunchers: [cmd, ps1], overlayRepo };
 }
 
-function installWrapper(store, adoptLauncher) {
+function installWrapper(store, adoptLauncher, createdWindowsLaunchers) {
 	const overlayRepo = installOverlayBundle(store);
 	const templateFile = isWindows ? "agent-wrapper.cmd" : "agent-wrapper.sh";
 	const template = readFileSync(join(overlayRepo, "scripts", templateFile), "utf8");
-	const rendered = template.replaceAll("__OVERLAY_REPO__", overlayRepo);
+	const rendered = template.replaceAll("__OVERLAY_REPO__", () => overlayRepo)
+		.replaceAll("__AGENT_STORE__", () => isWindows ? store.replaceAll("%", "%%") : "__AGENT_STORE__");
 	const wrapper = join(store, "bin", isWindows ? "pi-wrapper.cmd" : "pi-wrapper");
 	mkdirSync(dirname(wrapper), { recursive: true });
 	const temporary = `${wrapper}.tmp-${process.pid}`;
@@ -1031,7 +1060,7 @@ function installWrapper(store, adoptLauncher) {
 		console.log(`Store ${store} is not the default store; ${join(homedir(), ".local", "bin")} was left alone`);
 		return { wrapper, localPi: null, overlayRepo };
 	}
-	if (isWindows) return adoptWindowsLauncher(store, wrapper, overlayRepo);
+	if (isWindows) return adoptWindowsLauncher(wrapper, overlayRepo, createdWindowsLaunchers);
 
 	const localPi = join(homedir(), ".local", "bin", "agent");
 	let currentIsWrapper = false;
@@ -2108,7 +2137,7 @@ async function activateRelease(store, releaseDir, adoptLauncher, activationOptio
 	try {
 		if (oldCurrent && oldCurrent !== resolvedPath(releaseDir)) atomicSymlink(oldCurrent, previous);
 		atomicSymlink(releaseDir, current);
-		launcher = installWrapper(store, adoptLauncher);
+		launcher = installWrapper(store, adoptLauncher, activationOptions.createdWindowsLaunchers);
 	} catch (error) {
 		const restored = restorePointers();
 		if (!restored) error.activationState = "unknown";
@@ -2360,6 +2389,7 @@ async function installArtifact(options) {
 	if (options.adoptLauncher && !isWindows) paths.push(join(homedir(), ".local", "bin", "agent"));
 	const snapshots = paths.map(path => ({ path, exists: linkExists(path), link: linkExists(path) && lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null,
 		body: linkExists(path) && lstatSync(path).isFile() ? readFileSync(path) : null, mode: linkExists(path) ? lstatSync(path).mode : 0o755 }));
+	const createdWindowsLaunchers = [];
 	try {
 		assertCurrentUnchanged(options.store, before);
 		// Provenance belongs to the installed pair, outside its immutable verified tree.
@@ -2374,8 +2404,10 @@ async function installArtifact(options) {
 		const temporary = `${identitiesFile}.tmp-${process.pid}`;
 		try { writeFileSync(temporary, `${JSON.stringify(identities, null, 2)}\n`); renameSync(temporary, identitiesFile); }
 		finally { rmSync(temporary, { force: true }); }
-		await activateRelease(options.store, release, options.adoptLauncher, { installRuntime: true, selection: selection.optional });
+		await activateRelease(options.store, release, options.adoptLauncher, { installRuntime: true, selection: selection.optional, createdWindowsLaunchers });
 	} catch (error) {
+		try { removeCreatedWindowsLaunchers(createdWindowsLaunchers); }
+		catch (restoreError) { error.message += `\nWindows launcher cleanup failed: ${restoreError.message}`; }
 		for (const saved of snapshots) {
 			try {
 				if (!saved.exists) rmSync(saved.path, { force: true });
@@ -3177,7 +3209,7 @@ function discardOwnStaging(installDir) {
 	}
 }
 
-export { adoptWindowsLauncher, overlayStatus, overlayGc, planOverlayGc, parseArgs, digestTree, writePrepared, collectOrphanReleases, collectOverlayBundles, allocateReleaseDir, discardOwnStaging, agentStatusReport, installOverlayBundle, requireVerified, verifyRelease, assertContainedTree };
+export { adoptWindowsLauncher, removeCreatedWindowsLaunchers, overlayStatus, overlayGc, planOverlayGc, parseArgs, digestTree, writePrepared, collectOrphanReleases, collectOverlayBundles, allocateReleaseDir, discardOwnStaging, agentStatusReport, installOverlayBundle, requireVerified, verifyRelease, assertContainedTree };
 
 if (process.argv[1] && resolvedPath(resolve(process.argv[1])) === resolvedPath(fileURLToPath(import.meta.url))) {
 	try {
