@@ -811,7 +811,10 @@ test("deploy com sessão aberta: a sessão e os filhos dela ficam no par A; GC g
 	const pinPi = join(pin, "pi");
 	mkdirSync(join(pinPi, "dist", "core"), { recursive: true });
 	writeFileSync(join(pinPi, "dist", "core", "model-runtime.js"), "export class ModelRuntime { async prepareRequest() { return {}; } }\n");
-	writeFileSync(join(pinPi, "dist", "core", "skills.js"), "export const formatSkillsForPrompt = () => '';\n");
+	writeFileSync(join(pinPi, "dist", "core", "skills.js"), `export const formatSkillsForPrompt = skills => skills
+  .filter(s => globalThis[Symbol.for('agent.skills.includePersonal')] && s.sourceInfo?.source === 'auto' && s.sourceInfo.scope === 'user')
+  .map(s => '<name>' + s.name + '</name>').join('');
+`);
 	writeFileSync(join(pinPi, "dist", "core", "settings-manager.js"), `import { readFileSync } from "node:fs";
 import { join } from "node:path";
 export class SettingsManager {

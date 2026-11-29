@@ -61,7 +61,7 @@
 			"name": "agent-skill-curation",
 			"path": "overlay/agent-skill-curation.patch",
 			"description": "PI_AUTOMATIC_SKILLS opt-in: curadoria do anúncio no formatter compartilhado; catálogo e arquivos intactos.",
-			"sha256": "bae02a6c82e28a56331eaf4ff4273459eff8d3933dd0ebd092647210c90b51be",
+			"sha256": "2f0b6f017947f4b72c80353e89041707b240a990b949ecdaecb7e917c6ac1ab9",
 			"tests": [
 				"packages/coding-agent/test/skill-curation.test.ts",
 				"packages/coding-agent/test/skills.test.ts"

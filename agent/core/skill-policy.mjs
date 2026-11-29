@@ -16,9 +16,12 @@ export function isAutomaticSkill(name) {
 export const PREVIOUS_SKILL_POLICY_ENV = 'AGENT_SKILLS_BEFORE';
 /** Skill names a subagent advertises (comma list, may be empty). Set by the runner; bash never inherits it. */
 export const CHILD_SKILLS_ENV = 'AGENT_CHILD_SKILLS';
+// Shared with the SDK formatter, but never inherited by subprocesses.
+const INCLUDE_PERSONAL_SKILLS = Symbol.for('agent.skills.includePersonal');
 
 /** Desfazer só a política instalada pelo Agent, preservando eventual env do usuário. */
 export function restoreSkillPolicyEnvironment(env) {
+  if (env === process.env) delete globalThis[INCLUDE_PERSONAL_SKILLS];
   // Read-only compatibility for a parent process started before the rename.
   const key = Object.hasOwn(env, PREVIOUS_SKILL_POLICY_ENV) ? PREVIOUS_SKILL_POLICY_ENV : 'AGENT_JUICE_SKILLS_BEFORE';
   if (!Object.hasOwn(env, key)) return;
@@ -39,13 +42,23 @@ export function restoreSkillPolicyEnvironment(env) {
 export function installSkillPolicy(formatSkillsForPrompt) {
   const env = process.env;
   env[PREVIOUS_SKILL_POLICY_ENV] ??= JSON.stringify(env.PI_AUTOMATIC_SKILLS ?? null);
-  // Subagent with an allowlist (runner.ts): advertise exactly what the parent resolved.
-  const child = env.AGENT_CHILD === '1' && env[CHILD_SKILLS_ENV] !== undefined;
-  // @user directs the formatter to include personal skills from the loaded catalog.
-  env.PI_AUTOMATIC_SKILLS = child ? env[CHILD_SKILLS_ENV] : [...automaticSkillNames(), '@user'].join(',');
-  const probe = { name: 'agent-policy-probe', description: 'compatibility probe', filePath: '/agent-policy-probe/SKILL.md', baseDir: '/agent-policy-probe', source: 'user', disableModelInvocation: false };
-  if (typeof formatSkillsForPrompt !== 'function' || formatSkillsForPrompt([probe]) !== '') {
+  // Probe both halves of the curation contract, even in a child with an exact allowlist.
+  env.PI_AUTOMATIC_SKILLS = automaticSkillNames().join(',');
+  globalThis[INCLUDE_PERSONAL_SKILLS] = true;
+  const probe = { name: 'agent-policy-probe', description: 'compatibility probe', filePath: '/agent-policy-probe/SKILL.md', baseDir: '/agent-policy-probe', disableModelInvocation: false };
+  const personalProbe = { ...probe, sourceInfo: { source: 'auto', scope: 'user', origin: 'top-level', path: probe.filePath } };
+  try {
+    if (typeof formatSkillsForPrompt !== 'function' || formatSkillsForPrompt([probe]) !== '' ||
+        !formatSkillsForPrompt([personalProbe]).includes(`<name>${probe.name}</name>`)) {
+      throw new Error('Agent: SDK sem curadoria de skills pessoais; prepare/promova a release com agent-skill-curation antes de ativar este artefato');
+    }
+  } catch (error) {
     restoreSkillPolicyEnvironment(env);
-    throw new Error('Agent: SDK sem curadoria de skills; prepare/promova a release com agent-skill-curation antes de ativar este artefato');
+    throw error;
+  }
+  // Subagent with an allowlist (runner.ts): advertise exactly what the parent resolved.
+  if (env.AGENT_CHILD === '1' && env[CHILD_SKILLS_ENV] !== undefined) {
+    env.PI_AUTOMATIC_SKILLS = env[CHILD_SKILLS_ENV];
+    delete globalThis[INCLUDE_PERSONAL_SKILLS];
   }
 }

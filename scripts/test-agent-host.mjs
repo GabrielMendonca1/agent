@@ -166,7 +166,7 @@ async function runHost(host) {
       writeFileSync(join(info.agentDir, 'models.json'), JSON.stringify({ providers: { anthropic: { baseUrl: fake.baseUrl, apiKey: 'fake-key', compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true } } } }));
       const env = JSON.parse(readFileSync(join(info.root, 'environment.json'), 'utf8'));
       // Skills pessoais sem disable-model-invocation: a política em memória deve
-      // manter os comandos, anunciar as globais curadas e as skills de system/.
+      // manter os comandos e anunciar as pessoais junto das globais curadas e system/.
       mkdirSync(join(info.agentDir, 'skills'), { recursive: true });
       mkdirSync(join(info.agentDir, 'extensions'), { recursive: true });
       const policyNames = ['arca-ops', 'omni-ops', 'peers', 'megamind', 'goal', 'grill', 'cua', 'pessoal'];
@@ -264,7 +264,7 @@ async function runHost(host) {
       assert.equal(count(sys0, /Receita deste projeto|Regras aprendidas aqui|Projeto agent, receita/g), 0, `${host}: nada do conteúdo da receita no system prompt`);
       assert.equal(count(sys0, /<available_skills>/g), 1, `${host}: skills uma vez`);
       assert.deepEqual([...sys0.matchAll(/<name>([^<]+)<\/name>/g)].map(m => m[1]).sort(),
-        ['computer-use', 'handoff', 'html-plan', 'megamind', 'peers', 'sources'], `${host}: curadoria real no provider, inclusive skills pessoais`);
+        [...policyNames, 'computer-use', 'handoff', 'html-plan', 'sources'].sort(), `${host}: curadoria real no provider, inclusive skills pessoais`);
       for (const name of policyNames) assert.equal(readFileSync(join(info.agentDir, 'skills', name, 'SKILL.md'), 'utf8'),
         `---\nname: ${name}\ndescription: Fixture ${name}\n---\n`, `${host}: SKILL.md intacto`);
       assert.equal(count(sys0, /^Available tools:$/gm), 1, `${host}: lista de tools do Agent`);

@@ -1,5 +1,5 @@
 diff --git a/packages/coding-agent/src/core/skills.ts b/packages/coding-agent/src/core/skills.ts
-index 48df4536b9a62642855fdeed2ab44a6202968a96..b2ff001421384774dcec6e251f0d3ef5ac0f641b 100644
+index 48df4536b9a62642855fdeed2ab44a6202968a96..7dbd8e056e90387da69ae109dad323f40d0d1db1 100644
 --- a/packages/coding-agent/src/core/skills.ts
 +++ b/packages/coding-agent/src/core/skills.ts
 @@ -344,6 +344,30 @@ function loadSkillFromFile(
@@ -11,8 +11,8 @@ index 48df4536b9a62642855fdeed2ab44a6202968a96..b2ff001421384774dcec6e251f0d3ef5
 + *
 + * Quando `PI_AUTOMATIC_SKILLS` está **definida** (mesmo vazia), ela é a lista autoritativa dos
 + * nomes de skill anunciados no prompt: nomes separados por vírgula, espaços em volta ignorados,
-+ * lista vazia = nenhuma skill anunciada. Um nome que não existe no catálogo é simplesmente
-+ * ignorado. O token `@user` inclui também as skills pessoais autodescobertas pelo loader
++ * lista vazia = nenhum nome explícito. Um nome que não existe no catálogo é simplesmente
++ * ignorado. O preload pode incluir também as skills pessoais autodescobertas pelo loader
 + * no perfil ou em `~/.agents/skills`, respeitando `disable-model-invocation` nessas skills.
 + * A variável não existir preserva o comportamento nativo (`disable-model-invocation`).
 + *
@@ -39,7 +39,7 @@ index 48df4536b9a62642855fdeed2ab44a6202968a96..b2ff001421384774dcec6e251f0d3ef5
  export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "bash" | "indirect" = "read"): string {
 -	const visibleSkills = skills.filter((s) => !s.disableModelInvocation);
 +	const automatic = automaticSkillNames();
-+	const includePersonal = automatic?.has("@user");
++	const includePersonal = Reflect.get(globalThis, Symbol.for("agent.skills.includePersonal")) === true;
 +	const visibleSkills = automatic
 +		? skills.filter(
 +				(s) =>

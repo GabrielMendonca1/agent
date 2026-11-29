@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Catálogo completo para comandos; anúncio automático mínimo. SDKs reais, sem modelo/rede.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = process.env.AGENT_PI_ROOT || join(process.env.AGENT_STORE || join(homedir(), '.local/share/agent'), 'current/lib/node_modules/@earendil-works/pi-coding-agent');
 const enrollmentHome = mkdtempSync(join(tmpdir(), 'agent-skill-enrollment-'));
 const originalHome = process.env.HOME;
@@ -32,6 +32,11 @@ try {
     assert.equal(loader.getSkills().skills.length, names.length);
     policy.restoreSkillPolicyEnvironment(process.env);
     process.env.PI_AUTOMATIC_SKILLS = 'pessoal'; // configuração nativa a preservar no opt-out
+    // This legacy formatter honors the name list, but ignores loader provenance.
+    const legacyFormatter = skills => skills.filter(s => process.env.PI_AUTOMATIC_SKILLS.split(',').includes(s.name))
+      .map(s => `<name>${s.name}</name>`).join('');
+    assert.throws(() => policy.installSkillPolicy(legacyFormatter), /SDK sem curadoria/);
+    assert.equal(process.env.PI_AUTOMATIC_SKILLS, 'pessoal', 'falha de compatibilidade restaura a política anterior');
     policy.installSkillPolicy(sdk.formatSkillsForPrompt);
     policy.installSkillPolicy(sdk.formatSkillsForPrompt); // idempotente
     const result = loader.getSkills();
@@ -49,18 +54,44 @@ try {
     delete process.env.PI_AUTOMATIC_SKILLS;
     console.log(`ok ${entry}: system automáticas, catálogo inteiro, fonte intacta e reload`);
   }
-  // Subagent com allowlist: o preload anuncia exatamente AGENT_CHILD_SKILLS (vazia = nenhuma).
-  for (const [child, expected] of [['1', 'debug,tdd'], [undefined, [...policy.automaticSkillNames(), '@user'].join(',')]]) {
-    const sdk = await import(pathToFileURL(join(root, 'dist/index.js')).href);
-    if (child) process.env.AGENT_CHILD = child; else delete process.env.AGENT_CHILD;
-    process.env.AGENT_CHILD_SKILLS = 'debug,tdd';
+  const sdk = await import(pathToFileURL(join(root, 'dist/index.js')).href);
+  const { buildSystemPrompt } = await import(pathToFileURL(join(root, 'dist/core/system-prompt.js')).href);
+  const agentDir = join(enrollmentHome, 'profile');
+  const agentsSkills = join(enrollmentHome, '.agents', 'skills');
+  const runtimeSkills = fileURLToPath(new URL('../agent/skills', import.meta.url));
+  const put = (parent, name, hidden = false) => {
+    const skillDir = join(parent, name);
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), `---\nname: ${JSON.stringify(name)}\ndescription: Usage of ${name}\n${hidden ? 'disable-model-invocation: true\n' : ''}---\n`);
+    return skillDir;
+  };
+  put(agentsSkills, 'omni-ops');
+  put(agentsSkills, 'cua-driver');
+  put(agentsSkills, 'hidden', true);
+  put(agentsSkills, '@user');
+  put(join(agentDir, 'skills'), 'agenda');
+  put(join(agentDir, 'skills'), 'computer-use');
+  symlinkSync(put(dir, 'linked'), join(agentsSkills, 'linked'), 'junction');
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ skills: [runtimeSkills, '!cua-driver'] }));
+  const discovered = new sdk.DefaultResourceLoader({ cwd: dir, agentDir, noExtensions: true, noPromptTemplates: true, noThemes: true });
+  await discovered.reload();
+  const { skills } = discovered.getSkills();
+  const personal = skills.find(s => s.name === 'omni-ops');
+  assert.equal(personal?.sourceInfo.source, 'auto');
+  assert.equal(personal.sourceInfo.scope, 'user');
+  assert.equal(skills.find(s => s.name === 'computer-use')?.filePath, join(runtimeSkills, 'system', 'computer-use', 'SKILL.md'));
+  assert.ok(!skills.some(s => s.name === 'cua-driver'), '!cua-driver excludes the skill from the loader');
+  const advertised = () => [...buildSystemPrompt({ cwd: dir, skills }).matchAll(/<name>([^<]+)<\/name>/g)].map(m => m[1]).sort();
+  policy.installSkillPolicy(sdk.formatSkillsForPrompt);
+  assert.deepEqual(advertised(), ['@user', 'agenda', 'computer-use', 'handoff', 'html-plan', 'linked', 'omni-ops', 'sources']);
+  process.env.AGENT_CHILD = '1';
+  for (const [list, expected] of [['@user', ['@user']], ['debug,tdd', ['debug', 'tdd']], ['', []]]) {
+    process.env.AGENT_CHILD_SKILLS = list;
     policy.installSkillPolicy(sdk.formatSkillsForPrompt);
-    assert.equal(process.env.PI_AUTOMATIC_SKILLS, expected, `AGENT_CHILD=${child}`);
-    policy.restoreSkillPolicyEnvironment(process.env);
-    delete process.env.AGENT_CHILD_SKILLS;
-    delete process.env.AGENT_CHILD;
+    assert.deepEqual(advertised(), expected, `allowlist literal: ${JSON.stringify(list)}`);
   }
-  console.log('ok filho com AGENT_CHILD_SKILLS anuncia só a allowlist; fora de filho, a curadoria normal');
+  policy.restoreSkillPolicyEnvironment(process.env);
+  console.log('ok ResourceLoader: skills pessoais, exclusão, colisão e allowlist literal');
   assert.deepEqual(policy.automaticSkillNames(), ['peers', 'megamind', 'computer-use', 'handoff', 'html-plan', 'sources']);
   for (const name of ['arca-ops', 'omni-ops', 'pessoal']) assert.equal(policy.isAutomaticSkill(name), false, `${name}: não é um nome automático do runtime`);
   assert.equal(policy.isAutomaticSkill('debug'), false);
