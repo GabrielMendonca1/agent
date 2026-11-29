@@ -14,7 +14,7 @@ index 9782cdaffa30bf598f11fd662ea024119d972346..bd8f44fcbaee4216368109ff95b178ea
 -		`  ${join(getDocsPath(), "providers.md")}`,
 -		`  ${join(getDocsPath(), "models.md")}`,
 -	].join("\n");
-+	return "Use /login to log into a provider via OAuth or API key.";
++	return "Run agent auth login <provider> in your shell, or use /login in the interactive session.";
  }
  
  export function formatNoModelsAvailableMessage(): string {
@@ -61,10 +61,10 @@ index 0000000000000000000000000000000000000000..b0d86af37405120a524046ca8b28ac7d
 +		formatNoApiKeyFoundMessage("unknown"),
 +	];
 +
-+	it("keeps only the short login sentence", () => {
-+		expect(getProviderLoginHelp()).toBe("Use /login to log into a provider via OAuth or API key.");
++	it("shows both login commands without docs paths", () => {
++		expect(getProviderLoginHelp()).toBe("Run agent auth login <provider> in your shell, or use /login in the interactive session.");
 +		for (const message of messages) {
-+			expect(message).toContain("Use /login to log into a provider via OAuth or API key.");
++			expect(message).toContain("Run agent auth login <provider> in your shell, or use /login in the interactive session.");
 +			expect(message).not.toContain("providers.md");
 +			expect(message).not.toContain("models.md");
 +			expect(message).not.toContain("See:");
@@ -73,16 +73,16 @@ index 0000000000000000000000000000000000000000..b0d86af37405120a524046ca8b28ac7d
 +
 +	it("composes the three messages from the short help", () => {
 +		expect(formatNoModelsAvailableMessage()).toBe(
-+			"No models available. Use /login to log into a provider via OAuth or API key.",
++			"No models available. Run agent auth login <provider> in your shell, or use /login in the interactive session.",
 +		);
 +		expect(formatNoModelSelectedMessage()).toBe(
-+			"No model selected.\n\nUse /login to log into a provider via OAuth or API key.\n\nThen use /model to select a model.",
++			"No model selected.\n\nRun agent auth login <provider> in your shell, or use /login in the interactive session.\n\nThen use /model to select a model.",
 +		);
 +		expect(formatNoApiKeyFoundMessage("fake-provider")).toBe(
-+			"No API key found for fake-provider.\n\nUse /login to log into a provider via OAuth or API key.",
++			"No API key found for fake-provider.\n\nRun agent auth login <provider> in your shell, or use /login in the interactive session.",
 +		);
 +		expect(formatNoApiKeyFoundMessage("unknown")).toBe(
-+			"No API key found for the selected model.\n\nUse /login to log into a provider via OAuth or API key.",
++			"No API key found for the selected model.\n\nRun agent auth login <provider> in your shell, or use /login in the interactive session.",
 +		);
 +	});
 +});
@@ -95,7 +95,7 @@ index 48741702f3b31341e66e50e4ffd1d14769f456a3..e17b48132d6737612f1d5ba504da48cf
  					success: false,
  					error: expect.stringContaining(
 -						"No API key found for fake-provider.\n\nUse /login to log into a provider via OAuth or API key. See:",
-+						"No API key found for fake-provider.\n\nUse /login to log into a provider via OAuth or API key.",
++						"No API key found for fake-provider.\n\nRun agent auth login <provider> in your shell, or use /login in the interactive session.",
  					),
  				});
  			});

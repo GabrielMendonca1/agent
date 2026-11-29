@@ -31,7 +31,7 @@ Depois da instalação:
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
 agent
-# Na conversa: /login — sua própria conta do provider
+# Na conversa: /login — ou rode agent auth login <provider> no shell
 ```
 
 **Origem do script inicial.** `install.sh` e `install.ps1` não são verificados por assinatura antes de rodar: quem executa o one-liner confia na origem HTTPS do arquivo (o repositório `GabrielMendonca1/agent` ou o mirror que você escolheu). A chave pública fica dentro desse script, então um script adulterado poderia trocar a chave. A assinatura Ed25519 protege o que o script baixa depois, não o próprio script. Para outra origem, baixe, inspecione e confira por canal independente antes de executar.
@@ -401,7 +401,7 @@ Nenhum patch é necessário para as extensões carregarem; eles dão funcionalid
 | Changelog após troca de versão do Pi | Não desliga. `collapseChangelog: true` reduz a uma linha. Só aparece em sessão nova. |
 | Cabeçalho e detalhes de startup | `quietStartup: true` esconde os dois; `"header"` mantém o cabeçalho e esconde os detalhes. |
 | Frases enquanto o modelo pensa ("Schlepping...") | Extensão `whimsical`: `"-whimsical"` em `extensions[]`. Ver abaixo. |
-| "No models available. Use /login to log into a provider via OAuth or API key." | Some ao fazer `/login` ou configurar uma chave. Os caminhos de `docs/providers.md` e `docs/models.md` que vinham abaixo foram removidos pelo patch `auth-guidance-short`. |
+| "No models available. Run agent auth login <provider> in your shell, or use /login in the interactive session." | Some ao fazer `/login` ou configurar uma chave. Os caminhos de `docs/providers.md` e `docs/models.md` que vinham abaixo foram removidos pelo patch `auth-guidance-short`. |
 | "You can also use an AWS profile, IAM keys, or role-based credentials." (`/login` do Amazon Bedrock) | Só aparece nesse diálogo. O "See:" e o caminho de `docs/providers.md` que vinham abaixo foram removidos pelo patch `auth-guidance-short`. |
 
 ```json
