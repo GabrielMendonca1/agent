@@ -204,7 +204,7 @@ async function saveAttachment(dir: DirectoryAnchor, leaf: string, bytes: Buffer)
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
   let path = join(dir.path, leaf);
   await dir.verify();
-  // Node has no portable openat: a same-user directory swap can still race the path checks and cleanup.
+  // Node has no portable openat; a local attacker with workspace write access can still race these checks.
   const parent = process.platform === "win32" ? undefined : await open(dir.path, constants.O_RDONLY | constants.O_DIRECTORY | (constants.O_NOFOLLOW ?? 0));
   let file: Awaited<ReturnType<typeof open>> | undefined;
   let identity: { dev: bigint; ino: bigint } | undefined;
@@ -251,7 +251,7 @@ export async function sessionTempDir(): Promise<string> {
 
 export type InboxImage = { type: "image"; data: string; mimeType: string };
 
-const dimensions = (w: number, h: number) => w > 0 && h > 0 && w <= 8192 && h <= 8192;
+const dimensions = (w: number, h: number) => w > 0 && h > 0 && w <= 8192 && h <= 8192 && w * h <= 16_000_000;
 
 function imageMime(bytes: Buffer): string | undefined {
   const n = bytes.length;
@@ -289,7 +289,7 @@ function imageMime(bytes: Buffer): string | undefined {
       const tag = bytes[i++];
       if (tag === 0x3b) return frame && i === n ? "image/gif" : undefined;
       if (tag === 0x21) i++; // extension label
-      else if (tag === 0x2c && i + 9 <= n) {
+      else if (tag === 0x2c && !frame && i + 9 <= n) {
         if (!dimensions(bytes.readUInt16LE(i + 4), bytes.readUInt16LE(i + 6))) return;
         const flags = bytes[i + 8]!;
         i += 9 + (flags & 0x80 ? 3 * (2 << (flags & 7)) : 0);
@@ -306,7 +306,7 @@ function imageMime(bytes: Buffer): string | undefined {
     for (; i + 8 <= n;) {
       const tag = str(i, i + 4), length = bytes.readUInt32LE(i + 4), p = i + 8;
       i = p + length + (length & 1);
-      if (i > n) return;
+      if (i > n || tag === "ANIM" || tag === "ANMF") return;
       if (tag === "VP8X" && (length !== 10 || !dimensions(1 + bytes.readUIntLE(p + 4, 3), 1 + bytes.readUIntLE(p + 7, 3)))) return;
       if (tag === "VP8 " || tag === "VP8L") {
         if (tag === "VP8 " && (length < 10 || bytes.readUIntLE(p + 3, 3) !== 0x2a019d || !dimensions(bytes.readUInt16LE(p + 6) & 0x3fff, bytes.readUInt16LE(p + 8) & 0x3fff))) return;
@@ -366,7 +366,7 @@ export async function downloadFiles(message_id: string, files: { name: string; s
       const mimeType = size <= MAX_IMAGE_BYTES && images.length < imageLimit ? imageMime(bytes) : undefined;
       const image = mimeType ? await normalizeInboxImage(bytes, auth.signal) : undefined;
       if (image) images.push(image);
-      else if (mimeType || MIME[extname(leaf).toLowerCase()]?.startsWith("image/")) imageHints.push(`image saved at ${path}; use read to view it`);
+      else if (mimeType || MIME[extname(leaf).toLowerCase()]?.startsWith("image/")) imageHints.push(`image saved at ${JSON.stringify(path)}, not shown`);
     } catch (error) {
       if (error instanceof DownloadDirectoryError || signal?.aborted || ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
       failed++;
