@@ -76,6 +76,11 @@ function companyConfigPath(company: MegamindCompany, env: NodeJS.ProcessEnv | Re
   return declared ? absolute(declared, home) : join(home, ".config", company.dir, "config.json");
 }
 
+/** Outros enrollments no disco, sem ler config ou credenciais. */
+export function otherEnrollments(profile: MegamindProfile, env = process.env, home = homedir()): MegamindCompany[] {
+  return COMPANIES.filter((company) => company.id !== profile.id && existsSync(companyConfigPath(company, env, home)));
+}
+
 /** `~/…` no env vira caminho real; relativo resolve contra o cwd. */
 function absolute(value: string, home: string): string {
   const expanded = value === "~" || value.startsWith(`~${sep}`) || value.startsWith("~/")

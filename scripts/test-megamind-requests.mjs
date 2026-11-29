@@ -5,12 +5,12 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 const repo = resolve(import.meta.dirname, '..');
 const store = process.env.AGENT_STORE || join(homedir(), '.local/share/agent');
 const piRoot = realpathSync(process.env.AGENT_PI_ROOT || join(store, 'current/lib/node_modules/@earendil-works/pi-coding-agent'));
 const { createJiti } = createRequire(join(piRoot, 'package.json'))('jiti');
-const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: false, alias: {
+const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: true, alias: {
   typebox: join(piRoot, 'node_modules/typebox/build/index.mjs'),
   '@earendil-works/pi-coding-agent': join(piRoot, 'dist/index.js'),
   '@earendil-works/pi-tui': join(piRoot, 'node_modules/@earendil-works/pi-tui'),
@@ -145,6 +145,58 @@ try {
   });
   const result = await tools.get('megamind_ask').execute('call', { to: '@handle', title: 'work', body: 'context' });
   ok('tool creates person request and reports its id', () => assert.match(result.content[0].text, /request123/));
+  ok('five Megamind tools are direct; fetch and projects remain deferred', () => {
+    assert.deepEqual([...tools.values()].filter(tool => tool.exposure === 'direct').map(tool => tool.name).sort(),
+      ['megamind_ask', 'megamind_read', 'megamind_reply', 'megamind_send', 'megamind_who']);
+    assert.equal(tools.get('megamind_fetch').exposure, 'deferred');
+    assert.equal(tools.get('megamind_projects').exposure, 'deferred');
+  });
+  const savedOmni = process.env.OMNI_MEGAMIND_CONFIG;
+  let reconciled = 0;
+  const refused = (code, message, detail) => async () => new Response(JSON.stringify({ result: {
+    isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code, message, detail } }) }],
+  } }));
+  try {
+    process.env.OMNI_MEGAMIND_CONFIG = join(root, 'omni-config.json');
+    writeFileSync(process.env.OMNI_MEGAMIND_CONFIG, '{}');
+    registerMegamindTools({ registerTool: tool => tools.set(tool.name, tool) }, {
+      presence: () => ({ session_id: 'sender' }), core: async () => new CoreV5(), now: Date.now,
+      reconcileRequests: async () => { reconciled++; },
+    });
+    for (const detail of [undefined, { lookup: 'partner', tenant: 'arca', value: '@danilo' }]) {
+      globalThis.fetch = refused('not_found', 'Not found.', detail);
+      const answer = await tools.get('megamind_send').execute('call', { to: '@danilo', body: 'hello' });
+      ok(`send gives a tenant hint ${detail ? 'with' : 'without'} server detail`, () => {
+        const text = answer.content[0].text;
+        assert.match(text, new RegExp(`${basename(root)} Megamind`));
+        assert.match(text, /Other enrollments.*Omni Megamind/);
+        assert.match(text, /another company.*not reachable/);
+        assert.match(text, /megamind_who/);
+        if (detail) assert.match(text, /lookup="partner", tenant="arca", value="@danilo"/);
+      });
+    }
+    for (const detail of [undefined, { reason: 'invalid_transition', status: 'accepted', allowed: ['failed', 'done'] }]) {
+      globalThis.fetch = refused('conflict', 'The record has changed.', detail);
+      const answer = await tools.get('megamind_reply').execute('call', { id: 'request123', status: 'done', result: 'finished' });
+      ok(`reply explains a conflict ${detail ? 'with' : 'without'} server detail`, () => {
+        const text = answer.content[0].text;
+        assert.match(text, /closed.*expired.*not allowed/);
+        assert.match(text, /Do not repeat the same reply.*megamind_read/);
+        if (detail) assert.match(text, /reason="invalid_transition", status="accepted", allowed=\["failed","done"\]/);
+        else assert.match(text, /sent -> accepted\|declined; accepted -> in_progress\|done\|failed; in_progress -> done\|failed/);
+      });
+    }
+    globalThis.fetch = refused('conflict', 'The record has changed.', { candidates: [{ session_id: 'abc123', label: 'fixture' }] });
+    const ambiguous = await tools.get('megamind_reply').execute('call', { id: 'request123', status: 'done', result: 'finished' });
+    ok('reply reconciles conflicts and preserves ambiguous-address candidates', () => {
+      assert.equal(reconciled, 3);
+      assert.match(ambiguous.content[0].text, /more than one session[\s\S]*abc123/);
+      assert.doesNotMatch(ambiguous.content[0].text, /expired/);
+    });
+  } finally {
+    if (savedOmni === undefined) delete process.env.OMNI_MEGAMIND_CONFIG;
+    else process.env.OMNI_MEGAMIND_CONFIG = savedOmni;
+  }
   for (const Core of [CoreV5, CoreV6]) {
     const core = new Core();
     const name = core.core === 5 ? 'chat_read' : 'read';

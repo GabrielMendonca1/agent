@@ -105,11 +105,13 @@ export type AddressCandidate = { session_id?: string; label?: string; owner?: st
 export class CoreError extends Error {
   readonly code: string | undefined;
   readonly candidates: AddressCandidate[];
+  readonly detail?: unknown;
 
-  constructor(message: string, code?: string, candidates: AddressCandidate[] = []) {
+  constructor(message: string, code?: string, candidates: AddressCandidate[] = [], detail?: unknown) {
     super(message);
     this.code = code;
     this.candidates = candidates;
+    this.detail = detail;
   }
 }
 
@@ -277,7 +279,7 @@ export function requireOk(name: string, result: unknown): unknown {
   const failure = gatewayError(result);
   if (!failure) return result;
   const message = [failure.code, failure.message].filter(Boolean).join(": ") || `${name} recusado pelo gateway`;
-  throw new CoreError(message, failure.code, parseCandidates(failure.detail));
+  throw new CoreError(message, failure.code, parseCandidates(failure.detail), failure.detail);
 }
 
 /** `project_id` é anunciado no schema de `request_create`, sem flag no initialize. */

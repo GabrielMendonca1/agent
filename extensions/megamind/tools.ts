@@ -18,7 +18,7 @@ import {
 import { chatChannelOf, downloadAttachment, inboxDir, MAX_FILES, resolveFiles, uploadChat } from "./attachments.ts";
 import { localityOf, localMark } from "./devices.ts";
 import { MEGAMIND_OFF, object, redactBearer, safeMessage, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
-import { megamindName, megamindProfile } from "./profile.ts";
+import { megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
 import type { RenderTheme } from "./render.ts";
 import {
   formatInboxItem,
@@ -155,13 +155,43 @@ export function formatCandidates(candidates: AddressCandidate[]): string[] {
   });
 }
 
-/** Recusa do servidor em texto de agente; `conflict` vira a lista de candidatos. */
-export function formatCoreError(error: unknown): string {
+/** Só mostra os campos do contrato, sem despejar outros dados do servidor. */
+function coreErrorDetail(detail: unknown, keys: readonly string[]): string | undefined {
+  if (!object(detail)) return undefined;
+  const fields = keys.flatMap((key) => Object.hasOwn(detail, key)
+    ? [`${key}=${redactBearer(JSON.stringify(detail[key]) ?? "null")}`] : []);
+  return fields.length ? `Server detail: ${fields.join(", ")}.` : undefined;
+}
+
+/** Recusa do servidor em texto de agente; `conflict` pode trazer candidatos. */
+export function formatCoreError(error: unknown, profile: MegamindProfile = megamindProfile()): string {
   if (!(error instanceof CoreError)) return safeMessage(error);
-  if (error.code !== "conflict" || error.candidates.length === 0) return redactBearer(error.message);
+  if (error.code === "conflict" && error.candidates.length > 0) {
+    return [
+      "conflict: this address matches more than one session. Retry with the full id of one of them:",
+      ...formatCandidates(error.candidates),
+    ].join("\n");
+  }
+  const message = redactBearer(error.message);
+  if (error.code !== "not_found") return message;
+  const others = otherEnrollments(profile).map(megamindName);
   return [
-    "conflict: this address matches more than one session. Retry with the full id of one of them:",
-    ...formatCandidates(error.candidates),
+    message,
+    coreErrorDetail(error.detail, ["lookup", "tenant", "value"]),
+    `Active Mainframe: ${safeInline(megamindName(profile))}.`,
+    others.length ? `Other enrollments on this machine: ${others.join(", ")}.` : undefined,
+    "Partners, sessions and requests from another company are not reachable from this session. See megamind_who for reachable partners and sessions.",
+  ].filter(Boolean).join("\n");
+}
+
+function formatReplyConflict(error: CoreError, profile: MegamindProfile): string {
+  if (error.candidates.length > 0) return formatCoreError(error, profile);
+  return [
+    redactBearer(error.message),
+    "The request may be closed or expired, or the requested transition is not allowed.",
+    coreErrorDetail(error.detail, ["reason", "status", "allowed"]) ??
+      "Valid transitions: sent -> accepted|declined; accepted -> in_progress|done|failed; in_progress -> done|failed.",
+    "Do not repeat the same reply. Use megamind_read to check the current request state.",
   ].join("\n");
 }
 
@@ -232,12 +262,14 @@ function compactRenderers(render: RenderModule | undefined, name: string): Recor
   };
 }
 
+const DIRECT_TOOLS = new Set(["megamind_who", "megamind_send", "megamind_reply", "megamind_ask", "megamind_read"]);
+
 export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
   const compact = (name: string) => compactRenderers(deps.render, name);
   // Projeto sem Megamind: as tools continuam visíveis (o modelo não fica
   // chamando o que não existe) e respondem só o motivo.
   const registerTool: ExtensionAPI["registerTool"] = (tool) => {
-    tool = { ...tool, exposure: tool.name === "megamind_read" ? "direct" : "deferred" };
+    tool = { ...tool, exposure: DIRECT_TOOLS.has(tool.name) ? "direct" : "deferred" };
     pi.registerTool(deps.disabled?.() ? { ...tool, execute: async () => toolError(MEGAMIND_OFF) } : tool);
   };
   const profile = megamindProfile();
@@ -282,7 +314,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         }
         return toolResult({ content: [{ type: "text", text: [head, ...lines].join("\n") }], details });
       } catch (error) {
-        return toolError(formatCoreError(error));
+        return toolError(formatCoreError(error, profile));
       }
     },
   });
@@ -302,7 +334,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         ].filter(Boolean).join(" · "));
         return { content: [{ type: "text", text: lines.join("\n") || "No projects in the catalog." }], details: { projects: projects.length } };
       } catch (error) {
-        return toolError(formatCoreError(error));
+        return toolError(formatCoreError(error, profile));
       }
     },
   });
@@ -354,7 +386,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           details: { to: destination(sent), body, ...(sent.id ? { id: sent.id } : {}) },
         });
       } catch (error) {
-        return toolError(formatCoreError(error));
+        return toolError(formatCoreError(error, profile));
       }
     },
   });
@@ -396,7 +428,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         const items = await (deps.scopeRead ? deps.scopeRead(read) : read());
         return toolResult({ content: [{ type: "text", text: formatConversation(items, await deps.itemAuthority?.(items), deps.megamindLabel?.()) }], details: { with: withWhom, items: items.length } });
       } catch (error) {
-        return toolError(formatCoreError(error));
+        return toolError(formatCoreError(error, profile));
       }
     },
   });
@@ -476,7 +508,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           details: { to: destination(sent), title, ...(sent.id ? { id: sent.id } : {}) },
         });
       } catch (error) {
-        return toolError(formatCoreError(error));
+        return toolError(formatCoreError(error, profile));
       }
     },
   });
@@ -515,8 +547,11 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       } catch (error) {
         // `conflict`: o pedido já fechou, expirou ou é de outra sessão. O estado
         // local não pode andar sozinho — o status do pedido vem do servidor.
-        if (error instanceof CoreError && error.code === "conflict") await deps.reconcileRequests(current);
-        return toolError(formatCoreError(error));
+        if (error instanceof CoreError && error.code === "conflict") {
+          await deps.reconcileRequests(current);
+          return toolError(formatReplyConflict(error, profile));
+        }
+        return toolError(formatCoreError(error, profile));
       }
     },
   });
