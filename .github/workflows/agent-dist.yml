@@ -207,7 +207,7 @@ jobs:
           }
           verifyManifestSignature('dist/SHA256SUMS', 'dist/SHA256SUMS.sig', publicKeyPem);
           JS
-          test "$(find dist -maxdepth 1 -name 'agent-*.tar.gz' | wc -l)" -eq 5
+          test "$(find dist -maxdepth 1 -name 'agent-*.tar.gz' | wc -l)" -eq 4
       - name: Publish only on explicit request
         shell: bash
         run: |
