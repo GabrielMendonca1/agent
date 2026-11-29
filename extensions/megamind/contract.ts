@@ -35,7 +35,7 @@ export const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 export const EVENTS_PATH = "/api/arca/events";
 
 /** Tipos de item de `read` (v6): o adaptador v5 traduz a inbox antiga para eles. */
-export const INBOX_KINDS = ["message", "ask", "reply"] as const;
+export const INBOX_KINDS = ["message", "channel", "ask", "reply"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
 
 /** Versão do núcleo servida pelo gateway (`capabilities.<empresa>.core`). */

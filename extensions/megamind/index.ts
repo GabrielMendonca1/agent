@@ -202,6 +202,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let cwdProjectId: string | undefined;
   /** Primeira linha do último prompt do usuário: base da nota automática. */
   let lastPrompt = "";
+  let lastInputAt: string | undefined;
+  let inboxPin: boolean | undefined;
+  let reportedPin = false;
+  let inboxPresenceSupported = true;
+  const INBOX_PIN_ENTRY = "megamind-inbox-pin";
   let resolving = false;
   /** Pares já avisados por interseção de arquivos nesta sessão. */
   const announced = new Set<string>();
@@ -336,6 +341,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     sshTask = undefined;
     dropPresence();
     inbox.reset();
+    reportedPin = false;
     inboxTemp = undefined;
     paintInboxStatus();
     isIdle = undefined;
@@ -345,6 +351,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     cwdProjectId = undefined;
     repo = {};
     lastPrompt = "";
+    lastInputAt = undefined;
+    inboxPin = undefined;
+    reportedPin = false;
+    inboxPresenceSupported = true;
     lastPromptRefused = false;
     autoRegistering = false;
     autoAttempt = 0;
@@ -387,12 +397,15 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const images: InboxImage[] = [];
       const paths: string[] = [];
       const budget = { remaining: MAX_TOTAL_BYTES };
-      for (const { id, attachments } of items) {
+      for (const { id, attachments, expires_at, kind } of items) {
         if (!attachments?.length) continue;
         try {
           const root = await (inboxTemp ??= sessionTempDir());
           const dir = await attachmentDir(root, inboxDir(root, id));
-          const result = await downloadFiles(id, attachments, dir, signal, 4 - images.length, budget);
+          // Direct message/request metadata includes expires_at; chat keeps its own endpoint.
+          const route = kind === "ask" || kind === "reply" ? "requests" : expires_at && kind !== "channel" ? "messages" : "chat";
+          if (expires_at && Date.parse(expires_at) <= now()) continue;
+          const result = await downloadFiles(id, attachments, dir, signal, 4 - images.length, budget, route);
           imageHints.push(...result.imageHints);
           paths.push(...result.saved);
           images.push(...result.images);
@@ -498,7 +511,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   }
 
   function paintInboxStatus(): void {
-    if (priorityContext?.hasUI) priorityContext.ui.setStatus?.("megamind-inbox", inbox.queued ? `Megamind: ${inbox.queued} queued` : undefined);
+    if (!priorityContext?.hasUI) return;
+    const queued = inbox.queued ? `${inbox.queued} queued` : undefined;
+    const label = [reportedPin ? "inbox pinned here" : undefined, queued].filter(Boolean).join(" · ");
+    priorityContext.ui.setStatus?.("megamind-inbox", label ? `Megamind: ${label}` : undefined);
   }
 
   function scheduleInboxWake(): void {
@@ -653,6 +669,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       paths,
       ...(idleFieldSupported && idle !== undefined ? { idle } : {}),
       ...(withLastPrompt ? promptPreview() : {}),
+      ...(inboxPresenceSupported && lastInputAt ? { last_input_at: lastInputAt } : {}),
+      ...(inboxPresenceSupported && inboxPin !== undefined ? { inbox_pin: inboxPin } : {}),
     };
   }
 
@@ -669,9 +687,25 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const engine = await core();
       async function helloWithProof(args: HelloArgs): Promise<CoreHello> {
         try {
-          const { result: hello, context } = await observeAuth(() => engine.hello(args));
+          let sent = args;
+          const { result: hello, context } = await observeAuth(async () => {
+            try { return await engine.hello(args); }
+            catch (error) {
+              if (engine.features?.has("channel_kind") || (!args.last_input_at && args.inbox_pin === undefined)
+                || !rejectsValidation(safeMessage(error))) throw error;
+              const { last_input_at: _input, inbox_pin: _pin, ...legacy } = args;
+              const result = await engine.hello(legacy);
+              sent = legacy;
+              if (canUpdateProof()) {
+                inboxPresenceSupported = false;
+                if (inboxPin !== undefined) warnOnce("inbox-pin-unsupported", "This Mainframe does not support inbox pins.");
+              }
+              return result;
+            }
+          });
           const owner = text(resultRecord(hello.session)?.owner_id);
           if (canUpdateProof()) {
+            if (typeof sent.inbox_pin === "boolean") { reportedPin = sent.inbox_pin; paintInboxStatus(); }
             ownerProof = context && isCurrentAuth(context) && owner?.trim()
               ? { context, owner, expires: now() + 10 * 60_000 }
               : undefined;
@@ -943,6 +977,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // Id real da sessão do Pi (docs/session-format.md): nada de id inventado.
     sessionId = ctx.sessionManager?.getSessionId?.();
     if (sessionId) serverSenders.set(sessionId, serverSend);
+    if (first && sessionId) {
+      for (const entry of ctx.sessionManager.getEntries?.() ?? []) {
+        if (entry.type === "custom" && entry.customType === INBOX_PIN_ENTRY && object(entry.data)
+          && entry.data.session_id === sessionId && typeof entry.data.pin === "boolean") inboxPin = entry.data.pin;
+      }
+    }
     registerTools();
     active = true;
     if (ctx.hasUI) notify = (message, level) => ctx.ui.notify(message, level);
@@ -1104,9 +1144,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     lastActivity = now();
     // Nota automática (emenda 3): primeira linha do último prompt do usuário.
     // Mensagem injetada por extensão (entrega de inbox) não é prompt do usuário.
-    if (event.source === "extension") return;
+    if (event.source === "extension" || process.env.AGENT_CHILD === "1") return;
     const raw = text(event.text) ?? "";
     if (raw.trim()) lastPrompt = raw.trim();
+    if ((event.source === "interactive" || event.source === "rpc") && event.streamingBehavior !== "followUp"
+      && (raw.trim() || event.images?.length)) lastInputAt = new Date(lastActivity).toISOString();
   });
 
   // Auto-ativação: config presente e credencial legível bastam.
@@ -1233,9 +1275,24 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // Diagnóstico local: estado em memória, credencial no disco e pares já vistos.
   pi.registerCommand("megamind", {
     description: `Estado do ${megamindName()} nesta sessão (presença, conexão, pedidos e pares conhecidos)`,
-    handler: async (_args, ctx) => {
+    handler: async (args, ctx) => {
       if (megamindDisabled()) {
         if (ctx.hasUI) ctx.ui.notify(MEGAMIND_OFF, "info");
+        return;
+      }
+      const inboxCommand = args.trim().split(/\s+/u);
+      if (inboxCommand[0] === "inbox") {
+        const mode = inboxCommand[1];
+        if (inboxCommand.length !== 2 || (mode !== "here" && mode !== "auto")) {
+          ctx.ui.notify("Use /megamind inbox here or /megamind inbox auto.", "info");
+        } else if (!active || !sessionId || !inboxPresenceSupported || process.env.AGENT_CHILD === "1") {
+          ctx.ui.notify("Inbox pin is unavailable in this session.", "warning");
+        } else {
+          inboxPin = mode === "here";
+          pi.appendEntry(INBOX_PIN_ENTRY, { session_id: sessionId, pin: inboxPin });
+          lastActivity = now();
+          ctx.ui.notify(inboxPin ? "Inbox pin will be set on the next heartbeat." : "Inbox pin will be removed on the next heartbeat.", "info");
+        }
         return;
       }
       const profile = megamindProfile();

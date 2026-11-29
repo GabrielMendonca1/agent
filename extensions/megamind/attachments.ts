@@ -34,7 +34,7 @@ export function expandHome(path: string): string {
 }
 
 /** Caminhos do agente (`~`, relativo ao cwd) → arquivos regulares dentro dos limites do servidor. */
-export async function resolveFiles(paths: readonly string[], cwd: string): Promise<LocalFile[]> {
+export async function resolveFiles(paths: readonly string[], cwd: string, filenameRunes = false): Promise<LocalFile[]> {
   if (paths.length > MAX_FILES) throw new LocalError({ kind: "attachment_count" });
   const out: LocalFile[] = [];
   for (const raw of paths) {
@@ -48,7 +48,9 @@ export async function resolveFiles(paths: readonly string[], cwd: string): Promi
     if (!info?.isFile()) throw new LocalError({ kind: "attachment_missing", fileName });
     if (info.size === 0) throw new LocalError({ kind: "attachment_empty", fileName });
     if (info.size > MAX_FILE_BYTES) throw new LocalError({ kind: "attachment_too_large", fileName });
-    if ([...basename(path)].length > 200) throw new LocalError({ kind: "attachment_name_length" });
+    if ((filenameRunes ? [...fileName].length : Buffer.byteLength(fileName, "utf8")) > 200) {
+      throw new LocalError({ kind: filenameRunes ? "attachment_name_length" : "attachment_name_bytes" });
+    }
     out.push({ path, name: basename(path), mime: MIME[extname(path).toLowerCase()] ?? "application/octet-stream", size: info.size });
   }
   if (out.reduce((total, file) => total + file.size, 0) > MAX_TOTAL_BYTES) throw new LocalError({ kind: "attachment_total" });
@@ -75,7 +77,7 @@ async function authorized(signal?: AbortSignal): Promise<{ endpoint: string; bea
 }
 
 export type UploadArgs = { session_id: string; body: string; request_id: string; files: readonly LocalFile[] }
-  & ({ channel: string } | { to: string; hold_when_offline?: boolean });
+  & ({ channel: string } | { to: string });
 
 /** Envia a mensagem com arquivos; a resposta é a mesma do `chat_post` (`message_id`, `woken`). */
 export async function uploadChat(args: UploadArgs, signal?: AbortSignal): Promise<JsonObject> {
@@ -318,11 +320,12 @@ function imageMime(bytes: Buffer): string | undefined {
   }
 }
 
+export type AttachmentRoute = "chat" | "messages" | "requests";
 export type AttachmentBudget = { remaining: number };
 export async function downloadFiles(message_id: string, files: { name: string; size?: number }[], dir: DirectoryAnchor, signal?: AbortSignal,
-  imageLimit = MAX_IMAGES, budget: AttachmentBudget = { remaining: MAX_TOTAL_BYTES }) {
+  imageLimit = MAX_IMAGES, budget: AttachmentBudget = { remaining: MAX_TOTAL_BYTES }, route?: AttachmentRoute) {
   safeFileName(message_id); // Reject dot segments before constructing a route.
-  const routes = ["chat", "messages", "requests"];
+  const routes: AttachmentRoute[] = route ? [route] : ["chat", "messages", "requests"];
   const auth = await authorized(signal);
   const saved: string[] = [];
   const images: InboxImage[] = [];

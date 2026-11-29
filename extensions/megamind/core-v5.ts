@@ -7,6 +7,7 @@ import { CHAT_GROUP, LIMITS, SESSION_UUID, TOOL } from "./contract.ts";
 import {
   CoreError,
   parseAttachments,
+  parseFeatures,
   deliveryOf,
   parseHeld,
   parsePriority,
@@ -98,11 +99,13 @@ export function itemOf(entry: unknown): CoreItem | undefined {
     ...(label ? { label } : {}),
     ...(session ? { session_id: session } : {}),
   };
-  const metadata = { ...optional(entry, "created_at"), ...optional(entry, "from_owner_id"), ...optional(entry, "from_via") };
-  if (kind === "message" || kind === "chat") {
+  const metadata = { ...optional(entry, "created_at"), ...optional(entry, "from_owner_id"), ...optional(entry, "from_via"), ...optional(entry, "expires_at"), ...parseAttachments(entry.attachments),
+    ...(entry.body_placeholder === true ? { body_placeholder: true } : {}),
+    ...(typeof entry.explicit === "boolean" ? { explicit: entry.explicit } : {}) };
+  if (kind === "message" || kind === "chat" || kind === "channel") {
     const body = text(entry.body);
     if (body === undefined) return undefined;
-    return { id, kind: "message", from, body, ...metadata };
+    return { id, kind: kind === "channel" || entry.chat_kind === "channel" ? "channel" : "message", from, body, ...metadata };
   }
   if (kind === "request") {
     return {
@@ -163,7 +166,7 @@ export class CoreV5 implements MegamindCore {
   readonly features: Set<string>;
 
   constructor(capabilities: { features?: string[]; lastPrompt?: boolean; group?: string; alias?: string } = {}) {
-    this.features = new Set(capabilities.features);
+    this.features = new Set(parseFeatures(capabilities.features));
     this.lastPrompt = capabilities.lastPrompt === true;
     this.group = capabilities.group ?? CHAT_GROUP;
     this.alias = capabilities.alias ?? this.group;
@@ -173,6 +176,10 @@ export class CoreV5 implements MegamindCore {
     const { cwd: _cwd, ...payload } = args;
     const session = await checkedToolCall(TOOL.register, payload, signal);
     const record = resultRecord(session);
+    if (record && Object.hasOwn(record, "features")) {
+      this.features.clear();
+      for (const feature of parseFeatures(record.features)) this.features.add(feature);
+    }
     const device = record ? text(record.device_id) : undefined;
     if (device) this.device = device;
     const [handle, priority] = await Promise.all([

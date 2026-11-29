@@ -221,6 +221,7 @@ function formatLocalError(issue: LocalIssue): string {
     case "attachment_total": return "Attachments exceed 50 MiB total. Choose fewer or smaller files.";
     case "attachment_count": return `At most ${MAX_FILES} files per message.`;
     case "attachment_name_length": return "Attachment filenames may contain at most 200 characters.";
+    case "attachment_name_bytes": return "Attachment filenames may contain at most 200 UTF-8 bytes.";
     case "attachment_path": return "An attachment path contains an invalid or reserved name.";
   }
   const fileName = redactBearer(stripControl(issue.fileName));
@@ -462,11 +463,10 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         const core = await deps.core();
         if (paths.length > 0) {
           const channel = chatChannelOf(to, core.group, group.slice(1));
-          const hold = to.startsWith("@") && core.features?.has("held_delivery") === true;
           if (!channel && !core.features?.has("session_attachments")) return toolError("megamind_send: this Mainframe does not support session or device attachments yet");
-          const files = await resolveFiles(paths, ctx?.cwd ?? process.cwd());
+          const files = await resolveFiles(paths, ctx?.cwd ?? process.cwd(), core.features?.has("filename_runes"));
           const posted = await uploadChat({ session_id: current.session_id, body: body.trim(), request_id: randomUUID(), files,
-            ...(channel && !(hold && core.features?.has("session_attachments")) ? { channel } : { to, ...(hold ? { hold_when_offline: true } : {}) }),
+            ...(channel ? { channel } : { to }),
           }, signal);
           const label = to;
           const names = files.map((file) => file.name).join(", ");
