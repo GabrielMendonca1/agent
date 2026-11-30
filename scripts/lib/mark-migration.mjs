@@ -129,23 +129,75 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
     }
   }
   const shellQuote = s => "'" + s.replaceAll("'", "'\\''") + "'";
-  const windowsProfile = destination === join(home, '.agent') ? '%USERPROFILE%\\.agent' : destination.replaceAll('%', '%%');
+  const cmdQuote = s => s.replaceAll('%', '%%');
+  const psQuote = s => "'" + s.replaceAll("'", "''") + "'";
+  const marker = 'agent Mark migration forwarding wrapper';
   const wrappers = platform === 'win32' ? [
-    ['pi.cmd', `@echo off\r\nrem agent Mark migration forwarding wrapper\r\nset "PI_CODING_AGENT_DIR=${windowsProfile}"\r\ncall "%~dp0agent.cmd" %*\r\nexit /b %errorlevel%\r\n`],
-    ['pi.ps1', `# agent Mark migration forwarding wrapper\n$env:PI_CODING_AGENT_DIR = '${destination.replaceAll("'", "''")}'\n& "$PSScriptRoot/agent.cmd" @args\nexit $LASTEXITCODE\n`],
-  ] : [['pi', `#!/usr/bin/env bash\n# agent Mark migration forwarding wrapper\nexport PI_CODING_AGENT_DIR=${shellQuote(destination)}\nexec ${shellQuote(join(home, '.local/bin/agent'))} "$@"\n`]];
+    ['pi.cmd', `@echo off
+rem ${marker} v2
+setlocal DisableDelayedExpansion
+if not defined PI_CODING_AGENT_DIR goto :agent_default_profile
+set "_agent_pi_profile=%PI_CODING_AGENT_DIR:"=%"
+for %%I in ("%_agent_pi_profile:/=\\%\\.") do for %%J in ("${cmdQuote(source)}\\.") do if /i "%%~fI"=="%%~fJ" goto :agent_default_profile
+set "_agent_pi_profile="
+goto :agent_forward
+:agent_default_profile
+set "_agent_pi_profile="
+set "PI_CODING_AGENT_DIR=${cmdQuote(destination)}"
+:agent_forward
+call "%~dp0agent.cmd" %*
+exit /b %errorlevel%
+`.replaceAll('\n', '\r\n')],
+    ['pi.ps1', `# ${marker} v2
+$profileDir = $env:PI_CODING_AGENT_DIR
+$useDefault = -not $profileDir
+if ($profileDir) {
+  try {
+    $normalized = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($profileDir).TrimEnd([char[]]'\\/')
+    $useDefault = [string]::Equals($normalized, ${psQuote(source)}, [StringComparison]::OrdinalIgnoreCase)
+  } catch { }
+}
+if ($useDefault) { $env:PI_CODING_AGENT_DIR = ${psQuote(destination)} }
+& "$PSScriptRoot/agent.cmd" @args
+exit $LASTEXITCODE
+`],
+  ] : [['pi', `#!/usr/bin/env bash
+# ${marker} v2
+is_mark_profile() {
+  local path=$1 part normalized=''
+  [[ $path == /* ]] || path=$PWD/$path
+  path=$path/
+  while [[ -n $path ]]; do
+    part=\${path%%/*}
+    path=\${path#*/}
+    case $part in
+      ''|.) ;;
+      ..) normalized=\${normalized%/*} ;;
+      *) normalized=$normalized/$part ;;
+    esac
+  done
+  [[ \${normalized:-/} == "$2" ]]
+}
+if [[ -z \${PI_CODING_AGENT_DIR:-} ]] || is_mark_profile "$PI_CODING_AGENT_DIR" ${shellQuote(source)}; then
+  export PI_CODING_AGENT_DIR=${shellQuote(destination)}
+fi
+exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
+`]];
   for (const [name, forwarding] of wrappers) {
     const wrapper = join(home, '.local/bin', name);
     const st = info(wrapper);
     const content = st?.isFile() ? readFileSync(wrapper, 'utf8') : '';
+    const markerLine = `${name === 'pi.cmd' ? 'rem' : '#'} ${marker}`;
+    const lines = content.split(/\r?\n/);
+    const oldForwarder = lines.includes(markerLine);
     const mark = /pi-overlay|mark-ii/.test(content) || (platform !== 'win32' && st?.isSymbolicLink() && isMarkLauncherLink(wrapper));
     const launcher = (status, kind, reason) => {
       report.launchers.push({ path: wrapper, status, reason });
       record(kind, wrapper, reason);
     };
-    if (content === forwarding || (!mark && /(?:exec\s+.*agent|agent\.cmd)/.test(content))) {
+    if (lines.includes(`${markerLine} v2`) || (!oldForwarder && !mark && /(?:exec\s+.*agent|agent\.cmd)/.test(content))) {
       launcher('already-forwarding', 'alreadyExisted', 'already forwards to Agent');
-    } else if (!mark) {
+    } else if (!mark && !oldForwarder) {
       launcher('skipped', 'skipped', 'missing or unrecognized launcher; preserved');
     } else if (!existsSync(join(home, platform === 'win32' ? '.local/bin/agent.cmd' : '.local/bin/agent'))) {
       launcher('blocked', 'manual', 'Agent command missing; install Agent before replacing pi');

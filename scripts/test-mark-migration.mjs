@@ -106,8 +106,15 @@ try {
   writeAgentConfig({ store, config: config(idB) });
   assert.equal(realpathSync(join(links, 'megamind')), realpathSync(join(b, 'megamind')));
   writeAgentConfig({ store, config: config(idA) });
-  const forwarded = spawnSync('bash', [join(home, '.local/bin/pi')], { env: { ...env, PI_CODING_AGENT_DIR: '/wrong-profile' }, encoding: 'utf8' });
-  assert.equal(forwarded.status, 0); assert.equal(forwarded.stdout, dest);
+  const customProfile = join(home, 'pane profile');
+  const { PI_CODING_AGENT_DIR: _profile, ...envWithoutProfile } = env;
+  const profileCases = [[undefined, dest], [customProfile, customProfile], [source, dest], [`${source}/../agent//`, dest]];
+  const launchEnv = profile => profile === undefined ? envWithoutProfile : { ...env, PI_CODING_AGENT_DIR: profile };
+  for (const [profile, expected] of profileCases) {
+    const forwarded = spawnSync(join(home, '.local/bin/pi'), [], { env: launchEnv(profile), encoding: 'utf8' });
+    assert.equal(forwarded.status, 0, forwarded.stderr);
+    assert.equal(forwarded.stdout, expected);
+  }
   assert.ok(!existsSync(join(links, 'prometheus'))); assert.equal(readlinkSync(join(links, 'custom')), '/unrelated');
   assert.ok(lstatSync(join(home, '.agents/mark-migration-backups/prometheus.before-agent-migration')).isSymbolicLink());
   put(join(dest, personalResources[0]), 'Agent skill edited locally');
@@ -141,10 +148,23 @@ try {
   assert.ok(lstatSync(pi).isFile());
   assert.equal(readlinkSync(converted.backup), relativeMarkPi);
   assert.equal(realpathSync(converted.backup), realpathSync(markPi));
-  const version = spawnSync(pi, ['--version'], { env: { ...env, PI_CODING_AGENT_DIR: '/wrong-profile' }, encoding: 'utf8' });
-  assert.equal(version.status, 0, version.stderr);
-  assert.equal(version.stdout, `Agent --version ${dest}\n`);
+  for (const [profile, expected] of profileCases) {
+    const version = spawnSync(pi, ['--version'], { env: launchEnv(profile), encoding: 'utf8' });
+    assert.equal(version.status, 0, version.stderr);
+    assert.equal(version.stdout, `Agent --version ${expected}\n`);
+  }
   assert.equal(run().launchers[0].status, 'already-forwarding');
+  // Re-running migration also repairs an installed launcher from the previous release.
+  const oldForwarder = `#!/usr/bin/env bash\n# agent Mark migration forwarding wrapper\nexport PI_CODING_AGENT_DIR='${dest}'\nexec '${join(home, '.local/bin/agent')}' "$@"\n`;
+  put(pi, oldForwarder);
+  assert.equal(run('--dry-run').launchers[0].status, 'planned');
+  assert.equal(readFileSync(pi, 'utf8'), oldForwarder);
+  const upgraded = run().launchers[0];
+  assert.equal(upgraded.status, 'converted');
+  assert.equal(readFileSync(upgraded.backup, 'utf8'), oldForwarder);
+  const pane = spawnSync(pi, ['--version'], { env: launchEnv(customProfile), encoding: 'utf8' });
+  assert.equal(pane.status, 0, pane.stderr);
+  assert.equal(pane.stdout, `Agent --version ${customProfile}\n`);
   // Both a redirected root and project directory must skip durable publication with a pending item.
   const planned = dry.copied.find(e => e.path.endsWith('_12345678-1234-4234-8234-123456789abc.jsonl')).path;
   rmSync(planned);
@@ -184,9 +204,15 @@ try {
   assert.deepEqual(snapshot(winHome),beforeWin);
   const junctions=[];
   migrateFromMark({...options,createSymlink:(target,path,type)=>{junctions.push([target,path,type]);symlinkSync(target,path);}});
-  assert.match(readFileSync(join(winHome,'.local/bin/pi.cmd'),'utf8'), /PI_CODING_AGENT_DIR=%USERPROFILE%\\.agent/);
-  assert.match(readFileSync(join(winHome,'.local/bin/pi.cmd'),'utf8'), /call "%~dp0agent.cmd" %\*/);
-  assert.match(readFileSync(join(winHome,'.local/bin/pi.ps1'),'utf8'), /agent.cmd.*@args/);
+  const cmd = readFileSync(join(winHome, '.local/bin/pi.cmd'), 'utf8');
+  assert.ok(cmd.includes(`set "PI_CODING_AGENT_DIR=${options.destination}"`));
+  assert.match(cmd, /if not defined PI_CODING_AGENT_DIR goto :agent_default_profile/);
+  assert.match(cmd, /if \/i "%%~fI"=="%%~fJ" goto :agent_default_profile/);
+  assert.match(cmd, /call "%~dp0agent.cmd" %\*/);
+  const ps = readFileSync(join(winHome, '.local/bin/pi.ps1'), 'utf8');
+  assert.match(ps, /OrdinalIgnoreCase/);
+  assert.match(ps, /if \(\$useDefault\) \{ \$env:PI_CODING_AGENT_DIR = /);
+  assert.match(ps, /agent.cmd.*@args/);
   for (const ext of ['cmd','ps1']) assert.equal(readFileSync(join(winHome,`.local/bin/pi.${ext}.before-agent-migration`),'utf8'),'# pi-overlay Mark launcher');
   assert.equal(junctions.length,2);
   assert.ok(junctions.every(([target,,type])=>resolve(target)===target&&type==='junction'));
