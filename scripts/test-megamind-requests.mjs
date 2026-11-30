@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 // Portão permanente: pedidos a pessoas/sessões e compatibilidade do protocolo.
+import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, symlinkSync, unlinkSync, statSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync, truncateSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, unlinkSync, statSync, writeFileSync, rmSync, readFileSync, existsSync, truncateSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 const repo = resolve(import.meta.dirname, '..');
-const store = process.env.AGENT_STORE || join(homedir(), '.local/share/agent');
-const piRoot = realpathSync(process.env.AGENT_PI_ROOT || join(store, 'current/lib/node_modules/@earendil-works/pi-coding-agent'));
+const piRoot = findTestPiRoot();
 const { createJiti } = createRequire(join(piRoot, 'package.json'))('jiti');
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: true, alias: {
   typebox: join(piRoot, 'node_modules/typebox/build/index.mjs'),

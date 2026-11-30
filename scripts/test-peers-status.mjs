@@ -2,25 +2,16 @@
 /** Descoberta sem injeção no prompt, entrega local e status de pedidos no rodapé.
  * Carrega a extensão real com Pi falso e malha IPC num diretório temporário.
  */
+import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const store = process.env.AGENT_STORE ? resolve(process.env.AGENT_STORE) : join(homedir(), '.local/share/agent');
-function findPiRoot() {
-  if (process.env.AGENT_PI_ROOT) return realpathSync(process.env.AGENT_PI_ROOT);
-  const relative = 'lib/node_modules/@earendil-works/pi-coding-agent';
-  const current = join(store, 'current', relative);
-  if (existsSync(join(current, 'dist/index.js'))) return realpathSync(current);
-  const releases = join(store, 'releases');
-  const found = (existsSync(releases) ? readdirSync(releases) : []).map((n) => join(releases, n, relative)).filter((p) => existsSync(join(p, 'dist/index.js')));
-  return found.length ? realpathSync(found.sort().at(-1)) : null;
-}
-const piRoot = findPiRoot();
+const piRoot = findTestPiRoot({ required: false });
 if (!piRoot) { console.log('skip: Pi não encontrado no store do overlay'); process.exit(0); }
 
 const dir = mkdtempSync(join(tmpdir(), 'agent-peers-status-'));

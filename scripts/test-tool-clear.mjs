@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // Permanent gate: branch projection + real Pi processes against loopback only.
+import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { startFakeAnthropic } from './lib/fake-anthropic.mjs';
 const repo = resolve(import.meta.dirname, '..');
-const piRoot = process.env.AGENT_PI_ROOT || join(process.env.AGENT_STORE || join(homedir(), '.local/share/agent'), 'current/lib/node_modules/@earendil-works/pi-coding-agent');
+const piRoot = findTestPiRoot();
 for (const k of Object.keys(process.env)) if (/^(PI|AGENT|MARK)_/.test(k)) delete process.env[k];
 delete process.env.NODE_OPTIONS;
 const root = mkdtempSync(join(tmpdir(), 'agent-tool-clear-'));

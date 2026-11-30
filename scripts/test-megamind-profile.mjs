@@ -9,25 +9,23 @@
  * O grupo do Omni é `#omni` e as capabilities dele são `capabilities.omni`, com o
  * anúncio antigo (`capabilities.arca`) ainda valendo enquanto o servidor não sobe.
  */
+import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { stripTypeScriptTypes } from "node:module";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const source = join(repo, "extensions", "megamind", "profile.ts");
-const contractSource = join(repo, "extensions", "megamind", "contract.ts");
-// O módulo é TS; um Node sem type stripping ligado por padrão ainda carrega o texto já limpo.
-const { COMPANIES, megamindApp, megamindName, megamindProfile, defaultConfigPath } = await import(source).catch(
-	async () => import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(readFileSync(source, "utf8")))}`),
-);
-const { chatGroup, eventsUrl, groupAddress, serverProfile } = await import(contractSource).catch(
-	async () => import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(readFileSync(contractSource, "utf8")))}`),
-);
-const { resetCore, resolveCore } = await import(join(repo, "extensions", "megamind", "core.ts"));
+const piRoot = findTestPiRoot();
+const { createJiti } = createRequire(join(piRoot, "package.json"))("jiti");
+const jiti = createJiti(import.meta.url, { fsCache: false });
+const load = (name) => jiti.import(join(repo, "extensions", "megamind", `${name}.ts`));
+const { COMPANIES, megamindApp, megamindName, megamindProfile, defaultConfigPath } = await load("profile");
+const { chatGroup, eventsUrl, groupAddress, serverProfile } = await load("contract");
+const { resetCore, resolveCore } = await load("core");
 
 const root = mkdtempSync(join(tmpdir(), "agent-megamind-profile-"));
 let checks = 0;

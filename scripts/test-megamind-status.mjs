@@ -7,30 +7,17 @@
  * Carrega a extensão real (extensions/megamind/index.ts) com um Pi falso, uma
  * credencial fictícia e a rede desligada. Nada sai da máquina.
  */
+import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const store = process.env.AGENT_STORE ? resolve(process.env.AGENT_STORE) : join(homedir(), '.local/share/agent');
-
-function findPiRoot() {
-  if (process.env.AGENT_PI_ROOT) return realpathSync(process.env.AGENT_PI_ROOT);
-  const relative = 'lib/node_modules/@earendil-works/pi-coding-agent';
-  const current = join(store, 'current', relative);
-  if (existsSync(join(current, 'dist/index.js'))) return realpathSync(current);
-  const releases = join(store, 'releases');
-  const candidates = (existsSync(releases) ? readdirSync(releases) : [])
-    .map((name) => join(releases, name, relative))
-    .filter((p) => existsSync(join(p, 'dist/index.js')));
-  return candidates.length ? realpathSync(candidates.sort().at(-1)) : null;
-}
-
-const piRoot = findPiRoot();
+const piRoot = findTestPiRoot({ required: false });
 if (!piRoot) {
   console.log('skip: Pi não encontrado no store do overlay');
   process.exit(0);
