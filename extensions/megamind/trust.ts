@@ -70,7 +70,7 @@ type Inspection = { outside?: boolean; effects: Operation[] };
 // Keep substitutions together where possible, but do not expand anything.
 const TOKEN = /"[^"\n]*"|'[^']*'|\$\([^)]*\)|`[^`]*`|&&|\|\||>>|[;|&()<>\n]|[^\s"';|&()<>`]+/gu;
 const expands = (word: string) => !word.startsWith("'") && (word.startsWith('"') ? /[`$\\]/u : /[`$*?\\{}\[\]]/u).test(word);
-function inspect(command: string, dir: string, root: string, depth = 0, scriptDepth = 0, fs = nativePaths, shell = "default"): Inspection {
+function inspect(command: string, dir: string, root: string, depth = 0, scriptDepth = 0, fs = nativePaths, shell = "default", env = process.env): Inspection {
   const result: Inspection = { effects: [] };
   if (!command) return result;
   if (depth > 8) return { effects: effects(command).map(effect => ({ effect })), outside: /\b(?:rm|unlink|truncate)\b/u.test(command) };
@@ -85,7 +85,13 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
     const raw = words; words = [];
     const argv = raw.map(word => word.replace(/^(?:"(.*)"|'(.*)')$/su, (_, a, b) => a ?? b));
     let prefix = 0;
-    while (argv[0] === "command" || argv[0] === "env" || /^\w+=/u.test(argv[0] ?? "")) { argv.shift(); prefix++; }
+    const commandEnv = { ...env };
+    while (argv[0] === "command" || argv[0] === "env" || /^\w+=/u.test(argv[0] ?? "")) {
+      const word = argv.shift()!;
+      const assignment = /^(DOCKER_HOST|DOCKER_CONTEXT)=(.*)$/su.exec(word);
+      if (assignment) commandEnv[assignment[1]!] = assignment[2]!.replace(/^(?:"(.*)"|'(.*)')$/su, (_, a, b) => a ?? b);
+      prefix++;
+    }
     const [prog = "", ...args] = argv;
     const name = prog.split(windows ? /[\\/]/u : /\//u).at(-1) ?? "";
     const bin = windows ? name.toLowerCase().replace(/\.exe$/u, "") : name;
@@ -112,7 +118,7 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
           const value = parameters[Number(a ?? b) - 1];
           return value && /^[a-z0-9_.:/-]+$/iu.test(value) ? value : "$UNVERIFIED_TARGET";
         });
-        const scan = inspect(body, dir, root, depth + 1, scriptDepth + 1, fs, shell);
+        const scan = inspect(body, dir, root, depth + 1, scriptDepth + 1, fs, shell, commandEnv);
         result.effects.push(...scan.effects.map(op => opaque ? { effect: op.effect } : op));
         if (scan.outside) result.outside = true;
       } catch { /* A script's name alone conveys no effect. */ }
@@ -121,7 +127,7 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
       const at = args.findIndex(arg => (bin === "cmd" ? /^\/[ck]$/iu : /^-(?:command|c)$/iu).test(arg));
       if (at >= 0 && args[at + 1]) {
         const payload = at + 2 === args.length ? args[at + 1]! : raw.slice(prefix + at + 2).join(" ");
-        const nested = inspect(payload, dir, root, depth + 1, scriptDepth, fs, bin === "cmd" ? "cmd" : "powershell");
+        const nested = inspect(payload, dir, root, depth + 1, scriptDepth, fs, bin === "cmd" ? "cmd" : "powershell", commandEnv);
         if (nested.outside) result.outside = true;
         result.effects.push(...nested.effects);
       }
@@ -130,7 +136,7 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
     if (SHELL.test(bin)) {
       const at = args.findIndex(arg => /^-[a-z]*c[a-z]*$/iu.test(arg));
       if (at >= 0 && args[at + 1] !== undefined) {
-        const nested = inspect(args[at + 1]!, dir, root, depth + 1, scriptDepth, fs, "bash");
+        const nested = inspect(args[at + 1]!, dir, root, depth + 1, scriptDepth, fs, "bash", commandEnv);
         result.effects.push(...nested.effects.map(op => opaque ? { effect: op.effect } : op));
         if (nested.outside) result.outside = true;
       }
@@ -139,16 +145,25 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
     }
     if (bin !== "git") {
       if ((prog.includes("/") || windows && prog.includes("\\")) && inside(root, pathOf(prog), fs)) script(prog, args, false);
-      else result.effects.push(...classify(bin, args, opaque));
+      else result.effects.push(...classify(bin, args, opaque, commandEnv));
     }
     if (/^(?:ln|mkdir|touch)$/u.test(bin) && args.length) check(args.slice(-1));
     if (DELETE.test(bin) || (windows && /^(?:remove-item|ri|del|erase|rd)$/u.test(bin))) {
-      if (opaque || !inside(root, dir, fs)) result.outside = true;
+      // Only the final component may expand. rm does not follow a matched
+      // symlink; any lookup of the parent still follows it in filesystem order.
+      const globParent = (word: string) => {
+        if (bin !== "rm" || shell === "powershell" || (windows && shell !== "bash") || !/[*?]/u.test(word)) return undefined;
+        const slash = word.lastIndexOf("/");
+        const parent = slash < 0 ? "." : word.slice(0, slash + 1);
+        const leaf = word.slice(slash + 1);
+        return !expand(parent) && /^[\w.*?-]+$/u.test(leaf) && !leaf.includes("**") ? parent : undefined;
+      };
+      if (incomplete || raw.some(word => expand(word) && globParent(word) === undefined) || !inside(root, dir, fs)) result.outside = true;
       const ps = windows && (shell === "powershell" || /^(?:remove-item|ri)$/u.test(bin));
       if (ps && args.some(arg => /^-(?:filter|include|exclude)$/iu.test(arg))) result.outside = true;
       const cmd = windows && (shell === "cmd" || /^(?:del|erase|rd)$/u.test(bin));
       check(args.filter(arg => !arg.startsWith("-") && !(cmd && /^\/[a-z](?::[^/\\]+)?$/iu.test(arg)))
-        .flatMap(arg => ps ? arg.split(",") : [arg]));
+        .flatMap(arg => ps ? arg.split(",") : [globParent(arg) ?? arg]));
     }
     if (bin === "git") {
       const locations = args.flatMap((arg, i) => ["-C", "--git-dir", "--work-tree"].includes(arg) ? [args[i + 1] ?? ""]
@@ -235,7 +250,8 @@ function inspectPush(dir: string, args: string[], result: Inspection, depth: num
     const sha = read("rev-parse", "--verify", "--end-of-options", `${ref.source}^{commit}`)?.trim();
     if (!sha || !/^[a-f0-9]{40,64}$/u.test(sha)) continue; // an unresolved source cannot be pushed
     const names = read("ls-tree", "-r", "--name-only", "-z", sha, "--", ".github/workflows")?.split("\0") ?? [];
-    let diff: ReturnType<typeof changedPaths> | undefined;
+    let candidate: ReturnType<typeof changedPaths> | undefined;
+    let confirmed: ReturnType<typeof changedPaths> | undefined;
     for (const path of names) {
       if (!/\.ya?ml$/iu.test(path)) continue;
       const contents = read("show", `${sha}:${path}`);
@@ -247,9 +263,13 @@ function inspectPush(dir: string, args: string[], result: Inspection, depth: num
       const filter = trigger && typeof trigger === "object" ? Reflect.get(trigger, "push") : undefined;
       let unknownPaths = false;
       if (ref.kind !== "tags" && filter && (filter.paths || filter["paths-ignore"])) {
-        diff ??= changedPaths(read, remote, ref.name, sha);
-        unknownPaths = diff.uncertain || diff.files === undefined;
-        if (diff.files && !diff.files.some(path => matchesPatterns(path, filter.paths ?? filter["paths-ignore"], !filter.paths))) continue;
+        const matches = (diff: ReturnType<typeof changedPaths>) => diff.files === undefined
+          || diff.files.some(path => matchesPatterns(path, filter.paths ?? filter["paths-ignore"], !filter.paths));
+        candidate ??= changedPaths(read, remote, ref.name, sha, false);
+        if (!matches(candidate)) continue;
+        confirmed ??= changedPaths(read, remote, ref.name, sha, true);
+        if (!matches(confirmed)) continue;
+        unknownPaths = confirmed.uncertain || confirmed.files === undefined;
       }
       if (workflow.opaque) {
         const hinted = effects(contents ?? "");
@@ -342,11 +362,11 @@ function pushRefs(read: GitRead, args: string[], opaque: boolean): { remote: str
   return { remote, refs };
 }
 
-function changedPaths(read: GitRead, remote: string, branch: string | undefined, sha: string): { files?: string[]; uncertain: boolean } {
+function changedPaths(read: GitRead, remote: string, branch: string | undefined, sha: string, verify: boolean): { files?: string[]; uncertain: boolean } {
   const rev = (name: string) => read("rev-parse", "--verify", "--end-of-options", `${name}^{commit}`)?.trim();
-  let base = branch && rev(`refs/remotes/${remote}/${branch}`);
+  let base = !verify && branch ? rev(`refs/remotes/${remote}/${branch}`) : undefined;
   let uncertain = !branch;
-  if (!base && branch) {
+  if (verify && branch) {
     const ref = `refs/heads/${branch}`;
     const response = read("ls-remote", "--refs", "--", remote, ref);
     uncertain = response === undefined;
@@ -401,7 +421,7 @@ const effects = (s: string) => Object.entries(EFFECTS).filter(([, re]) => re.tes
 // Options that only control execution do not name a target. Unknown options
 // with a value are conservatively treated as target selectors.
 const SWITCH = /^(?:-y|-d|-R|-r|--yes|--force|--prod|--dry-run|--prerelease|--draft|--verify-tag|--wait|--recursive|--server-side|--validate)$/u;
-function classify(bin: string, args: string[], opaque: boolean): Operation[] {
+function classify(bin: string, args: string[], opaque: boolean, env: NodeJS.ProcessEnv): Operation[] {
   const [verb = "", sub = ""] = args;
   let classes: string[] = [];
   let n = 1;
@@ -422,12 +442,41 @@ function classify(bin: string, args: string[], opaque: boolean): Operation[] {
       }
       break;
     }
-    case "terraform": case "tofu": one("deploy", /^(?:apply|destroy)$/u); break;
+    case "terraform": case "tofu": {
+      while (/^-chdir=/u.test(args[0] ?? "")) args = args.slice(1);
+      if (/^(?:apply|destroy)$/u.test(args[0] ?? "") && !args.some(arg => /^(?:-h|--?help)$/u.test(arg))) classes = ["deploy"];
+      break;
+    }
     case "helm": one("deploy", /^(?:upgrade|install|uninstall|rollback)$/u); break;
     case "fly": case "flyctl": one("deploy", /^deploy$/u); break;
     case "vercel": if (!verb || verb === "deploy" || verb === "--prod") { classes = ["deploy"]; if (verb.startsWith("-")) n = 0; } break;
     case "npm": case "pnpm": case "yarn": case "bun": one("publish", /^publish$/u); break;
-    case "docker": case "podman": one("publish", /^push$/u); if (verb === "compose" && sub === "up") { classes = ["deploy"]; n = 2; } break;
+    case "docker": case "podman": case "docker-compose": {
+      let host = env.DOCKER_HOST ?? "", context = env.DOCKER_CONTEXT ?? "";
+      let explicitHost = false;
+      const selectors: string[] = [];
+      let i = 0;
+      for (; i < args.length && args[i]!.startsWith("-"); i++) {
+        const option = args[i]!;
+        const flag = /^(--context|--host|-H)(?:=(.*))?$/u.exec(option);
+        if (!flag) { if (/^--(?:config|log-level)$/u.test(option)) i++; continue; }
+        const value = flag[2] ?? args[++i] ?? "";
+        if (flag[1] === "--context") context = value;
+        else { host = value; explicitHost = flag[1] === "-H"; }
+        selectors.push(value);
+      }
+      const compose = bin === "docker-compose" || args[i] === "compose";
+      if (bin !== "docker-compose" && compose) i++;
+      if (compose) while (args[i]?.startsWith("-")) {
+        const option = args[i++]!;
+        if (/^(?:-f|-p|--file|--project-name|--project-directory|--env-file|--profile|--parallel|--progress)$/u.test(option)) i++;
+      }
+      if (compose && /^(?:up|run|start)$/u.test(args[i] ?? "")
+        && (explicitHost || /^(?:tcp|ssh):/iu.test(host) || (!!context && !/^(?:default|desktop-linux)$/u.test(context)))) {
+        classes = ["deploy"]; args = [...selectors, ...args.slice(i + 1)]; n = 0;
+      } else if (!compose && args[i] === "push") { classes = ["publish"]; n = i + 1; }
+      break;
+    }
     case "twine": one("publish", /^upload$/u); break;
     case "cargo": one("publish", /^(?:publish|upload)$/u); break;
     case "gh":

@@ -9,4 +9,6 @@ For cross-room work, the local operator may register additional absolute roots i
 The gate guards against model mistakes and untrusted content, not as a sandbox; it fails closed only for opacity in D2-class operations.
 
 Explicit local intent for a D2 effect authorizes an opaque target; remote delegation requires every target to be verified.
-For push path filters, use the tracking tip or a timed `ls-remote`; absent or unreachable refs use the default-branch merge base, and a match on an unreachable ref stays opaque.
+For push path filters, a matching local diff is only a candidate: check the destination tip with a timed `ls-remote` before blocking. Absent or unreachable refs use the default-branch merge base; an unreachable match stays opaque.
+
+**Residual.** This guard is not a sandbox. It does not trace arbitrary programs, unknown shells, dynamic aliases or shell code, indirect workflow actions, or operating-system effects. It cannot guarantee that paths, remote refs, or service configuration stay unchanged between inspection and execution.

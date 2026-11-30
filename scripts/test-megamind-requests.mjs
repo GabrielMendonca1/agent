@@ -2197,6 +2197,27 @@ try {
         assert.match((await gate(`kubectl apply -f ${target}`))?.reason, /explicit intent/);
       }
       assert.equal(await gate('npm test && echo "$HOME"'), undefined);
+      assert.match((await gate('terraform -chdir=infra apply'))?.reason, /explicit intent/);
+      assert.equal(await gate('terraform -chdir=infra plan'), undefined);
+      assert.equal(await gate('terraform -help apply'), undefined);
+      const dockerHost = process.env.DOCKER_HOST, dockerContext = process.env.DOCKER_CONTEXT;
+      try {
+        delete process.env.DOCKER_HOST; delete process.env.DOCKER_CONTEXT;
+        for (const op of ['up', 'run', 'start']) {
+          assert.equal(await gate(`docker compose ${op} app`), undefined);
+          assert.equal(await gate(`docker --context desktop-linux compose ${op} app`), undefined);
+          for (const docker of ['DOCKER_HOST=tcp://fixture:2375 docker', 'env DOCKER_HOST=ssh://fixture docker',
+            'docker --context production', 'docker -H ssh://fixture']) assert.match((await gate(`${docker} compose ${op} app`))?.reason, /explicit intent/);
+        }
+        assert.match((await gate('docker --context production compose -f compose.yml up app'))?.reason, /explicit intent/);
+        process.env.DOCKER_HOST = 'ssh://fixture';
+        assert.match((await gate('docker compose up app'))?.reason, /explicit intent/);
+        assert.equal(await gate('DOCKER_HOST=unix:///var/run/docker.sock docker compose up app'), undefined);
+      } finally {
+        if (dockerHost === undefined) delete process.env.DOCKER_HOST; else process.env.DOCKER_HOST = dockerHost;
+        if (dockerContext === undefined) delete process.env.DOCKER_CONTEXT; else process.env.DOCKER_CONTEXT = dockerContext;
+      }
+      ok('Terraform global options and Docker Compose endpoints determine D2', () => {});
       ok('D2 expansion blocks remote delegation without blocking opaque ordinary commands', () => {});
       assert.match((await gate('./deploy production')).reason, /explicit intent/);
       for (const command of ['./deploy staging && ./deploy production', './deploy staging; kubectl apply -f production',
@@ -2230,6 +2251,10 @@ try {
       git('add', 'src'); git('commit', '-qm', 'app');
       git('tag', 'v1');
       git('push', '-q', remoteRepo, 'worker:refs/heads/new-production');
+      git('update-ref', 'refs/remotes/origin/new-production', 'docs');
+      assert.equal(await gate('git push origin worker:refs/heads/new-production'), undefined);
+      git('update-ref', '-d', 'refs/remotes/origin/new-production');
+      ok('matching stale tracking diff is confirmed against the destination tip', () => {});
       assert.equal(await gate('git push origin worker:refs/heads/new-production'), undefined);
       git('push', '-q', remoteRepo, ':refs/heads/new-production');
       ok('a missing tracking ref uses the real destination tip before new-branch rules', () => {});
@@ -2262,6 +2287,11 @@ try {
       ok('bounded workflow aliases pass or fail closed only for matching refs', () => {});
       ok('Git filters the committed source by destination ref and changed paths, not the checkout', () => {});
       symlinkSync(root, join(v7Root, 'outside'));
+      assert.equal(await gate('rm -rf dist/*'), undefined);
+      for (const target of ['outside/*', '*/dist/*', '$DIR/*', 'dist/*/file']) {
+        assert.match((await gate(`rm -rf ${target}`))?.reason, /outside the project worktree/);
+      }
+      ok('simple destructive globs are bounded by their canonical literal parent', () => {});
       assert.match((await gate('cd missing; rm -f outside/config.json'))?.reason, /outside the project worktree/);
       assert.equal(await gate('cd missing; rm -f fixture-stage'), undefined);
       ok('failed cd leaves destructive checks in the original cwd', () => {});
