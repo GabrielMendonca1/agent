@@ -336,7 +336,7 @@ export default function (pi: ExtensionAPI) {
 			timer = undefined;
 			if (inFlight) return; // Its completion will re-arm the pending refresh.
 			dueAt = Infinity;
-			void refresh(ctx);
+			void refresh(ctx).catch(error => console.error("[garime-plan] Goal refresh failed:", error));
 		}, Math.max(0, dueAt - Date.now()));
 		timer.unref();
 	}
@@ -355,8 +355,14 @@ export default function (pi: ExtensionAPI) {
 			if (reader === read) scheduleRefresh(ctx, delay);
 		}).then(next => {
 			if (reader !== read || (!initial && JSON.stringify(next) === JSON.stringify(goalPlan))) return;
+			const previous = goalPlan;
 			goalPlan = next;
-			render(ctx);
+			try {
+				render(ctx);
+			} catch (error) {
+				goalPlan = previous; // Retry the same checkpoint on the next refresh.
+				throw error;
+			}
 		}).finally(() => {
 			inFlight = undefined;
 			armRefresh(ctx);
