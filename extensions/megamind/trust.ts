@@ -1,8 +1,9 @@
+import { canonical, inside, nativePaths } from "./worktree-path.ts";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve, posix, win32 } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 export type Intent = { text: string; delegate?: string };
 export type Origin = { kind: "owner" | "member" | "operator" | "data"; actor?: string; company?: string; worktree?: string; intent?: Intent[] };
@@ -23,44 +24,6 @@ export function combineOrigins(origins: Origin[]): Origin {
 const SECRET_PATH = /(?:^|[/\\\s=:])(?:\.env(?:\.[\w-]+)?|\.ssh|\.gnupg|\.aws|\.kube|\.azure|\.netrc|\.npmrc|\.git-credentials|\.docker[/\\]config\.json|gcloud[/\\](?:credentials\.db|application_default_credentials\.json)|\.agent[/\\]secrets|credentials(?:\.json)?|secrets?(?:\.(?:json|ya?ml|toml))?|id_(?:rsa|ed25519)|[^/\\\s]+\.(?:pem|key|p12))(?=$|[/\\\s;'"`])/iu;
 export function secretStore(value: string): boolean {
   return SECRET_PATH.test(value.replace(/\\(?=[ .])/gu, "")) || /(?:^|[/\\])(?:arca-projects|omni-megamind)[/\\][^\s]*(?:token|credential)/iu.test(value);
-}
-
-type PathRuntime = { platform: NodeJS.Platform; exists(path: string): boolean; directory(path: string): boolean; realpath(path: string): string };
-const nativePaths: PathRuntime = { platform: process.platform, exists: path => !!lstatSync(path, { throwIfNoEntry: false }),
-  directory: path => !!statSync(path, { throwIfNoEntry: false })?.isDirectory(), realpath: realpathSync.native };
-function canonical(path: string, cwd: string, fs: PathRuntime): string | undefined {
-  const { dirname, isAbsolute, parse, resolve, sep } = fs.platform === "win32" ? win32 : posix;
-  if (fs.platform === "win32") {
-    path = path.replace(/^\/([a-z])(?:\/|$)/iu, "$1:/").replaceAll("/", "\\");
-    // Do not guess per-drive current directories or Win32 device namespaces.
-    if (/^[a-z]:(?!\\)|^\\\\[?.]\\/iu.test(path)) return undefined;
-    if (/^\\(?!\\)/u.test(path)) path = `${parse(cwd).root}${path.slice(1)}`;
-  }
-  const input = isAbsolute(path) ? path : `${cwd}${sep}${path}`;
-  const { root } = parse(input);
-  const components = input.slice(root.length).split(sep === "\\" ? /[\\/]+/u : /\/+/u);
-  let prefix = root;
-  for (const [i, part] of components.entries()) {
-    if (!part || part === ".") continue;
-    if (part === "..") { prefix = dirname(prefix); continue; }
-    const next = resolve(prefix, part);
-    try {
-      // lstat distinguishes a genuinely missing leaf from a dangling symlink.
-      if (!fs.exists(next)) {
-        const suffix = components.slice(i + 1);
-        return suffix.includes("..") ? undefined : resolve(next, ...suffix);
-      }
-      prefix = fs.realpath(next);
-      if (components.slice(i + 1).some(Boolean) && !fs.directory(prefix)) return undefined;
-    } catch { return undefined; }
-  }
-  return prefix;
-}
-function inside(root: string, path: string | undefined, fs: PathRuntime): path is string {
-  const { relative, sep, isAbsolute } = fs.platform === "win32" ? win32 : posix;
-  if (!path) return false;
-  const rel = relative(root, path);
-  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 const SHELL = /^(?:ba|da|z|k|fi)?sh$/u;
@@ -152,8 +115,8 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
       // Only the final component may expand. rm does not follow a matched
       // symlink; any lookup of the parent still follows it in filesystem order.
       const globParent = (word: string) => {
-        if (bin !== "rm" || shell === "powershell" || (windows && shell !== "bash") || !/[*?]/u.test(word)) return undefined;
-        const slash = word.lastIndexOf("/");
+        if (bin !== "rm" || shell === "powershell" || !/[*?]/u.test(word)) return undefined;
+        const slash = Math.max(word.lastIndexOf("/"), windows && shell !== "bash" ? word.lastIndexOf("\\") : -1);
         const parent = slash < 0 ? "." : word.slice(0, slash + 1);
         const leaf = word.slice(slash + 1);
         return !expand(parent) && /^[\w.*?-]+$/u.test(leaf) && !leaf.includes("**") ? parent : undefined;

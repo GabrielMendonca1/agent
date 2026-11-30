@@ -4,6 +4,7 @@
 // Windows: o git vem do PATH (execFile, sem shell) e os caminhos são normalizados.
 import { execFile } from "node:child_process";
 import { posix, win32 } from "node:path";
+import { canonical, nativePaths, pathIdentity, type PathRuntime } from "./worktree-path.ts";
 import { LIMITS } from "./contract.ts";
 
 // `host/owner/name`: exatamente dois segmentos de path depois do host.
@@ -69,7 +70,7 @@ export function gitArgs(args: readonly string[]): string[] {
 }
 
 /** `signal` do chamador: o deadline da rodada corta o git em curso. */
-export type GitOptions = { signal?: AbortSignal; platform?: NodeJS.Platform; git?: typeof git };
+export type GitOptions = { signal?: AbortSignal; platform?: NodeJS.Platform; paths?: PathRuntime; git?: typeof git };
 
 function git(cwd: string, args: string[], options: GitOptions = {}): Promise<string | null> {
   return new Promise((done) => {
@@ -94,9 +95,8 @@ function git(cwd: string, args: string[], options: GitOptions = {}): Promise<str
 export async function repoRoot(path: string, options: GitOptions = {}): Promise<string | null> {
   const out = await (options.git ?? git)(path, ["rev-parse", "--show-toplevel"], options);
   const top = out?.trim().split(/\r?\n/u)[0];
-  // O git devolve `C:/x` no Windows: sem normalizar, o caminho não bate com o
-  // que o resto do processo enxerga.
-  return top ? ((options.platform ?? process.platform) === "win32" ? win32 : posix).normalize(top) : null;
+  const fs = options.paths ?? { ...nativePaths, platform: options.platform ?? process.platform };
+  return top ? canonical(top, path, fs) ?? null : null;
 }
 
 /** `repo_key` do clone, lendo só o remote `origin`. Null quando não é reportável. */
@@ -181,7 +181,9 @@ export async function registeredWorktree(tenant: string, key: string, current?: 
   const options = { ...runtime, signal };
   const windows = (runtime.platform ?? process.platform) === "win32";
   const paths = windows ? win32 : posix;
-  if (current && await repoKeyOf(current, options) === key) return current;
+  const fs = runtime.paths ?? { ...nativePaths, platform: runtime.platform ?? process.platform };
+  const currentRoot = current && canonical(current, process.cwd(), fs);
+  if (currentRoot && await repoKeyOf(currentRoot, options) === key) return currentRoot;
   let config: unknown;
   try { config = JSON.parse((runtime.env ?? process.env).MEGAMIND_WORKTREES ?? "{}"); } catch { return undefined; }
   if (!config || typeof config !== "object" || !Object.hasOwn(config, tenant)) return undefined;
@@ -192,7 +194,7 @@ export async function registeredWorktree(tenant: string, key: string, current?: 
     if (typeof path !== "string" || !paths.isAbsolute(path)) continue;
     const root = await repoRoot(path, options);
     if (root && await repoKeyOf(root, options) === key) {
-      const identity = windows ? root.toLowerCase() : root;
+      const identity = pathIdentity(root, fs.platform);
       if (!matched.has(identity)) matched.set(identity, root);
     }
   }
