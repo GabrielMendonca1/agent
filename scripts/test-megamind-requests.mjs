@@ -1932,7 +1932,11 @@ try {
       const record = readFileSync(recordPath);
       peer.stop();
       const silent = createServer(socket => socket.once('data', () => socket.end()));
-      await new Promise((resolve, reject) => silent.once('error', reject).listen(endpoint, resolve));
+      // Windows releases a named pipe asynchronously after close; retry briefly instead of racing it.
+      for (let attempt = 0; ; attempt++) {
+        try { await new Promise((resolve, reject) => silent.once('error', reject).listen(endpoint, resolve)); break; }
+        catch (error) { if (error?.code !== 'EADDRINUSE' || attempt >= 40) throw error; await new Promise(r => setTimeout(r, 50)); }
+      }
       writeFileSync(recordPath, record);
       try {
         const ambiguous = await send({ to: target, body: 'received but no reply' });
