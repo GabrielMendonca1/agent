@@ -2291,7 +2291,7 @@ try {
       assert.equal(await gate('git push origin HEAD:refs/heads/preview'), undefined);
       ok('bounded workflow aliases pass or fail closed only for matching refs', () => {});
       ok('Git filters the committed source by destination ref and changed paths, not the checkout', () => {});
-      symlinkSync(root, join(v7Root, 'outside'));
+      symlinkSync(root, join(v7Root, 'outside'), process.platform === 'win32' ? 'junction' : 'dir');
       assert.equal(await gate('rm -rf dist/*'), undefined);
       for (const target of ['outside/*', '*/dist/*', '$DIR/*', 'dist/*/file']) {
         assert.match((await gate(`rm -rf ${target}`))?.reason, /outside the project worktree/);
@@ -2302,8 +2302,8 @@ try {
       ok('failed cd leaves destructive checks in the original cwd', () => {});
       assert.match((await gate("sh -c 'rm -f outside/config.json'")).reason, /outside the project worktree/);
       mkdirSync(join(root, 'nested-target'));
-      symlinkSync(join(root, 'nested-target'), join(v7Root, 'pivot'));
-      symlinkSync(join(v7Root, 'missing-target'), join(v7Root, 'dangling'));
+      symlinkSync(join(root, 'nested-target'), join(v7Root, 'pivot'), process.platform === 'win32' ? 'junction' : 'dir');
+      symlinkSync(join(v7Root, 'missing-target'), join(v7Root, 'dangling'), process.platform === 'win32' ? 'junction' : 'dir'); // junctions need no symlink privilege on Windows
       for (const path of ['pivot/../config.json', 'dangling/file', 'missing/../config.json']) {
         assert.match((await gate(`sh -c 'rm -f ${path}'`))?.reason, /outside the project worktree/);
       }
