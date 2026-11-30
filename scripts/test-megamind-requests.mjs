@@ -2024,7 +2024,8 @@ try {
     process.env.ARCA_MEGAMIND_CACHE = join(root, 'v7-cache');
     const entries = [], sends = [], acks = [];
     const session = '019a0000-0000-7000-8000-000000000007';
-    const features = ['inbox_eligible_only', 'hidden_sessions', 'held_delivery', 'inbox_presence', 'inbox_cursor', 'desktop_ack_notifies'];
+    const features = ['inbox_eligible_only', 'hidden_sessions', 'held_delivery', 'inbox_presence', 'inbox_cursor', 'desktop_ack_notifies', 'collab_v7'];
+    const mutations = [];
     const ctx = { cwd: v7Root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => session, getBranch: () => entries, getEntries: () => entries } };
     let receipt = 'fenced-cursor', acked = Promise.withResolvers(), ready, lastHello, pid;
     const item = (id, prompt) => ({ id, kind: 'message', version: 1, generation: 2, repo: 'example.org/team/v7', reply_ref: `chat:${id}`,
@@ -2056,6 +2057,7 @@ try {
           if (acks.length === 1) throw new TypeError('fixture drops the committed reply');
           return rpc({ intake });
         }
+        case 'reply': mutations.push(args); return rpc({ task: { id: 'task1' } });
         case 'send': sends.push(args); return rpc({ message: { id: 'chat:sent' }, delivery: { state: 'queued' } });
         default: return rpc({});
       }
@@ -2067,7 +2069,7 @@ try {
       extension({ on: (name, handler) => handlers.set(name, handler), registerTool: tool => tools.set(tool.name, tool), registerCommand() {}, appendEntry() {},
         sendMessage: message => { if (message.customType === 'arca-megamind-msg') delivered.resolve(message); } });
       await handlers.get('session_start')({}, ctx);
-      return { handlers, delivered, send: async args => tools.get('megamind_send').execute('fixture', args, undefined, undefined, ctx),
+      return { handlers, delivered, task: args => tools.get('megamind_task').execute('fixture', args, undefined, undefined, ctx), send: async args => tools.get('megamind_send').execute('fixture', args, undefined, undefined, ctx),
         stop: () => handlers.get('session_shutdown')({ reason: 'reload' }, ctx) };
     };
     let worker;
@@ -2089,7 +2091,16 @@ try {
       const before = worker.handlers.get('before_agent_start');
       const input = worker.handlers.get('input');
       const gate = command => worker.handlers.get('tool_call')({ toolName: 'bash', input: { command } }, ctx);
+      await before({ messageType: 'custom', message: { customType: 'arca-megamind-msg', details: {} } }, ctx);
+      for (const args of [{ op: 'open', room: 'proj', title: 'Task', body: 'Fixture' },
+        ...['claim', 'handoff', 'done', 'drop'].map(op => ({ op, id: 'task1', revision: 1,
+          ...(op === 'handoff' ? { to: '@ana' } : op === 'done' ? { result: 'Done' } : {}) }))]) {
+        assert.match((await worker.task(args)).content[0].text, /forbidden/);
+      }
+      assert.equal(mutations.length, 0);
       await before({ messageType: 'custom', message: delivered }, ctx);
+      await worker.task({ op: 'claim', id: 'task1', revision: 1 });
+      ok('Task mutations reject data turns and accept an attested member of this tenant', () => assert.equal(mutations.length, 1));
       writeFileSync(join(v7Root, 'deploy'), '#!/bin/sh\nprintf "%s" "$1" > fixture-stage\n', { mode: 0o700 });
       assert.equal(await gate('./deploy staging'), undefined);
       assert.match((await gate('./deploy production')).reason, /explicit intent/);

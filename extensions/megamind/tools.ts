@@ -437,6 +437,9 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             return toolResult(sender?.hidden === false ? { ...posted, notice: NO_REPLIES } : posted);
           }
           if (v7Name === "task") {
+            if (turn.kind !== "local_user" && !(turn.kind === "member" && auth && turn.tenant === auth.company && turn.reply_ref)) {
+              return toolError("forbidden: Task mutations require a local user or an attested member of this tenant.");
+            }
             if (!current) return toolError(noPresence);
             if (wire.op === "claim") {
               const known = auth && typeof wire.id === "string" ? taskRepos.get(auth)?.get(wire.id) : undefined;
