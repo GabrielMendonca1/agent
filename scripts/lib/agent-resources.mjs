@@ -906,22 +906,66 @@ function pathIdentity(path) {
 	return process.platform === "win32" ? win32.normalize(path).toLowerCase() : path;
 }
 
-function removeManagedArrayEntries(current, additions, oldRoot, target) {
-	if (additions) {
-		const exact = new Set(additions);
-		if (process.platform !== "win32") return current.filter((value) => !exact.has(value));
-		const managedPaths = new Set(additions.filter((value) => typeof value === "string" && !DISABLED.test(value))
-			.map((value) => pathIdentity(resolveSettingsEntry(value, target))));
-		return current.filter((value) => !exact.has(value) && (typeof value !== "string" || DISABLED.test(value) ||
-			!managedPaths.has(pathIdentity(resolveSettingsEntry(value, target)))));
-	}
-	const roots = [oldRoot, ...(target.store ? [join(target.store, "agent"), join(target.store, "extensions")] : [])]
-		.filter((root) => typeof root === "string" && isAbsolute(root));
-	return current.filter((value) => typeof value !== "string" || DISABLED.test(value) ||
-		!roots.some((root) => pathWithin(root, resolveSettingsEntry(value, target))));
+function resourcePaths(entries, target) {
+	return new Set(entries.filter((entry) => typeof entry === "string" && !DISABLED.test(entry))
+		.map((entry) => pathIdentity(resolveSettingsEntry(entry, target))));
 }
 
-function reconcileResourcePaths(entries, oldRoot, target) {
+// Legacy installs copied release resources into store/agent or flattened the extension
+// group into store/extensions. Compare exact resource paths, not entire store subtrees.
+function legacyResourcePaths(receipt, key, target) {
+	const paths = new Set();
+	if (!target.store) return paths;
+	for (const root of [receipt.agentRoot, target.agentRoot]) {
+		if (typeof root !== "string" || !isAbsolute(root)) continue;
+		const resources = key === "extensions" ? agentExtensionCandidates(root).flatMap(({ path, entries }) => [path, ...entries]) : [];
+		if (key === "extensions" && root === receipt.agentRoot) {
+			for (const item of receipt.report?.extensions ?? []) {
+				if (typeof item?.agentPath === "string" && item.action !== "retired" && pathWithin(root, item.agentPath)) resources.push(item.agentPath);
+			}
+		} else if (key === "skills") {
+			const skillsRoot = join(root, "skills");
+			const skills = skillsIn(skillsRoot);
+			if (existsSync(skillsRoot)) resources.push(skillsRoot);
+			for (const { path } of skills) {
+				resources.push(path);
+				if (basename(path) === "SKILL.md") resources.push(dirname(path));
+			}
+		}
+		for (const resource of resources) {
+			if (!pathWithin(root, resource)) continue;
+			const suffix = relative(root, resource);
+			if (!suffix) continue;
+			paths.add(pathIdentity(join(target.store, "agent", suffix)));
+			const [subdir, group, ...rest] = suffix.split(sep);
+			if (key === "extensions" && subdir === EXTENSIONS_SUBDIR && group) {
+				paths.add(pathIdentity(join(target.store, EXTENSIONS_SUBDIR, group, ...rest)));
+				if (rest.length) paths.add(pathIdentity(join(target.store, EXTENSIONS_SUBDIR, ...rest)));
+			}
+		}
+	}
+	return paths;
+}
+
+function removeManagedArrayEntries(current, additions, baseline, receipt, key, target) {
+	const before = new Set(baseline);
+	const beforePaths = resourcePaths(baseline, target);
+	const exact = new Set(additions ?? []);
+	const known = additions ? resourcePaths(additions, target) : legacyResourcePaths(receipt, key, target);
+	const oldRoot = receipt.agentRoot;
+	return current.filter((value) => {
+		if (before.has(value)) return true;
+		if (typeof value !== "string" || DISABLED.test(value)) return !exact.has(value);
+		const path = resolveSettingsEntry(value, target);
+		const identity = pathIdentity(path);
+		if (beforePaths.has(identity)) return true;
+		if (additions) return !exact.has(value) && (process.platform !== "win32" || !known.has(identity));
+		return !known.has(identity) && !(typeof oldRoot === "string" && isAbsolute(oldRoot) && pathWithin(oldRoot, path));
+	});
+}
+
+function reconcileResourcePaths(entries, oldRoot, baseline, target) {
+	const beforePaths = resourcePaths(baseline, target);
 	const tempRoots = [tmpdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
 	return entries.flatMap((entry) => {
 		if (typeof entry !== "string") return [entry];
@@ -931,7 +975,8 @@ function reconcileResourcePaths(entries, oldRoot, target) {
 			return [entry];
 		}
 		const path = entry.replace(/^\+/, "");
-		if (isAbsolute(path) && tempRoots.some((root) => pathWithin(root, path)) && pathMissing(path)) return [];
+		if (isAbsolute(path) && !beforePaths.has(pathIdentity(resolveSettingsEntry(entry, target))) &&
+			tempRoots.some((root) => pathWithin(root, path)) && pathMissing(path)) return [];
 		return [entry];
 	});
 }
@@ -959,6 +1004,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 	const warnings = [];
 	const preserveSettings = [];
 	const preserveKeybindings = [];
+	const baselines = new Map();
 	const preserve = (key, path) => {
 		warnings.push({ key, path, reason: "mudança posterior do usuário preservada" });
 		(path ? preserveKeybindings : preserveSettings).push(key);
@@ -997,18 +1043,19 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 				}
 				continue;
 			}
-			const currentHash = hashValue(settings[entry.key]);
+			const current = settings[entry.key];
+			const resourceArray = ["extensions", "skills"].includes(entry.key);
+			const arrayBackup = switchTo && resourceArray && Array.isArray(current) ? readArrayBackup(entry) : undefined;
+			if (arrayBackup) baselines.set(entry.key, asList(arrayBackup.value));
+			const currentHash = hashValue(current);
 			if (currentHash === entry.beforeHash) {
 				skipped.push({ key: entry.key, reason: "já estava no estado anterior" });
 				continue;
 			}
-			const current = settings[entry.key];
-			const resourceArray = ["extensions", "skills"].includes(entry.key);
-			const arrayBackup = switchTo && resourceArray && Array.isArray(current) ? readArrayBackup(entry) : undefined;
 			if (arrayBackup !== undefined && (currentHash !== entry.afterHash || !arrayBackup)) {
 				const added = receiptArrayAdditions(receipt, entry, arrayBackup);
 				if (!added) warnings.push({ key: entry.key, reason: "delta do recibo/CAS não comprovado; removendo apenas caminhos gerenciados" });
-				const kept = removeManagedArrayEntries(current, added, receipt.agentRoot, switchTo);
+				const kept = removeManagedArrayEntries(current, added, baselines.get(entry.key) ?? [], receipt, entry.key, switchTo);
 				if (kept.length !== current.length) {
 					settings[entry.key] = kept;
 					restored.push({ key: entry.key });
@@ -1044,7 +1091,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 					if (current !== undefined && !preserveSettings.includes(key)) preserve(key);
 					continue;
 				}
-				const next = reconcileResourcePaths(current, receipt.agentRoot, switchTo);
+				const next = reconcileResourcePaths(current, receipt.agentRoot, baselines.get(key) ?? [], switchTo);
 				if (next.length !== current.length || next.some((value, index) => value !== current[index])) {
 					settings[key] = next;
 					restored.push({ key });
