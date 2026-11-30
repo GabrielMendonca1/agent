@@ -1,20 +1,30 @@
-import { constants, chmodSync, copyFileSync, existsSync, lstatSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { constants, chmodSync, closeSync, copyFileSync, existsSync, lstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const info = p => { try { return lstatSync(p); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
 const within = (root, p) => p === root || p.startsWith(root + sep);
 
-function probeForwarder(path, { platform, home }) {
+function probeForwarder(path, { platform, home, store }) {
   const env = { HOME: home, USERPROFILE: home };
   const allowed = ['PATH', 'TEMP', 'TMP', 'LANG', ...(platform === 'win32' ? ['SystemRoot', 'ComSpec', 'PATHEXT'] : [])];
   for (const name of allowed) {
     const key = platform === 'win32' ? Object.keys(process.env).find(key => key.toUpperCase() === name.toUpperCase()) : name;
     if (key && process.env[key] !== undefined) env[name] = process.env[key];
   }
+  const pathKey = path => platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+  const physical = path => { try { return realpathSync(path); } catch { return path; } };
+  const nodeRoots = [store, join(home, '.local/share/agent')].flatMap(root => {
+    const node = join(root, 'node');
+    return [pathKey(node), pathKey(physical(node))];
+  });
+  const updaterDirs = [dirname(process.execPath), dirname(physical(process.execPath))].map(pathKey);
+  env.PATH = (env.PATH ?? '').split(delimiter).filter(dir => dir &&
+    [dir, physical(dir)].map(pathKey).every(key => !updaterDirs.includes(key) &&
+      !nodeRoots.some(root => within(root, key)))).join(delimiter);
   const options = { env, stdio: 'ignore', timeout: 15_000, windowsHide: true };
   if (platform !== 'win32') return spawnSync(path, ['--version'], options);
   if (path.endsWith('.ps1')) {
@@ -67,6 +77,50 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
         } finally { rmSync(staging, { recursive: true, force: true }); }
       }
     }
+  }
+  function digest(path) {
+    const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(64 * 1024);
+    const fd = openSync(path, 'r');
+    try {
+      for (let n; (n = readSync(fd, buffer)) > 0;) hash.update(buffer.subarray(0, n));
+      return hash.digest('hex');
+    } finally { closeSync(fd); }
+  }
+  function copySessionTree(src, dst) {
+    if (!info(src)) return;
+    function walk(from, to) {
+      if (!info(from)?.isDirectory()) throw new Error(`Not a session directory: ${from}`);
+      safeParents(to);
+      const target = info(to);
+      if (target && !target.isDirectory()) throw new Error(`Not a session destination directory: ${to}`);
+      if (!dryRun) mkdirSync(to, { recursive: true, mode: 0o700 });
+      const names = readdirSync(from).sort();
+      const nameKey = name => platform === 'win32' ? name.toLowerCase() : name;
+      const reserved = new Set(names.map(nameKey));
+      for (const name of names) {
+        const input = join(from, name), st = info(input);
+        if (!st?.isDirectory() && !st?.isFile()) throw new Error(`Not a regular session file or directory: ${input}`);
+        const ext = st.isFile() ? extname(name) : '';
+        let output = join(to, name), identical = false, sourceDigest, n = 1;
+        for (;;) {
+          const old = info(output);
+          if (!old || (st.isDirectory() && old.isDirectory())) break;
+          if (st.isFile() && old.isFile() && st.size === old.size && (sourceDigest ??= digest(input)) === digest(output)) {
+            identical = true;
+            break;
+          }
+          let candidate;
+          do { candidate = `${name.slice(0, name.length - ext.length)}.mark-${n++}${ext}`; }
+          while (reserved.has(nameKey(candidate)));
+          output = join(to, candidate);
+        }
+        reserved.add(nameKey(relative(to, output)));
+        if (identical) record('alreadyExisted', output, 'identical Mark session file');
+        else if (st.isDirectory()) walk(input, output);
+        else copy(input, output);
+      }
+    }
+    walk(src, dst);
   }
   function backup(path) {
     const st = info(path);
@@ -168,7 +222,8 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
       const path = join(source, name);
       if (info(path)) record('skipped', path, reason);
     }
-    for (const name of ['sessions', 'subagent-jobs', 'keybindings.json', 'project-overviews', 'session-list-index.json']) copy(join(source, name), join(destination, name));
+    copySessionTree(join(source, 'sessions'), join(destination, 'sessions'));
+    for (const name of ['subagent-jobs', 'keybindings.json', 'project-overviews', 'session-list-index.json']) copy(join(source, name), join(destination, name));
     // Store-managed skills live outside the profile. Copy only personal resource files;
     // copy() skips symlinks, including any links from the profile back into the store.
     for (const name of ['skills', 'agents', 'prompts', 'themes']) copy(join(source, name), join(destination, name));
@@ -200,6 +255,7 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
     }
     const durable = join(source, 'durable-sessions');
     if (info(durable)) {
+      copySessionTree(durable, join(destination, 'mark-archive/durable-sessions'));
       const args = [fileURLToPath(new URL('../import-durable-sessions.mjs', import.meta.url)), '--source', durable, '--destination', join(destination, 'sessions')];
       if (dryRun) args.push('--dry-run');
       const result = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
@@ -249,7 +305,7 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
   }
   const candidates = wrappers.map(([name, forwarding]) => {
     const path = join(home, '.local/bin', name);
-    const entry = { path, status: 'not-converted', backup: null };
+    const entry = { path, status: 'not-converted', backup: null, probe: null };
     report.launchers.push(entry);
     return { name, forwarding, entry };
   });
@@ -294,7 +350,7 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
       }
       if (!dryRun) {
         let result;
-        try { result = probeLauncher(entry.path, { platform, home }); }
+        try { result = probeLauncher(entry.path, { platform, home, store }); }
         catch (error) { result = { error }; }
         const passed = result.status === 0 && !result.error && !result.signal;
         entry.probe = passed ? 'passed' : 'failed';
