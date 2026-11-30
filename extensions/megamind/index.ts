@@ -1,3 +1,4 @@
+import { CompanyRouting } from "./company-routing.ts";
 import { selfBirth } from "./process-identity.ts";
 import { buildTranscript } from "./transcript.ts";
 import { coreErrorMessage } from "./error-message.ts";
@@ -184,6 +185,35 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     });
     return task;
   }
+  const companies = new CompanyRouting();
+  let companyReplyTimer: ReturnType<typeof setInterval> | undefined;
+  let companyReplyContext: ExtensionContext | undefined;
+  let companyReplyPoll: Promise<void> | undefined;
+
+  function startCompanyReplies(ctx: ExtensionContext): void {
+    companyReplyContext = ctx;
+    if (companyReplyTimer !== undefined) return;
+    companyReplyTimer = setInterval(() => {
+      const current = companyReplyContext;
+      const signal = lifecycle.signal;
+      if (!current?.isIdle() || companyReplyPoll || signal.aborted || ownerClosing) return;
+      const task = runInBackground(async () => {
+        for (const company of companies.usedCompanies()) {
+          const items = await companies.replies(company).catch(() => []);
+          if (signal.aborted || ownerClosing) return;
+          if (!items.length) continue;
+          pi.sendMessage({ customType: MESSAGE_TYPE,
+            content: items.map(item => formatInboxItem(item, undefined, companyOf(company)?.label)).join("\n\n"),
+            display: true }, { deliverAs: "followUp", triggerTurn: true });
+        }
+      });
+      companyReplyPoll = task;
+      const clear = () => { if (companyReplyPoll === task) companyReplyPoll = undefined; };
+      void task.then(clear, clear);
+    }, 30_000);
+    companyReplyTimer.unref?.();
+  }
+
   let registered = false;
   let presence: Presence | undefined;
   let releasePoll: ReturnType<typeof setInterval> | undefined;
@@ -1349,6 +1379,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       selfHandle: () => selfHandle,
       megamindLabel: () => inboxLabel(),
       disabled: () => megamindDisabled(),
+      companies,
     });
   }
 
@@ -1392,6 +1423,13 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // Auto-ativação: config presente e credencial legível bastam.
   pi.on("session_start", async (_event, ctx) => {
     const lifetime = lifecycle.signal;
+    if (megamindProfile().id === "personal") {
+      if (ctx.hasUI) await loadRender();
+      if (lifetime.aborted) return;
+      registerTools();
+      startCompanyReplies(ctx);
+      return;
+    }
     if (ctx.hasUI) {
       const notice = () => checkReleaseNotice((message) => ctx.ui.notify(message, "info"));
       void notice();
@@ -1427,6 +1465,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (lifetime.aborted) return;
     shared[resultAuthorityKey] = resultAuthority;
     activate(ctx);
+    startCompanyReplies(ctx);
   });
 
   function confirmInboxInsertion(ctx: ExtensionContext | undefined): boolean {
@@ -1481,8 +1520,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     lifecycle.abort();
     authWork.abort();
     stopTimers();
+    if (companyReplyTimer !== undefined) clearInterval(companyReplyTimer);
+    companyReplyTimer = undefined;
+    companyReplyContext = undefined;
     inbox.reset();
-    await Promise.allSettled([...background]);
+    await Promise.allSettled([...background, companies.close()]);
     if (sendBye) {
       const summary = [
         currentNote() || "sessão encerrada",
@@ -1524,6 +1566,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   pi.registerCommand("megamind", {
     description: `Estado do ${megamindName()} nesta sessão (presença, conexão, pedidos e pares conhecidos)`,
     handler: async (args, ctx) => {
+      if (megamindProfile().id === "personal") {
+        ctx.ui.notify("Megamind: personal pane. No company presence or SSH; use company on tools to disambiguate.", "info");
+        return;
+      }
       if (megamindDisabled()) {
         if (ctx.hasUI) ctx.ui.notify(MEGAMIND_OFF, "info");
         return;

@@ -105,7 +105,7 @@ export function itemOf(entry: unknown): CoreItem | undefined {
     ...(label ? { label } : {}),
     ...(session ? { session_id: session } : {}),
   };
-  const metadata = { ...optional(entry, "created_at"), ...optional(entry, "from_owner_id"), ...optional(entry, "from_via"), ...optional(entry, "expires_at"), ...parseAttachments(entry.attachments),
+  const metadata = { ...optional(entry, "created_at"), ...optional(entry, "reply_to"), ...optional(entry, "from_owner_id"), ...optional(entry, "from_via"), ...optional(entry, "expires_at"), ...parseAttachments(entry.attachments),
     ...(entry.body_placeholder === true ? { body_placeholder: true } : {}),
     ...(typeof entry.explicit === "boolean" ? { explicit: entry.explicit } : {}) };
   if (kind === "message" || kind === "chat" || kind === "channel") {
@@ -288,9 +288,9 @@ export class CoreV5 implements MegamindCore {
 
   async send(session_id: string, args: SendArgs, signal?: AbortSignal): Promise<CoreSent> {
     const target = targetOf(args.to, this.group, this.alias);
-    const hold = args.to.trim().startsWith("@") && this.features.has("held_delivery");
+    const hold = (args.hold_without_session || args.to.trim().startsWith("@")) && this.features.has("held_delivery");
     const request_id = args.request_id ?? randomUUID();
-    if (args.ask) {
+    if (args.ask && !args.hold_without_session) {
       if (target.kind === "channel") throw new CoreError("invalid_request: a channel cannot answer a request", "invalid_request");
       const project_id = await requestProject(args.ask.project_id, signal);
       const created = requireOk(TOOL.requestCreate, await toolCall(TOOL.requestCreate, {
@@ -306,6 +306,7 @@ export class CoreV5 implements MegamindCore {
     if (hold) {
       const sent = requireOk(TOOL.conversation, await toolCall(TOOL.conversation, {
         session_id, to: args.to.trim(), body: args.body, request_id, hold_when_offline: true,
+        ...(args.ask ? { ask: { title: args.ask.title } } : {}),
       }, signal));
       return { ...this.idOf(sent), to: { kind: "person", label: args.to.trim() }, woke: [], held: false };
     }

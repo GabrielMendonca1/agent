@@ -17,7 +17,7 @@ const COMPANY_LIST = [
 ] as const;
 
 export type MegamindCompanyId = (typeof COMPANY_LIST)[number]["id"];
-export type MegamindProfileId = MegamindCompanyId | "none" | "custom";
+export type MegamindProfileId = MegamindCompanyId | "none" | "personal" | "custom";
 
 export type MegamindCompany = {
   id: MegamindCompanyId;
@@ -71,7 +71,7 @@ export function defaultConfigPath(home = homedir()): string {
 }
 
 /** Config do enrollment desta empresa; a env dela a move, como no app. */
-function companyConfigPath(company: MegamindCompany, env: NodeJS.ProcessEnv | Record<string, string | undefined>, home: string): string {
+export function companyConfigPath(company: MegamindCompany, env: NodeJS.ProcessEnv | Record<string, string | undefined>, home: string): string {
   const declared = ((company.env ? env[company.env] : undefined) ?? "").trim();
   return declared ? absolute(declared, home) : join(home, ".config", company.dir, "config.json");
 }
@@ -103,7 +103,9 @@ function inside(path: string, directory: string): boolean {
  * também (teste, HOME alternativo): é ela que o setup cria por empresa.
  */
 export function megamindProfile(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env, home = homedir()): MegamindProfile {
-  const raw = (env.ARCA_MEGAMIND_CONFIG ?? "").trim();
+  const selection = env.MEGAMIND_CONFIG?.trim();
+  const raw = (selection || env.ARCA_MEGAMIND_CONFIG || "").trim();
+  if (raw.toLowerCase() === "personal") return { id: "personal", label: "Personal" };
   if (raw.toLowerCase() === MEGAMIND_NONE) return { id: "none" };
   if (!raw) {
     for (const company of COMPANIES) {

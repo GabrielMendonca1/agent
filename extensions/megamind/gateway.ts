@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { URL } from "node:url";
 import { eventsUrl, FIELD } from "./contract.ts";
-import { defaultConfigPath, megamindName, megamindProfile } from "./profile.ts";
+import { companyConfigPath, companyOf, defaultConfigPath, megamindName, megamindProfile, type MegamindCompanyId } from "./profile.ts";
 
 const PROTOCOL = "2025-03-26";
 const TIMEOUT_MS = 15_000;
@@ -152,7 +152,12 @@ export function assertSafeUrl(value: string): URL {
 
 // The identity object changes even when a previously observed account or hub returns.
 export type AuthContext = Readonly<{ company: string; configPath: string; endpoint: string; credentialHash: string }>;
-let observedAuth: AuthContext | undefined;
+const observedAuth = new Map<string, AuthContext>();
+const companyScope = new AsyncLocalStorage<MegamindCompanyId>();
+export const gatewayScope = () => companyScope.getStore() ?? "default";
+export function withGatewayCompany<T>(company: MegamindCompanyId, run: () => T): T {
+  return companyScope.run(company, run);
+}
 const sessionSignal = new AsyncLocalStorage<AbortSignal>();
 
 export function withGatewayLifetime<T>(signal: AbortSignal, run: () => T): T {
@@ -164,19 +169,24 @@ const authObservation = new AsyncLocalStorage<Set<AuthContext>>();
 
 async function loadAuth() {
   const profile = megamindProfile();
-  const path = resolve(profile.configPath ?? defaultConfigPath());
+  const scope = gatewayScope();
+  const company = scope === "default" ? undefined : companyOf(scope);
+  const path = resolve(company && company.id !== profile.id
+    ? companyConfigPath(company, process.env, homedir()) : profile.configPath ?? defaultConfigPath());
+  const id = company?.id ?? profile.id;
   try {
-    const config = await readMetadata(path, profile.id === "none");
+    const config = await readMetadata(path, profile.id === "none" || (!company && profile.id === "personal"));
     const endpoint = assertSafeUrl(config.endpoint).href;
     const bearer = await token(config.tokenFile);
     const credentialHash = createHash("sha256").update(bearer).digest("hex");
-    if (observedAuth?.company !== profile.id || observedAuth.configPath !== path
-      || observedAuth.endpoint !== endpoint || observedAuth.credentialHash !== credentialHash) {
-      observedAuth = { company: profile.id, configPath: path, endpoint, credentialHash };
+    let context = observedAuth.get(scope);
+    if (context?.company !== id || context.configPath !== path || context.endpoint !== endpoint || context.credentialHash !== credentialHash) {
+      context = { company: id, configPath: path, endpoint, credentialHash };
+      observedAuth.set(scope, context);
     }
-    return { endpoint, bearer, context: observedAuth, eventsEndpoint: config.eventsUrl };
+    return { endpoint, bearer, context, eventsEndpoint: config.eventsUrl };
   } catch (error) {
-    observedAuth = undefined;
+    observedAuth.delete(scope);
     throw error;
   }
 }
@@ -186,7 +196,7 @@ export async function currentAuthContext(): Promise<AuthContext | undefined> {
 }
 
 export function isCurrentAuth(context: AuthContext): boolean {
-  return context === observedAuth;
+  return context === observedAuth.get(gatewayScope());
 }
 
 /** Observe the exact auth used by the RPCs, not a separate preflight snapshot. */

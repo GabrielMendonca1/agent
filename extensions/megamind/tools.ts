@@ -2,9 +2,11 @@ import { coreErrorMessage } from "./error-message.ts";
 // As tools do Megamind que o modelo enxerga (contrato v6, §"Ferramentas do
 // agente"). Só validação e formatação: presença e transporte ficam no
 // `index.ts`, que entra por `ToolDeps`; o endereço quem resolve é o servidor.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { auditCrossCompany, CompanyRoutingError, NO_REPLIES, type CompanyRoute, type CompanyRouting, type CompanySender } from "./company-routing.ts";
 import { CatalogUnavailableError, listProjects } from "./catalog.ts";
 import { LIMITS, REPLY_STATUS, SESSION_UUID, chatGroup } from "./contract.ts";
 import {
@@ -19,9 +21,9 @@ import {
 } from "./core.ts";
 import { attachmentDir, chatChannelOf, DownloadDirectoryError, downloadFiles, inboxDir, MAX_FILES, MAX_FILE_BYTES, resolveFiles, uploadChat } from "./attachments.ts";
 import { localityOf, localMark } from "./devices.ts";
-import { GatewayPreSendError, GatewayCallError, withGatewayAuth, MEGAMIND_OFF, object, redactBearer, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
+import { GatewayPreSendError, GatewayCallError, withGatewayAuth, withGatewayCompany, MEGAMIND_OFF, object, redactBearer, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
 import { LocalError, type LocalIssue } from "./local-error.ts";
-import { megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
+import { companyOf, megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
 import type { RenderTheme } from "./render.ts";
 import {
   formatInboxItem,
@@ -83,6 +85,7 @@ export type ToolDeps = {
   megamindLabel?: () => string | undefined;
   /** `ARCA_MEGAMIND_CONFIG=none`: as tools existem, mas recusam sem tocar a rede. */
   disabled?: () => boolean;
+  companies?: CompanyRouting;
 };
 
 /** Nota da presença: uma linha, curta, sem colchete (o cabeçalho é do servidor). */
@@ -226,6 +229,7 @@ function formatLocalError(issue: LocalIssue): string {
 
 /** Recusa do servidor em texto de agente; `conflict` pode trazer candidatos. */
 export function formatCoreError(error: unknown, profile: MegamindProfile = megamindProfile()): string {
+  if (error instanceof CompanyRoutingError) return error.message;
   if (error instanceof LocalError) return formatLocalError(error.issue);
   if (error instanceof GatewayCallError) return error.message;
   if (!(error instanceof CoreError)) return coreErrorMessage(undefined);
@@ -296,8 +300,8 @@ export type SendResult = { ok: boolean; safeToFallback?: boolean; text: string; 
 type LocalSender = { peers(): { id: string; self?: boolean }[]; send(to: string, body: string): Promise<SendResult> };
 const localSenders = () => (globalThis as Record<symbol, unknown>)[Symbol.for("agent.peers.localSenders")] as Map<string, LocalSender> | undefined;
 
-export async function sendOnServer(core: MegamindCore, sessionId: string, to: string, body: string, signal?: AbortSignal): Promise<SendResult> {
-  const sent = await core.send(sessionId, { to, body }, signal);
+export async function sendOnServer(core: MegamindCore, sessionId: string, to: string, body: string, signal?: AbortSignal, holdWithoutSession = false): Promise<SendResult> {
+  const sent = await core.send(sessionId, { to, body, ...(holdWithoutSession ? { hold_without_session: true } : {}) }, signal);
   const target = sent.to ? destination(sent, true) : safeInline(to);
   return { ok: true, text: `message${sent.id ? ` ${safeInline(sent.id)}` : ""} to ${target}: ${receipt(sent.delivery)}`, id: sent.id, destination: target };
 }
@@ -343,11 +347,48 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
   const compact = (name: string) => compactRenderers(deps.render, name);
   // Projeto sem Megamind: as tools continuam visíveis (o modelo não fica
   // chamando o que não existe) e respondem só o motivo.
+  const profile = megamindProfile();
+  const scoped = new AsyncLocalStorage<CompanyRoute>();
+  const routeCore = (signal?: AbortSignal) => {
+    const route = scoped.getStore();
+    return route && deps.companies ? deps.companies.engine(route.company, signal) : deps.core();
+  };
   const registerTool: ExtensionAPI["registerTool"] = (tool) => {
-    tool = { ...tool, exposure: DIRECT_TOOLS.has(tool.name) ? "direct" : "deferred" };
+    const sending = tool.name === "megamind_send" || tool.name === "megamind_ask";
+    const execute = tool.execute;
+    const company = Type.Optional(Type.Union([Type.Literal("arca"), Type.Literal("omni")], {
+      description: "Company to use. In personal panes, omit it to look up @handle, #group or UUID across enrollments.",
+    }));
+    tool = { ...tool, exposure: DIRECT_TOOLS.has(tool.name) ? "direct" : "deferred",
+      description: `${tool.description} Optional company: arca or omni.${sending ? " Set confirm_cross_company only after the user explicitly confirms this send in this session." : ""}`,
+      parameters: Type.Object({ ...tool.parameters.properties, company, ...(sending ? {
+        confirm_cross_company: Type.Optional(Type.Boolean({ description: "Set true only after the user explicitly confirms this cross-company send in this session." })),
+      } : {}) }),
+      execute: async (id, params, signal, update, ctx) => {
+        const companies = deps.companies;
+        if (!companies) return execute(id, params, signal, update, ctx);
+        const args: JsonObject = object(params) ? params : {};
+        const read = tool.name === "megamind_read";
+        if (profile.id === "personal" && tool.name === "megamind_projects") return toolError("The company project catalog is unavailable in a personal pane.");
+        const run = () => execute(id, params, signal, update, ctx);
+        const inCompany = (route: CompanyRoute) => withGatewayCompany(route.company, () => scoped.run(route, run));
+        try {
+          if (profile.id === "personal" && args.company === undefined && (tool.name === "megamind_who" || (read && !args.with))) {
+            const ids = tool.name === "megamind_who" ? companies.configured() : companies.usedCompanies();
+            if (!ids.length) return read ? run() : toolError("not_found");
+            const results = await Promise.all(ids.map(async company => [company, await inCompany({ company })] as const));
+            return toolResult({ content: results.flatMap(([company, result]) => [{ type: "text", text: `Company: ${company}` }, ...result.content]), details: {} });
+          }
+          const target = oneLine(sending ? args.to : read ? args.with : undefined).trim();
+          const route = await companies.select(args.company, target, sending, args.confirm_cross_company === true, deps.core, signal);
+          if (!route) return run();
+          if (args.forward_of !== undefined) return toolError("forward_rejected: requests cannot be forwarded across companies");
+          return await inCompany(route);
+        } catch (error) { return toolError(formatCoreError(error, profile)); }
+      },
+    };
     pi.registerTool(deps.disabled?.() ? { ...tool, execute: async () => toolError(MEGAMIND_OFF) } : tool);
   };
-  const profile = megamindProfile();
   const noPresence = `${megamindName(profile)} has no presence in this session yet: wait for the Mainframe registration`;
   const group = `#${chatGroup(profile.id)}`;
   const owners = profile.label ? `the ${profile.label} partners` : "the partners";
@@ -363,9 +404,9 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     async execute(_id, params, signal) {
       const project = normalizeNote(object(params) ? params.project_id : undefined) || undefined;
       try {
-        const core = await deps.core();
+        const core = await routeCore(signal);
         const people = await core.who(project, signal);
-        const mine = deps.presence();
+        const mine = scoped.getStore() ? undefined : deps.presence();
         const head = mine
           ? `your session: ${mine.session_id} in project ${mine.project_id}${deps.selfHandle() ? ` (you are @${safeInline(deps.selfHandle())})` : ""}`
           : "this session has no presence";
@@ -497,7 +538,8 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     }),
     ...compact("megamind_send"),
     async execute(_id, params, signal, _onUpdate, ctx) {
-      const current = deps.presence();
+      const route = scoped.getStore();
+      const current = route ? undefined : deps.presence();
       const args: JsonObject = object(params) ? params : {};
       if (Object.hasOwn(args, "forward_of")) return forwardRequest(current, args, signal);
       const to = oneLine(args.to).trim();
@@ -507,7 +549,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       if (!body.trim() && paths.length === 0) return toolError("megamind_send: `body` is required");
       if (looksSecret(to, body)) return toolError(`megamind_send: the message ${SECRET_MSG}`);
       try {
-        const id = current?.session_id ?? deps.sessionId?.();
+        const id = route ? undefined : current?.session_id ?? deps.sessionId?.();
         const sender = id ? localSenders()?.get(id) : undefined;
         if (sender && !paths.length && !/^(?:[@#]|actor:|device:)/iu.test(to)) {
           const exact = sender.peers().find((peer) => !peer.self && peer.id.toLowerCase() === to.toLowerCase());
@@ -523,26 +565,43 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             if (!sent.safeToFallback) return toolError(sent.text);
           }
         }
-        if (!current) return toolError(noPresence);
-        const core = await deps.core();
+        if (!route && !current) return toolError(noPresence);
+        const core = await routeCore(signal);
+        let companySender: CompanySender | undefined;
+        const sendFrom = async () => {
+          if (!route) return current!.session_id;
+          companySender = await deps.companies!.sender(route.company, core, signal);
+          return companySender.id;
+        };
         if (paths.length > 0) {
-          const channel = chatChannelOf(to, core.group, group.slice(1));
+          const channel = chatChannelOf(to, core.group, route?.company ?? group.slice(1));
           if (!channel && !core.features?.has("session_attachments")) return toolError("megamind_send: this Mainframe does not support session or device attachments yet");
           const files = await resolveFiles(paths, ctx?.cwd ?? process.cwd(), core.features?.has("filename_runes"));
-          const post = () => uploadChat({ session_id: current.session_id, body: body.trim(), request_id: randomUUID(), files,
+          if (route && !core.features?.has("hidden_sessions")) return toolError(`Attachments require a hidden sender session.${NO_REPLIES}`);
+          if (route) await auditCrossCompany(route, to, Buffer.byteLength(body) + files.reduce((sum, file) => sum + file.size, 0));
+          const session_id = await sendFrom();
+          const post = () => uploadChat({ session_id, body: body.trim(), request_id: randomUUID(), files,
             ...(channel ? { channel } : { to }),
           }, signal);
           const posted = await (core.authContext ? withGatewayAuth(core.authContext, post) : post());
           const label = to;
           const names = files.map((file) => file.name).join(", ");
           const id = text(posted.id) ?? text(posted.message_id);
+          if (companySender) deps.companies!.track(companySender, id);
           return toolResult({
             content: [{ type: "text", text: `message${id ? ` ${safeInline(id)}` : ""} with ${files.length} file(s) (${names}) to ${label}: ${receipt(deliveryOf(posted).delivery)}` }],
             details: { to: label, body, files: files.map((file) => file.name), ...(id ? { id } : {}) },
           });
         }
-        const sent = await sendOnServer(core, current.session_id, to, body, signal);
-        return toolResult({ content: [{ type: "text", text: sent.text }], details: { to: sent.destination ?? to, body, ...(sent.id ? { id: sent.id } : {}) } });
+        if (route) await auditCrossCompany(route, to, Buffer.byteLength(body));
+        const session_id = await sendFrom();
+        const noReply = companySender?.hidden === false;
+        const sent = await sendOnServer(core, session_id, to, body, signal, noReply).catch((error: unknown) => {
+          if (noReply) throw new CompanyRoutingError(`No delivery confirmed without a sender session.${NO_REPLIES}`);
+          throw error;
+        });
+        if (companySender) deps.companies!.track(companySender, sent.id);
+        return toolResult({ content: [{ type: "text", text: sent.text + (noReply ? NO_REPLIES : "") }], details: { to: sent.destination ?? to, body, ...(sent.id ? { id: sent.id } : {}) } });
       } catch (error) {
         return toolError(formatCoreError(error, profile));
       }
@@ -563,6 +622,12 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       const args: JsonObject = object(params) ? params : {};
       const withWhom = oneLine(args.with).trim();
       try {
+        const company = scoped.getStore()?.company;
+        if (company || profile.id === "personal") {
+          if (withWhom) return toolError("This pane can only read replies to its own sends in that company.");
+          const items = company ? await deps.companies!.replies(company) : [];
+          return toolResult({ content: [{ type: "text", text: formatConversation(items, undefined, company && companyOf(company)?.label) }], details: { items: items.length } });
+        }
         if (!withWhom) {
           const items = await deps.readInbox();
           const authority = await deps.itemAuthority?.(items);
@@ -603,7 +668,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     }),
     ...compact("megamind_fetch"),
     async execute(_id, params, signal, _onUpdate, ctx) {
-      if (!deps.presence()) return toolError(noPresence);
+      if (scoped.getStore() || !deps.presence()) return toolError(noPresence);
       const args: JsonObject = object(params) ? params : {};
       const message_id = oneLine(args.message_id).trim();
       const names = [text(args.name), ...(Array.isArray(args.names) ? args.names.map(text) : [])]
@@ -637,8 +702,9 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     }),
     ...compact("megamind_ask"),
     async execute(_id, params, signal) {
-      const current = deps.presence();
-      if (!current) return toolError(noPresence);
+      const route = scoped.getStore();
+      const current = route ? undefined : deps.presence();
+      if (!route && !current) return toolError(noPresence);
       const args: JsonObject = object(params) ? params : {};
       const to = oneLine(args.to).trim();
       const title = outgoing(redactBearer(oneLine(args.title)), LIMITS.title).trim();
@@ -652,17 +718,22 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       if (!body.trim()) return toolError("megamind_ask: `body` is required");
       if (looksSecret(to, title, body, project_id ?? "")) return toolError(`megamind_ask: the request ${SECRET_MSG}`);
       try {
-        const core = await deps.core();
-        const sent = await core.send(current.session_id, {
+        const core = await routeCore(signal);
+        if (route) await auditCrossCompany(route, to, Buffer.byteLength(body) + Buffer.byteLength(title));
+        const sender = route ? await deps.companies!.sender(route.company, core, signal) : undefined;
+        const noReply = sender?.hidden === false;
+        const sent = await core.send(sender?.id ?? current!.session_id, {
+          ...(noReply ? { hold_without_session: true } : {}),
           to,
           body,
           ask: { title, ...(project_id ? { project_id } : {}) },
         }, signal);
+        if (sender) deps.companies!.track(sender, sent.id);
         const tracked = sent.id ? `request ${sent.id}` : "request";
         return toolResult({
           content: [{
             type: "text",
-            text: `${tracked} to ${destination(sent, true)}: ${receipt(sent.delivery)}`,
+            text: `${tracked} to ${destination(sent, true)}: ${receipt(sent.delivery)}${noReply ? NO_REPLIES : ""}`,
           }],
           details: { to: destination(sent), title, ...(sent.id ? { id: sent.id } : {}) },
         });
@@ -683,7 +754,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     }),
     ...compact("megamind_reply"),
     async execute(_id, params, signal) {
-      const current = deps.presence();
+      const current = scoped.getStore() ? undefined : deps.presence();
       if (!current) return toolError(noPresence);
       const args: JsonObject = object(params) ? params : {};
       const id = oneLine(args.id).trim();
