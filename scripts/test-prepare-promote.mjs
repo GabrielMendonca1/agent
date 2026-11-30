@@ -74,6 +74,7 @@ export function prepareAgentArtifact({ sourceRoot, store, piRoot }) {
 		mkdirSync(ipython, { recursive: true });
 		writeFileSync(join(ipython, "index.ts"), "// old ipython extension\\n");
 	}
+	mkdirSync(join(artifactRoot, "agent", "skills"), { recursive: true });
 	const manifestPath = join(artifactRoot, "manifest.json");
 	writeFileSync(manifestPath, JSON.stringify({ version: 3, artifactId, piRoot: resolve(piRoot), platform: process.platform }, null, 2));
 	return { artifactId, artifactRoot, piRoot: resolve(piRoot), manifestPath };
@@ -121,18 +122,19 @@ function writeSettings(agentDir, settings) {
 	writeFileSync(settingsFile(agentDir), \`\${JSON.stringify(settings, null, 2)}\\n\`);
 }
 const entryOf = (agentRoot) => join(agentRoot, "extensions", "agent", "agent-demo", "index.ts");
-export function planAgentResources({ agentRoot, agentDir, homeDir }) {
+export function planAgentResources(options) {
+	const { agentRoot, agentDir, homeDir } = options;
 	if (!agentRoot || !agentDir || !homeDir) throw new Error("stub: missing argument");
 	if (!existsSync(agentRoot)) throw new Error("stub: agentRoot is absent");
-	if (real) return real.planAgentResources({ agentRoot, agentDir, homeDir });
+	if (real) return real.planAgentResources(options);
 	return { version: PLAN_VERSION, agentRoot, agentDir, homeDir, report: { extensions: [entryOf(agentRoot)], blocking: [], limitations: [] } };
 }
-export function applyAgentResources({ plan, backupDir }) {
+export function applyAgentResources({ plan, backupDir, replaceReceipt }) {
 	if (plan?.version !== PLAN_VERSION) throw new Error("stub: plan of another version");
 	mkdirSync(backupDir, { recursive: true });
 	if (fault() === "apply") throw new Error("stub: resource apply failed before writing anything");
 	if (real) {
-		const applied = real.applyAgentResources({ plan, backupDir });
+		const applied = real.applyAgentResources({ plan, backupDir, replaceReceipt });
 		if (fault() === "no-receipt") return { report: {} };
 		return applied;
 	}
@@ -152,9 +154,9 @@ export function applyAgentResources({ plan, backupDir }) {
 	if (fault() === "no-receipt") return { report: {} };
 	return { receiptPath, report: { registry, entry } };
 }
-export function rollbackAgentResources({ receiptPath }) {
+export function rollbackAgentResources({ receiptPath, switchTo }) {
 	if (fault() === "rollback") throw new Error("stub: resource rollback failed");
-	if (real) return real.rollbackAgentResources({ receiptPath });
+	if (real) return real.rollbackAgentResources({ receiptPath, switchTo });
 	if (!existsSync(receiptPath)) return { removed: [], conflicts: [], report: { removed: 0 } };
 	const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
 	// Conflito: o helper devolve sucesso parcial e o updater tem de tratar como erro.
@@ -691,14 +693,51 @@ export function rollbackAgentResources({ receiptPath }) {
 		assert.ok(entriesOf(h.home).includes("~/personal/own.ts"), `${label}: personal entry was dropped`);
 
 		assert.ok(existsSync(join(agentRootOf(f.store, first.artifactId), "extensions", "agent", "ipython", "index.ts")));
+		const settingsPath = join(agentDirOf(h.home), "settings.json");
+		const dead = join(root, "dead-temp", "index.ts");
+		const disable = (id) => `-${join(agentRootOf(f.store, id), "extensions", "agent", "ipython")}`;
+		const skillRoot = (id) => join(agentRootOf(f.store, id), "skills");
+		if (real) {
+			// The installed v0.5.x receipt has no explicit additions; it has the v1 report and CAS.
+			const receipt = load(first.resourceReceipt);
+			for (const entry of receipt.settings) delete entry.added;
+			json(first.resourceReceipt, receipt);
+			personal.extensions.push("~/personal/extra.ts", "~/removed-release/agent-demo", "-unrelated-user-extension", disable(first.artifactId));
+			personal.skills = ["~/personal/extra-skills"]; // Also remove the original personal entry.
+			personal.warnings = { anthropicExtraUsage: true };
+			const edited = settingsOf(h.home);
+			edited.extensions.push(...personal.extensions.slice(1), dead);
+			edited.skills = [skillRoot(first.artifactId), ...personal.skills];
+			edited.warnings = personal.warnings;
+			json(settingsPath, edited);
+		}
 		writeFileSync(join(fixture, "agent-input"), "without-ipython");
 		const next = prepareSibling(f, `${label}-next`);
-		const promotion = cliWith(f.store, ["--promote", `${label}-next`, "--adopt-launcher"], hostEnv);
+		const promoteArgs = ["--promote", `${label}-next`, "--adopt-launcher"];
+		if (real) {
+			const oldSettings = readFileSync(settingsPath, "utf8");
+			const oldReceipt = readFileSync(first.resourceReceipt, "utf8");
+			const failed = cliWith(f.store, promoteArgs, { ...hostEnv, AGENT_TEST_FAIL: "config" }, false);
+			assert.match(failed.stderr, /resource registrations .* were restored/);
+			assert.equal(realpathSync(join(f.store, "current")), f.release);
+			assert.equal(readFileSync(settingsPath, "utf8"), oldSettings);
+			assert.equal(readFileSync(first.resourceReceipt, "utf8"), oldReceipt);
+		}
+		const promotion = cliWith(f.store, promoteArgs, hostEnv);
 		assert.match(promotion.stdout, /resource registrations switched to/);
 		const after = agentConfig(f.store);
 		assert.notEqual(after.artifactId, first.artifactId);
 		assert.ok(!existsSync(join(agentRootOf(f.store, after.artifactId), "extensions", "agent", "ipython")));
-		if (real) assert.ok(entriesOf(h.home).includes("-extensions/ipython/index.ts"));
+		if (real) {
+			assert.match(promotion.stderr, /warnings\.anthropicExtraUsage: .*preservada/);
+			assert.ok(entriesOf(h.home).includes("-extensions/ipython/index.ts"));
+			assert.ok(entriesOf(h.home).includes(disable(after.artifactId)));
+			assert.ok(entriesOf(h.home).includes("-unrelated-user-extension"));
+			assert.ok(entriesOf(h.home).includes("~/personal/extra.ts"));
+			assert.ok(!entriesOf(h.home).includes(dead));
+			assert.deepEqual(settingsOf(h.home).skills, [...personal.skills, skillRoot(after.artifactId)]);
+			assert.deepEqual(settingsOf(h.home).warnings, personal.warnings);
+		}
 		assert.equal(after.piRoot, join(realpathSync(next), "lib", "node_modules", "fixture-pi"));
 		// Par único: só os caminhos de N2 estão carregados, nenhum de N1 sobrou.
 		assert.ok(loadsDemo(h.home, f.store, after.artifactId), `${label}: N2 path is not registered`);
@@ -719,7 +758,11 @@ export function rollbackAgentResources({ receiptPath }) {
 		assert.ok(loadsDemo(h.home, f.store, first.artifactId), `${label}: rollback did not relink N1`);
 		assert.deepEqual(mentions(h.home, after.artifactId), [], `${label}: N2 paths survived the rollback`);
 
-		// Opt-out: devolve o settings pessoal ORIGINAL (nenhuma cópia nova, nenhum resto de N1/N2).
+		if (real) {
+			assert.ok(entriesOf(h.home).includes(disable(first.artifactId)));
+			assert.deepEqual(settingsOf(h.home).skills, [...personal.skills, skillRoot(first.artifactId)]);
+		}
+		// Opt-out: restaura a base pessoal editada, sem nenhuma adição gerenciada.
 		cliWith(f.store, ["--agent-disable"], hostEnv);
 		assert.deepEqual(settingsOf(h.home), personal, `${label}: disable did not restore the original settings`);
 		if (real) assert.ok(existsSync(personalIpython));

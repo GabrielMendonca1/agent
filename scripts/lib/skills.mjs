@@ -15,6 +15,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync,
 import { join, resolve, sep } from "node:path";
 
 export const SKILLS_DIR = "skills";
+export const registeredSkillsPath = (root) => resolve(root, SKILLS_DIR);
 const ignored = new Set([".DS_Store", "node_modules"]);
 
 /** Nomes das skills (diretórios com SKILL.md) diretamente sob `dir`; segue links. */
@@ -62,7 +63,7 @@ export function syncAgentSkills({
 }) {
 	const source = join(sourceRoot, SKILLS_DIR);
 	const names = skillNames(source);
-	const target = join(store, SKILLS_DIR);
+	const target = registeredSkillsPath(store);
 	// `register: false` (Agent): só atualiza uma cópia que já existe; o registro é do recibo de recursos.
 	if (!register && !existsSync(target)) return { installed: [], skipped: [], settingsUpdated: false };
 	// O app Megamind liga as skills padrão em ~/.agents/skills para o Claude/Codex apontando para
@@ -98,7 +99,7 @@ export function syncAgentSkills({
 	rmSync(target, { recursive: true, force: true });
 	renameSync(temporary, target);
 
-	const settingsUpdated = register ? ensureSettingsEntry(join(agentDir, "settings.json"), resolve(target), warn) : false;
+	const settingsUpdated = register ? ensureSettingsEntry(join(agentDir, "settings.json"), target, warn) : false;
 	log(`Skills padrão do Agent: ${installed.length ? installed.join(", ") : "nenhuma"} (${target})`);
 	return { installed, skipped, settingsUpdated };
 }
