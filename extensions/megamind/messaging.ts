@@ -317,10 +317,15 @@ export class Inbox {
     return true;
   }
 
+  get pollBlocked(): boolean {
+    return this.full || (!this.deps.followUp && this.delivering !== undefined)
+      || (this.cursor !== undefined && (this.queue.length > 0 || this.parkedCount > 0));
+  }
+
   /** Lê a caixa; nunca lança (erro vira aviso do chamador). */
   poll(session_id: string, at: number): Promise<void> {
     if (this.polling) return this.polling.done;
-    if (this.full || (!this.deps.followUp && this.delivering) || (this.cursor !== undefined && (this.queue.length > 0 || this.parkedCount > 0))) return Promise.resolve();
+    if (this.pollBlocked) return Promise.resolve();
     this.polledAt = at;
     const limit = INBOX_QUEUE_MAX - this.queue.length;
     const poll = { done: Promise.resolve().then(() => this.pollOnce(session_id, limit, poll)) };
@@ -366,6 +371,7 @@ export class Inbox {
       if (this.deps.acknowledges) this.prune(live);
     } catch (error) {
       if (this.polling === poll) this.deps.warn(error);
+
     } finally {
       if (this.polling === poll) this.polling = undefined;
     }

@@ -22,6 +22,7 @@ export const TOOL = {
   requestsList: "requests_list",
   inbox: "inbox",
   acknowledge: "acknowledge",
+  commandResult: "command_result",
   handoff: "handoff",
   prioritiesList: "priorities_list",
   chatPost: "chat_post",

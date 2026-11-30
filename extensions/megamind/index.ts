@@ -1,3 +1,5 @@
+import { selfBirth } from "./process-identity.ts";
+import { buildTranscript } from "./transcript.ts";
 import { coreErrorMessage } from "./error-message.ts";
 import { attachmentDir, downloadFiles, inboxDir, MAX_TOTAL_BYTES, sessionTempDir, type InboxImage } from "./attachments.ts";
 import { checkReleaseNotice } from "./release-notice.ts";
@@ -10,6 +12,9 @@ import {
   resetCore,
   CoreError,
   resolveCore,
+  parseControls,
+  type CommandResult,
+  type ControlItem,
   type CoreHello,
   type CoreItem,
   type CorePerson,
@@ -230,6 +235,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let inboxPin: boolean | undefined;
   let reportedPin = false;
   let inboxPresenceSupported = false;
+  let ownerClosing = false;
+  const reportedTranscripts = new Set<string>();
+  let controlPeek: Promise<void> | undefined;
+  let lastControlPeekAt = -Infinity;
   const INBOX_PIN_ENTRY = "megamind-inbox-pin";
   let resolving = false;
   /** Pares já avisados por interseção de arquivos nesta sessão. */
@@ -351,6 +360,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       coreVersion = undefined;
       acknowledges = false;
       inbox.reset(); // Do not send old cursors or pending acknowledgments to the new hub.
+      reportedTranscripts.clear();
       inboxTemp = undefined;
       inboxRequests.clear();
       openRequests.clear();
@@ -413,6 +423,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   /** Estado por sessão num lugar só: o shutdown devolve tudo isto ao zero. */
   function freshSession(): void {
     sshTask = undefined;
+    ownerClosing = false;
+    controlPeek = undefined;
+    lastControlPeekAt = -Infinity;
+    reportedTranscripts.clear();
     dropPresence();
     inbox.reset();
     inboxTemp = undefined;
@@ -457,6 +471,57 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     warnOnce("messaging", `${megamindName()} messaging failed: ${warningMessage(error)}`);
   }
 
+  async function handleControls(engine: MegamindCore, id: string, controls: ControlItem[]): Promise<void> {
+    const proof = ownerProof, ctx = priorityContext, current = presence;
+
+    const generation = epoch;
+    if (!proof || !ctx || current?.session_id !== id || ctx.sessionManager.getSessionId() !== id
+      || engine.authContext !== proof.context || !await validOwnerProof(proof)) return;
+    const sameSession = () => active && epoch === generation && presence === current && isCurrentAuth(proof.context);
+    const trusted = controls.filter((item) => hasAuthority(proof, item.from_via, item.from_owner_id));
+    // Close is not queued behind a transcript or a model turn.
+    const close = trusted.find((item) => item.action === "close");
+    const rpc = (name: string, args: Record<string, unknown>, signal: AbortSignal) =>
+      withGatewayAuth(proof.context, () => checkedToolCall(name, args, signal));
+    const ack = (item: ControlItem, signal: AbortSignal) => rpc(TOOL.acknowledge, { session_id: id, ids: [item.id] }, signal);
+    const report = (result: CommandResult, signal: AbortSignal) => rpc(TOOL.commandResult, result, signal);
+    if (close && sameSession() && !ownerClosing) {
+      ownerClosing = true;
+      stopTimers();
+      ctx.abort();
+      const signal = AbortSignal.timeout(BYE_TIMEOUT_MS);
+      try {
+        await engine.bye(id, { summary: "Session closed by owner" }, signal);
+      } catch { /* the server already closed the session */ }
+      // The SDK may exit immediately when idle. Finish the wire operations first.
+      if (sameSession()) {
+        try { await ack(close, AbortSignal.timeout(BYE_TIMEOUT_MS)); } catch { /* best effort */ }
+      }
+      if (sameSession()) {
+        try { await report({ command_id: close.command_id, ok: true }, AbortSignal.timeout(BYE_TIMEOUT_MS)); } catch { /* best effort */ }
+      }
+      if (active && epoch === generation) ctx.shutdown();
+      return;
+    }
+    for (const item of trusted) {
+      if (item.action !== "transcript" || ownerClosing || !sameSession()) continue;
+      if (!reportedTranscripts.has(item.command_id)) {
+        let result: CommandResult;
+        try {
+          result = { command_id: item.command_id, ok: true,
+            transcript: buildTranscript(ctx.sessionManager.getBranch(), item.limit, item.since) };
+        } catch {
+          result = { command_id: item.command_id, ok: false };
+        }
+        await report(result, AbortSignal.timeout(BYE_TIMEOUT_MS));
+        if (!sameSession()) return;
+        reportedTranscripts.add(item.command_id);
+        if (reportedTranscripts.size > 500) reportedTranscripts.delete(reportedTranscripts.values().next().value!);
+      }
+      await ack(item, AbortSignal.timeout(BYE_TIMEOUT_MS));
+    }
+  }
+
   const inbox = new Inbox({
     now,
     deliveryTimeoutMs: options.inboxDeliveryTimeoutMs,
@@ -470,7 +535,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const engine = await core(undefined, true);
       lifetime.throwIfAborted();
       if (reconnectingAuth || (before && before !== discoveryAuth)) throw new GatewayCallError("Megamind is reconnecting.");
-      return readScoped(() => engine.readInbox ? engine.readInbox(session_id, cursor, limit) : engine.read(session_id, {}));
+      const batch = await readScoped(() => engine.readInbox ? engine.readInbox(session_id, cursor, limit) : engine.read(session_id, {}));
+      if (Array.isArray(batch)) return batch;
+      if (batch.controls?.length) await handleControls(engine, session_id, batch.controls);
+      if (ownerClosing) return [];
+      return batch.cursor === undefined ? batch.items : batch;
     },
     ack: (session_id, ids) => runInBackground(async () => {
       const lifetime = lifecycle.signal;
@@ -598,7 +667,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   /** `megamind_read` sem `with`: lê a caixa agora e entrega tudo de uma vez. */
   async function readInbox(): Promise<CoreItem[]> {
     const current = presence;
-    if (!active) return [];
+    if (!active || ownerClosing) return [];
     if (!current) return inbox.takeParked();
     await inbox.poll(current.session_id, now());
     if (!active) return [];
@@ -639,7 +708,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // Pi only receives the batch once idle; the extension owns it until insertion.
   function deliverNext() {
     clearInboxWake();
-    if (!active || !presence) return;
+    if (ownerClosing || !active || !presence) return;
     const current = presence;
     reconcileInboxReservation();
     paintInboxStatus();
@@ -655,8 +724,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** Leitura antecipada da inbox (evento SSE ou sessão ociosa), com intervalo mínimo de 5 s. */
   function pollSoon() {
-    if (!active || !presence) return;
-    const since = now() - inbox.lastPollAt;
+    if (ownerClosing || !active || !presence) return;
+    const since = now() - Math.max(inbox.lastPollAt, lastControlPeekAt);
     if (since < INBOX_MIN_INTERVAL_MS) {
       // Dica recente demais: agenda em vez de descartar (senão o evento SSE
       // esperaria o tick de 60 s).
@@ -672,7 +741,24 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     void runInBackground(async () => {
       const generation = epoch;
       const auth = discoveryAuth;
-      await inbox.poll(current.session_id, now());
+      if (inbox.pollBlocked && auth && ownerProof?.context === auth) {
+        if (!controlPeek) {
+          // Cursor delivery cannot advance while a model message is pending. Peek
+          // without confirming any of those messages so close can interrupt a turn.
+          const peek = (async () => {
+            const engine = await core(undefined, true);
+            if (!engine.features?.has("operator_grants") || epoch !== generation || presence !== current || discoveryAuth !== auth) return;
+            lastControlPeekAt = now();
+            const result = await withGatewayAuth(auth, () => checkedToolCall(TOOL.inbox, { session_id: current.session_id }));
+            await handleControls(engine, current.session_id, parseControls(resultRecord(result), engine.features));
+          })();
+          controlPeek = peek;
+          try { await peek; } finally { if (controlPeek === peek) controlPeek = undefined; }
+        }
+      } else {
+        await controlPeek;
+        if (active && !ownerClosing && epoch === generation && presence === current) await inbox.poll(current.session_id, now());
+      }
       if (active && epoch === generation && presence === current && discoveryAuth === auth) deliverNext();
     });
   }
@@ -791,7 +877,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   async function sayHello(current: Presence, options: { idle?: boolean } = {}): Promise<CoreHello> {
     const revision = ++helloRevision;
     const generation = epoch;
-    const canUpdateProof = () => revision === helloRevision && generation === epoch;
+    const canUpdateProof = () => !ownerClosing && revision === helloRevision && generation === epoch;
     try {
       const engine = await core();
       if (!canUpdateProof()) throw new GatewayCallError("Megamind session changed.");
@@ -799,8 +885,14 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         try {
           if (!canUpdateProof() || engine.authContext !== discoveryAuth) throw new GatewayCallError("Megamind session or enrollment changed.");
           const { last_input_at, inbox_pin, ...base } = args;
-          const sent = inboxPresenceSupported ? { ...base, ...(last_input_at ? { last_input_at } : {}),
-            ...(inbox_pin !== undefined ? { inbox_pin } : {}) } : base;
+          const openId = engine.features?.has("device_commands") ? process.env.MEGAMIND_OPEN_COMMAND_ID?.trim() : undefined;
+          const birth = engine.features?.has("inbox_presence") ? await selfBirth() : undefined;
+          if (!canUpdateProof()) throw new GatewayCallError("Megamind session changed.");
+          const sent = { ...base, ...(openId ? { open_command_id: openId } : {}),
+            ...(birth ? { pid: process.pid, pid_birth: birth } : {}),
+            ...(inboxPresenceSupported && last_input_at ? { last_input_at } : {}),
+            ...(inboxPresenceSupported && inbox_pin !== undefined ? { inbox_pin } : {}),
+          };
           const { result: hello, context } = await observeAuth(() => engine.hello(sent));
           // A config/token change may not have been observed by any other RPC yet.
           if (!context || await currentAuthContext() !== context || discoveryAuth !== context || !canUpdateProof()) {
@@ -1122,7 +1214,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   }
 
   async function tick() {
-    if (!active || !presence) return;
+    if (ownerClosing || !active || !presence) return;
     const generation = epoch;
     const current = presence;
     // O heartbeat marca ociosidade; a leitura tem seu próprio timer.
@@ -1381,7 +1473,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // servidor se sobrou pedido de colega em atendimento.
     const reason = text(object(event) ? event.reason : undefined);
     const closing = reason === undefined || reason === "quit" || openRequests.size > 0;
-    const sendBye = active && presence && closing;
+    const sendBye = active && presence && closing && !ownerClosing;
     active = false;
     if (sessionId && serverSenders.get(sessionId) === serverSend) serverSenders.delete(sessionId);
     if (shared[resultAuthorityKey] === resultAuthority) delete shared[resultAuthorityKey];

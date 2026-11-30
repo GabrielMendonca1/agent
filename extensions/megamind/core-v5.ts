@@ -8,6 +8,8 @@ import {
   CoreError,
   parseAttachments,
   parseFeatures,
+  parseControls,
+  type InboxBatch,
   enumField,
   REQUEST_ITEM_STATES,
   SESSION_HARNESSES,
@@ -362,6 +364,12 @@ export class CoreV5 implements MegamindCore {
     }
     const inbox = requireOk(TOOL.inbox, await toolCall(TOOL.inbox, { session_id }, signal));
     return resultList(inbox).map(itemOf).filter((item): item is CoreItem => item !== undefined);
+  }
+
+  async readInbox(session_id: string, _cursor: string, _limit: number, signal?: AbortSignal): Promise<InboxBatch> {
+    const result = requireOk(TOOL.inbox, await toolCall(TOOL.inbox, { session_id }, signal));
+    return { items: resultList(result).map(itemOf).filter((item): item is CoreItem => item !== undefined),
+      discarded: 0, controls: parseControls(resultRecord(result), this.features) };
   }
 
   async reply(session_id: string, args: ReplyArgs, signal?: AbortSignal): Promise<{ handoff?: string }> {

@@ -18,6 +18,8 @@ import {
   type AuthContext,
   object,
   optional,
+  resultList,
+
   resultRecord,
   text,
   toolCall,
@@ -100,11 +102,22 @@ export type CoreTarget = { kind?: string; label?: string; handle?: string; sessi
 export type DeliveryState = "live" | "queued" | "held";
 export type CoreSent = { delivery?: DeliveryState; id?: string; to?: CoreTarget; woke: Array<{ session_id: string; label?: string }>; held: boolean };
 
-export type HelloArgs = JsonObject & { session_id: string; project_id: string; harness: string; label: string; cwd?: string; last_input_at?: string; inbox_pin?: boolean };
+export type HelloArgs = JsonObject & { session_id: string; project_id: string; harness: string; label: string; cwd?: string; last_input_at?: string; inbox_pin?: boolean; open_command_id?: string; pid?: number; pid_birth?: string };
 export type AskArgs = { title: string; ttl_hours?: number; project_id?: string };
 export type SendArgs = { to: string; body: string; request_id?: string; to_session?: string; ask?: AskArgs; reply_to?: string };
 export type ReadArgs = { with?: string; since?: string; limit?: number };
-export type InboxBatch = { items: CoreItem[]; cursor: string; discarded: number; malformed?: string[] };
+export type InboxBatch = { items: CoreItem[]; cursor?: string; discarded: number; malformed?: string[]; controls?: ControlItem[] };
+export type ControlItem = {
+  id: string;
+  action: "close" | "transcript";
+  command_id: string;
+  from_owner_id?: string;
+  from_via?: string;
+  limit?: number;
+  since?: string;
+};
+export type TranscriptRow = { role: "user" | "assistant" | "toolCall" | "toolResult"; at: string; text: string };
+export type CommandResult = { command_id: string; ok: boolean; transcript?: TranscriptRow[] };
 export type ReplyArgs = { id: string; status: string; result?: string };
 
 /** Candidato de um endereço ambíguo (`conflict`, §endereço do contrato). */
@@ -220,6 +233,24 @@ export function parsePeople(value: unknown, sessionDevice = false): CorePerson[]
 const ITEM_KINDS: readonly string[] = INBOX_KINDS;
 /** Id de registro do servidor (`^[a-z0-9]{15}$`); nunca truncado. */
 const RECORD_ID = /^[a-z0-9]{1,64}$/u;
+
+/** Only inbox reads parse controls, separately from all model-visible items. */
+export function parseControls(record: JsonObject | undefined, features: ReadonlySet<string>): ControlItem[] {
+  if (!(record && Object.hasOwn(record, "features") ? parseFeatures(record.features).includes("operator_grants")
+    : features.has("operator_grants"))) return [];
+  const controls: ControlItem[] = [];
+  for (const raw of resultList(record)) {
+    if (!object(raw) || raw.kind !== "control" || (raw.action !== "close" && raw.action !== "transcript")) continue;
+    const id = text(raw.id), command_id = text(raw.command_id);
+    if (!id || !command_id || !RECORD_ID.test(id) || !RECORD_ID.test(command_id)) continue;
+    if (raw.action === "transcript" && ((raw.limit !== undefined && (typeof raw.limit !== "number"
+      || !Number.isInteger(raw.limit) || raw.limit < 1)) || (raw.since !== undefined && (typeof raw.since !== "string"
+      || !Number.isFinite(Date.parse(raw.since)))))) continue;
+    controls.push({ id, command_id, action: raw.action, ...optional(raw, "from_owner_id"), ...optional(raw, "from_via"),
+      ...(typeof raw.limit === "number" ? { limit: Math.min(200, raw.limit) } : {}), ...optional(raw, "since") });
+  }
+  return controls;
+}
 
 export function parseItem(value: unknown): CoreItem | undefined {
   if (!object(value)) return undefined;
@@ -439,7 +470,11 @@ export class CoreV6 implements MegamindCore {
   }
 
   async readInbox(session_id: string, cursor: string, limit: number, signal?: AbortSignal): Promise<InboxBatch | CoreItem[]> {
-    if (!this.inboxCursor) return this.read(session_id, { limit }, signal);
+    if (!this.inboxCursor) {
+      if (!this.features.has("operator_grants")) return this.read(session_id, { limit }, signal);
+      const result = requireOk(TOOL.read, await toolCall(TOOL.read, { session_id, limit }, signal));
+      return { items: parseItems(result), discarded: 0, controls: parseControls(resultRecord(result), this.features) };
+    }
     const result = requireOk(TOOL.read, await toolCall(TOOL.read, { session_id, cursor, limit, ...(this.features.has("channel_kind") ? { kinds: ["channel"] } : {}) }, signal));
     const record = resultRecord(result);
     if (!Array.isArray(record?.items) || record.items.length > limit
@@ -451,13 +486,14 @@ export class CoreV6 implements MegamindCore {
     let discarded = 0;
     for (const raw of record.items) {
       const kind = object(raw) ? text(raw.kind) : undefined;
+      if (kind === "control") continue;
       if (!kind || !ITEM_KINDS.includes(kind)) { discarded++; continue; } // inclui decision legada
       const item = parseItem(raw);
       // O recibo é do lote inteiro: avise e pule itens inválidos para não travar a caixa.
       if (!item) malformed.push(`${kind} (id ${object(raw) && Object.hasOwn(raw, "id") ? "present" : "missing"})`);
       else items.push(item);
     }
-    return { items, cursor: record.cursor, discarded, malformed };
+    return { items, cursor: record.cursor, discarded, malformed, controls: parseControls(record, this.features) };
   }
 
   async reply(session_id: string, args: ReplyArgs, signal?: AbortSignal): Promise<{ handoff?: string }> {
