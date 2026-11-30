@@ -603,7 +603,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   function paintInboxStatus(): void {
     if (!priorityContext?.hasUI) return;
-    const queued = inbox.queued ? `${inbox.queued} queued` : undefined;
+    const queued = inbox.queued ? `${inbox.queued} queued${isIdle?.() === false ? " · for you" : ""}` : undefined;
     const parked = inbox.parkedCount;
     const failed = parked ? `${parked} ${parked === 1 ? "item" : "items"} could not be delivered; use megamind_read` : undefined;
     const label = [failed, reportedPin ? "inbox pinned here" : undefined, queued].filter(Boolean).join(" · ");
