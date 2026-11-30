@@ -129,6 +129,9 @@ export class GatewayCallError extends Error {
   }
 }
 
+/** The request cannot have reached the peer. Other transport failures are ambiguous. */
+export class GatewayPreSendError extends GatewayCallError {}
+
 export function statusError(status: number): GatewayCallError {
   const code = new Map([[400, "invalid_request"], [401, "unauthenticated"], [403, "forbidden"], [404, "not_found"], [409, "conflict"], [429, "rate_limited"]]).get(status);
   return new GatewayCallError(`${coreErrorMessage(code)} (HTTP ${status})`);
@@ -216,9 +219,15 @@ export async function gatewayAuth() {
 export async function callGateway(method: string, params: JsonObject, signal?: AbortSignal): Promise<unknown> {
   const lifetime = sessionSignal.getStore();
   signal = lifetime && signal ? AbortSignal.any([lifetime, signal]) : lifetime ?? signal;
-  signal?.throwIfAborted();
-  const { endpoint, bearer, context } = await gatewayAuth();
-  signal?.throwIfAborted();
+  let auth: Awaited<ReturnType<typeof gatewayAuth>>;
+  try {
+    signal?.throwIfAborted();
+    auth = await gatewayAuth();
+    signal?.throwIfAborted();
+  } catch {
+    throw new GatewayPreSendError("Megamind enrollment could not be verified or the request was cancelled before sending.");
+  }
+  const { endpoint, bearer, context } = auth;
   authObservation.getStore()?.add(context);
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -287,7 +296,10 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
   } catch (error) {
     signal?.throwIfAborted();
     gatewayStatus.lastErrorAt = Date.now();
-    const local = error instanceof GatewayCallError ? error : new GatewayCallError(coreErrorMessage(undefined));
+    const cause: unknown = error instanceof TypeError ? error.cause : undefined;
+    const noConnection = object(cause) && ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"].includes(text(cause.code) ?? "");
+    const local = error instanceof GatewayCallError ? error : noConnection
+      ? new GatewayPreSendError(coreErrorMessage(undefined)) : new GatewayCallError(coreErrorMessage(undefined));
     gatewayStatus.lastError = local.message;
     throw local;
   } finally {

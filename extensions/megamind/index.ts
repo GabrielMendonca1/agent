@@ -239,6 +239,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   /** Sessões que o `who` mostrou na última rodada: é de lá que vem `same_device`. */
   let peerSessions = new Map<string, CoreSession & { owner?: string }>();
   /** Pedidos de colega em atendimento nesta sessão: `id -> título`. */
+  const FORWARD_GUARD_ENTRY = "megamind-forward-guard";
+  const forwardGuards = new Set<string>();
   const inboxRequests = new Map<string, CoreItem>();
   const openRequests = new Map<string, string>();
   /** Leitura de inbox adiada pelo intervalo mínimo (dica de SSE não se perde). */
@@ -431,6 +433,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     lastResolveAt = 0;
     lastResolveOk = false;
     inboxRequests.clear();
+    forwardGuards.clear();
     openRequests.clear();
     priorityContext = undefined;
     currentPriority = undefined;
@@ -1100,6 +1103,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (sessionId) serverSenders.set(sessionId, serverSend);
     if (first && sessionId) {
       for (const entry of ctx.sessionManager.getEntries?.() ?? []) {
+        if (entry.type === "custom" && entry.customType === FORWARD_GUARD_ENTRY && object(entry.data)
+          && typeof entry.data.key === "string" && entry.data.session_id === sessionId) {
+          if (entry.data.blocked === true) forwardGuards.add(entry.data.key);
+          else if (entry.data.blocked === false) forwardGuards.delete(entry.data.key);
+        }
         if (entry.type === "custom" && entry.customType === INBOX_PIN_ENTRY && object(entry.data)
           && entry.data.session_id === sessionId && typeof entry.data.pin === "boolean") inboxPin = entry.data.pin;
       }
@@ -1235,6 +1243,15 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       scopeRead: readScoped,
       itemAuthority,
       inboxRequest: id => inboxRequests.get(id),
+      forwardSupported: engine => active && inboxPresenceSupported && !reconnectingAuth && engine.authContext === discoveryAuth,
+      forwardGuard: {
+        has: key => forwardGuards.has(key),
+        set: (key, blocked) => {
+          pi.appendEntry(FORWARD_GUARD_ENTRY, { session_id: sessionId, key, blocked });
+          if (blocked) forwardGuards.add(key);
+          else forwardGuards.delete(key);
+        },
+      },
       openRequests,
       reconcileRequests: (current) => reconcileRequests(current),
       selfHandle: () => selfHandle,

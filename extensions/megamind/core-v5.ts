@@ -287,7 +287,7 @@ export class CoreV5 implements MegamindCore {
   async send(session_id: string, args: SendArgs, signal?: AbortSignal): Promise<CoreSent> {
     const target = targetOf(args.to, this.group, this.alias);
     const hold = args.to.trim().startsWith("@") && this.features.has("held_delivery");
-    const request_id = randomUUID();
+    const request_id = args.request_id ?? randomUUID();
     if (args.ask) {
       if (target.kind === "channel") throw new CoreError("invalid_request: a channel cannot answer a request", "invalid_request");
       const project_id = await requestProject(args.ask.project_id, signal);

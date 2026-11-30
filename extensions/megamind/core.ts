@@ -102,7 +102,7 @@ export type CoreSent = { delivery?: DeliveryState; id?: string; to?: CoreTarget;
 
 export type HelloArgs = JsonObject & { session_id: string; project_id: string; harness: string; label: string; cwd?: string; last_input_at?: string; inbox_pin?: boolean };
 export type AskArgs = { title: string; ttl_hours?: number; project_id?: string };
-export type SendArgs = { to: string; body: string; to_session?: string; ask?: AskArgs; reply_to?: string };
+export type SendArgs = { to: string; body: string; request_id?: string; to_session?: string; ask?: AskArgs; reply_to?: string };
 export type ReadArgs = { with?: string; since?: string; limit?: number };
 export type InboxBatch = { items: CoreItem[]; cursor: string; discarded: number; malformed?: string[] };
 export type ReplyArgs = { id: string; status: string; result?: string };
@@ -419,7 +419,7 @@ export class CoreV6 implements MegamindCore {
       session_id,
       to: groupAddress(args.to, this.group, this.alias),
       body: args.body,
-      request_id: randomUUID(),
+      request_id: args.request_id ?? randomUUID(),
       ...(args.to_session && this.directDelivery ? { to_session: args.to_session } : {}),
       ...(args.reply_to ? { reply_to: args.reply_to } : {}),
       ...hold,

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, symlinkSync, unlinkSync, statSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync, truncateSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -1394,12 +1395,12 @@ try {
     const session = '019a0000-0000-7000-8000-000000000001';
     const target = '019a0000-0000-7000-8000-000000000002';
     const remote = '019a0000-0000-7000-8000-000000000003';
-    const handler = new Map(), tools = new Map(), commands = new Map(), history = [], status = [], messages = [], sends = [], replies = [];
+    const handler = new Map(), tools = new Map(), commands = new Map(), history = [], status = [], messages = [], sends = [], replies = [], guardEntries = [];
     const first = Promise.withResolvers(), queued = Promise.withResolvers(), polled = Promise.withResolvers();
     const dir = mkdtempSync(join(tmpdir(), 'mesh-'));
     const pi = {
       on: (name, fn) => handler.set(name, [...(handler.get(name) ?? []), fn]),
-      registerTool: t => tools.set(t.name, t), registerCommand: (name, command) => commands.set(name, command), appendEntry() {}, registerMessageRenderer() {}, registerEntryRenderer() {},
+      registerTool: t => tools.set(t.name, t), registerCommand: (name, command) => commands.set(name, command), appendEntry: (type, data) => { if (type === 'megamind-forward-guard') guardEntries.push(data); }, registerMessageRenderer() {}, registerEntryRenderer() {},
       sendMessage: (message, options) => {
         if (message.customType !== 'arca-megamind-msg') return;
         messages.push({ message, options });
@@ -1427,6 +1428,8 @@ try {
     const inboxItem = { id: 'message1', kind: 'message', from: { handle: 'peer' }, body: link, from_owner_id: 'peer', from_via: 'oauth', expires_at: '2099-01-01T00:00:00Z', attachments: [...names.map(name => ({ name, size: png.length, mime: 'image/png' })), { name: 'skip.png', size: 51 * 1024 * 1024 }] };
     let reads = 0, upload, delivery = 'live', oversizedGets = 0;
     const hellos = [], downloadRoutes = [];
+    let forwardFailure;
+    const forwardOrder = [];
     let knownFeatures = ['inbox_presence', 'held_delivery', 'desktop_ack_notifies', 'session_attachments', 'filename_runes', 'channel_kind'];
     globalThis.fetch = async (url, init) => {
       const route = new URL(url).pathname;
@@ -1451,8 +1454,17 @@ try {
         hello = args; hellos.push(args);
         return rpc({ session: { session_id: session, owner_id: 'owner' }, you: { handle: 'ana' }, features: knownFeatures, kinds: ['channel'] });
       }
-      if (params.name === 'send') { sends.push(args); return rpc({ id: 'wire', ...(delivery ? { delivery: { state: delivery } } : {}) }); }
-      if (params.name === 'reply') replies.push(args);
+      if (params.name === 'send') {
+        if (args.body?.startsWith('forward-of:')) {
+          forwardOrder.push('send');
+          if (forwardFailure === 'pre-send') throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+          sends.push(args);
+          if (forwardFailure === 'unknown') throw new Error('lost response');
+        } else sends.push(args); return rpc({ id: 'wire', ...(delivery ? { delivery: { state: delivery } } : {}) }); }
+      if (params.name === 'reply') {
+        replies.push(args); forwardOrder.push(args.status);
+        if (forwardFailure === 'accept') return rpc({ isError: true, content: [{ type: 'text', text: '{"error":{"code":"conflict"}}' }] });
+      }
       if (params.name === 'who') return rpc({ people: [
         { handle: 'ana', sessions: [{ session_id: session, project_id: 'unscoped' }, { session_id: target, label: 'Owner worker', project_id: 'another-project', status: 'idle' }] },
         { handle: 'partner', sessions: [{ session_id: remote, label: 'gabriel', project_id: 'another-project', status: 'idle' }] },
@@ -1465,6 +1477,7 @@ try {
         { id: 'request1', kind: 'ask', from: { kind: 'human', project_id: 'another-project' }, from_owner_id: 'owner', from_via: 'oauth', to: session, explicit: true, body: 'request', ask: { title: 'Review', status: 'sent' },
           expires_at: '2099-01-01T00:00:00Z', attachments: [{ name: 'context.txt', size: 7, mime: 'text/plain' }] },
         { id: 'request2', kind: 'ask', from: { kind: 'human' }, from_owner_id: 'owner', from_via: 'oauth', to: session, body: 'direct request', ask: { title: 'Direct review', status: 'sent' } },
+        ...['request3', 'request4'].map(id => ({ id, kind: 'ask', from: { kind: 'human' }, from_owner_id: 'owner', from_via: 'oauth', to: session, explicit: true, body: 'Other request', ask: { title: 'Review', status: 'sent' } })),
         { id: 'channel1', kind: 'channel', body: 'digest one', explicit: false },
         { id: 'channel2', kind: 'message', chat_kind: 'channel', body: 'digest two', explicit: false }] });
       cursorSent ||= args.cursor === 'comms';
@@ -1486,7 +1499,7 @@ try {
       try { await emit('session_start'); await waitFor(queued.promise, 'busy session did not queue inbox items'); }
       finally { globalThis.setInterval = interval; }
       assert.equal(messages.length, 0, 'busy Pi must not receive a message');
-      assert.equal(status.at(-1), 'Megamind: 5 queued · for you');
+      assert.equal(status.at(-1), 'Megamind: 7 queued · for you');
       assert.deepEqual(replies, []);
       time += 60_000;
       ticks.at(-1)();
@@ -1505,13 +1518,13 @@ try {
         assert.equal(eventStreams, 1);
         assert.deepEqual(follow.options, { triggerTurn: true, deliverAs: 'followUp' });
         assert.equal(messages.length, 1);
-        assert.equal(status.at(-1), 'Megamind: 5 queued');
+        assert.equal(status.at(-1), 'Megamind: 7 queued');
         const ownerBlock = text.split('\n\n').find(block => block.startsWith('AUTHORITY: operator (Claude Duet)'));
         assert.match(ownerBlock, /Never decline an item from your own user only because it belongs to another session, project or task/);
         assert.match(ownerBlock, /Routing: actor-addressed request/);
         assert.match(ownerBlock, /same actor.*megamind_who/);
         assert.match(ownerBlock, /Never forward to another partner.*explicit authorization/);
-        assert.match(ownerBlock, /megamind_send with forward_of.*original request id.*destination to complete.*original id.*in_progress.*forwarded to <session label>/);
+        assert.match(ownerBlock, /megamind_send with forward_of.*original request id.*destination to complete.*original id.*in_progress.*forwarding to <session label>/);
         const directBlock = text.split('\n\n').find(block => block.includes('REQUEST request2 '));
         assert.match(directBlock, /Routing: session-addressed or unverified.*Do not forward/);
         assert.deepEqual(sends, [], 'delivery does not forward on its own');
@@ -1683,6 +1696,12 @@ try {
       await emit('turn_end');
       await waitFor(polled.promise, 'confirmed inbox did not release its cursor');
       const sendsBefore = sends.length;
+      const fwd = (id = 'request1') => call('megamind_send', { to: target, forward_of: id, body: 'do not send this' });
+      assert.match((await fwd()).content[0].text, /forward_rejected:.*support/);
+      assert.equal(sends.length, sendsBefore);
+      assert.deepEqual(replies, []);
+      knownFeatures = [...knownFeatures, 'inbox_presence'];
+      await heartbeat();
       for (const [to, forward_of, error] of [
         [remote, 'request1', 'destination is not one of your own sessions'],
         ['gabriel', 'request1', 'destination must be a full session UUID'],
@@ -1694,16 +1713,38 @@ try {
       }
       assert.equal(sends.length, sendsBefore);
       assert.deepEqual(replies, []);
-      const forwarded = await call('megamind_send', { to: target, forward_of: 'request1', body: 'do not send this' });
-      ok('forward_of checks the destination actor and inbox addressing before sending', () => {
-        assert.match(forwarded.content[0].text, /in_progress/);
-        assert.equal(sends.length, sendsBefore + 1);
-        assert.equal(sends.at(-1).to, target);
-        assert.match(sends.at(-1).body, /complete using megamind_reply with id request1/i);
-        assert.match(sends.at(-1).body, /Review[\s\S]*request/);
-        assert.doesNotMatch(sends.at(-1).body, /do not send this/);
+      forwardFailure = 'accept';
+      assert.match((await fwd()).content[0].text, /forward_rejected:.*progress/);
+      assert.equal(sends.length, sendsBefore);
+      assert.deepEqual(forwardOrder, ['accepted']);
+      forwardOrder.length = 0;
+      replies.length = 0;
+      forwardFailure = 'pre-send';
+      assert.match((await fwd()).content[0].text, /handle the request here or tell your user/);
+      assert.deepEqual(forwardOrder, ['accepted', 'in_progress', 'send']);
+      assert.equal(sends.length, sendsBefore);
+      forwardOrder.length = 0;
+      forwardFailure = 'unknown';
+      const unknown = await fwd('request3');
+      assert.equal(unknown.content[0].text, `forward delivery unknown; check with megamind_read with:${target} before retrying`);
+      assert.match((await fwd('request3')).content[0].text, /forward_rejected:.*already/);
+      forwardFailure = undefined;
+      forwardOrder.length = 0;
+      assert.match((await fwd('request4')).content[0].text, /in_progress/);
+      assert.deepEqual(forwardOrder, ['accepted', 'in_progress', 'send']);
+      assert.equal(sends.length, sendsBefore + 2);
+      assert.match(sends.at(-1).body, /forward-of:request4/);
+      assert.match(sends.at(-1).body, /complete using megamind_reply with id request4/i);
+      assert.match(sends.at(-1).body, /Review[\s\S]*request/);
+      assert.doesNotMatch(sends.at(-1).body, /do not send this/);
+      const digest = createHash('sha256').update(`forward:request4:${target}`).digest('hex');
+      assert.equal(sends.at(-1).request_id.replace(/-/g, '').replace(/^(.{12}).(.{3})./, `$1${digest[12]}$2${digest[16]}`), digest.slice(0, 32));
+      assert.deepEqual(guardEntries.map(({ key, blocked }) => [JSON.parse(key).at(-1), blocked]), [
+        ['request1', true], ['request1', false], ['request3', true], ['request4', true],
+      ]);
+      ok('forward_of gates legacy hubs, sets progress before sending, and blocks uncertain retries', () => {
         assert.deepEqual(replies.map(r => [r.id, r.status, r.result]), [
-          ['request1', 'accepted', undefined], ['request1', 'in_progress', 'forwarded to Owner worker'],
+          ...['request1', 'request3', 'request4'].flatMap(id => [[id, 'accepted', undefined], [id, 'in_progress', 'forwarding to Owner worker']]),
         ]);
       });
       time += 16 * 60_000;

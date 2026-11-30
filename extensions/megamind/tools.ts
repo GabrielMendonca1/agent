@@ -2,7 +2,7 @@ import { coreErrorMessage } from "./error-message.ts";
 // As tools do Megamind que o modelo enxerga (contrato v6, §"Ferramentas do
 // agente"). Só validação e formatação: presença e transporte ficam no
 // `index.ts`, que entra por `ToolDeps`; o endereço quem resolve é o servidor.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CatalogUnavailableError, listProjects } from "./catalog.ts";
@@ -19,7 +19,7 @@ import {
 } from "./core.ts";
 import { attachmentDir, chatChannelOf, DownloadDirectoryError, downloadFiles, inboxDir, MAX_FILES, MAX_FILE_BYTES, resolveFiles, uploadChat } from "./attachments.ts";
 import { localityOf, localMark } from "./devices.ts";
-import { GatewayCallError, withGatewayAuth, MEGAMIND_OFF, object, redactBearer, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
+import { GatewayPreSendError, GatewayCallError, withGatewayAuth, MEGAMIND_OFF, object, redactBearer, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
 import { LocalError, type LocalIssue } from "./local-error.ts";
 import { megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
 import type { RenderTheme } from "./render.ts";
@@ -72,6 +72,8 @@ export type ToolDeps = {
   scopeRead?: (read: () => Promise<CoreItem[]>) => Promise<CoreItem[]>;
   itemAuthority?: ResolveItemAuthority;
   inboxRequest?: (id: string) => CoreItem | undefined;
+  forwardSupported?: (core: MegamindCore) => boolean;
+  forwardGuard?: { has(key: string): boolean; set(key: string, blocked: boolean): void };
   /** Pedidos de colega em atendimento: `id -> título` (mesmo Map do index). */
   openRequests: Map<string, string>;
   reconcileRequests: (current: Presence) => Promise<void>;
@@ -414,8 +416,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     },
   });
 
-  const forwarded = new WeakSet<CoreItem>();
-  const forwarding = new Set<CoreItem>();
+  const forwarding = new Set<string>();
   const rejectForward = (reason: string) => toolError(`forward_rejected: ${reason}`);
 
   async function forwardRequest(current: Presence | undefined, args: JsonObject, signal?: AbortSignal) {
@@ -429,10 +430,14 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       || item.body_placeholder || !["sent", "accepted"].includes(item.ask?.status ?? "")
       || (item.expires_at && !(Date.parse(item.expires_at) > deps.now()))) return rejectForward(requestError);
     if (args.files !== undefined) return rejectForward("files are not allowed when forwarding");
-    if (forwarded.has(item) || forwarding.has(item)) return rejectForward("request was already forwarded or is being forwarded");
-    forwarding.add(item);
+    const flight = `${current.session_id}:${id}`;
+    if (forwarding.has(flight)) return rejectForward("request is already being forwarded");
+    forwarding.add(flight);
     try {
       const engine = await deps.core();
+      if (!engine.authContext || !deps.forwardSupported?.(engine) || !deps.forwardGuard) return rejectForward("this Mainframe does not support request forwarding");
+      const guard = JSON.stringify([engine.authContext.company, engine.authContext.endpoint, current.session_id, id]);
+      if (deps.forwardGuard.has(guard)) return rejectForward("request was already forwarded or its delivery is unknown");
       const people = await engine.who(undefined, signal);
       const selfHandle = deps.selfHandle()?.toLowerCase();
       const self = people.filter(person => person.handle.toLowerCase() === selfHandle
@@ -442,26 +447,39 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         ? matches[0].session : undefined;
       if (!destination) return rejectForward("destination is not one of your own sessions");
       const authority = await deps.itemAuthority?.([item]);
-      if (deps.presence() !== current || deps.inboxRequest?.(id) !== item || !authority?.(item, "body")) return rejectForward(requestError);
+      if (deps.presence() !== current || !deps.forwardSupported(engine) || deps.inboxRequest?.(id) !== item || !authority?.(item, "body")) return rejectForward(requestError);
       const data = JSON.stringify({ original_id: id, title: safeBody(item.ask?.title ?? ""), body: safeBody(item.body) });
-      const body = `Forwarded request data: ${data}\nComplete using megamind_reply with id ${id}.`;
+      const body = `forward-of:${id}\nForwarded request data: ${data}\nComplete using megamind_reply with id ${id}.`;
       if (Buffer.byteLength(body, "utf8") > LIMITS.body || looksSecret(body)) return rejectForward("request exceeds send limits or contains a secret");
-      // A verified handoff stays on this authenticated hub, even for a local session.
-      const sent = await sendOnServer(engine, current.session_id, to, body, signal);
-      forwarded.add(item);
+      const label = safeInline(destination.label, 120) || to;
       try {
         // The Mainframe does not allow sent -> in_progress directly.
         if (item.ask?.status === "sent") await engine.reply(current.session_id, { id, status: "accepted" }, signal);
-        const label = safeInline(destination.label, 120) || to;
-        await engine.reply(current.session_id, { id, status: "in_progress", result: `forwarded to ${label}` }, signal);
+        await engine.reply(current.session_id, { id, status: "in_progress", result: `forwarding to ${label}` }, signal);
       } catch {
-        return toolError("Request was forwarded, but its progress update failed. Check the original request before retrying.");
+        return rejectForward("could not record request progress; nothing was forwarded");
       }
-      return toolResult({ content: [{ type: "text", text: `${sent.text} Original request ${id} is in_progress.` }], details: { to, forward_of: id, ...(sent.id ? { id: sent.id } : {}) } });
+      const notSent = () => toolError("Forward was not sent; handle the request here or tell your user.");
+      if (deps.presence() !== current || !deps.forwardSupported(engine) || signal?.aborted) return notSent();
+      // The wire only accepts UUIDs as request_id. Encode the stable handoff key as a UUIDv8.
+      const hash = createHash("sha256").update(`forward:${id}:${to}`).digest("hex");
+      const request_id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+      try { deps.forwardGuard.set(guard, true); } catch { return notSent(); }
+      const unknown = () => toolError(`forward delivery unknown; check with megamind_read with:${to} before retrying`);
+      let sent: CoreSent;
+      try {
+        sent = await engine.send(current.session_id, { to, body, request_id }, signal);
+      } catch (error) {
+        if (!(error instanceof GatewayPreSendError)) return unknown();
+        try { deps.forwardGuard.set(guard, false); } catch { /* Keep the guard if clearing it failed. */ }
+        return notSent();
+      }
+      if (!sent.id) return unknown();
+      return toolResult({ content: [{ type: "text", text: `Forwarded to ${to}. Original request ${id} is in_progress.` }], details: { to, forward_of: id, id: sent.id } });
     } catch {
       return rejectForward("could not verify or send the handoff");
     } finally {
-      forwarding.delete(item);
+      forwarding.delete(flight);
     }
   }
 
