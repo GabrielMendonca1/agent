@@ -46,6 +46,7 @@ export async function auditCrossCompany(route: CompanyRoute, target: string, siz
 
 export class CompanyRouting {
   private readonly senders = new Map<MegamindCompanyId, { core: MegamindCore; pending: Promise<CompanySender> }>();
+  private readonly confirmedRoutes = new Set<string>();
   private lifetime = new AbortController();
 
   configured(): MegamindCompanyId[] {
@@ -94,7 +95,11 @@ export class CompanyRouting {
       if (!personal) return undefined;
       throw new CompanyRoutingError("not_found");
     }
-    if (sending && primary && !confirmed) throw new CompanyRoutingError("cross_company_requires_confirmation");
+    if (sending && primary) {
+      const key = `${primary}:${company}`;
+      if (confirmed) this.confirmedRoutes.add(key);
+      if (!this.confirmedRoutes.has(key)) throw new CompanyRoutingError("cross_company_requires_confirmation");
+    }
     return { company, ...(sending && primary ? { crossFrom: primary } : {}) };
   }
 
@@ -149,6 +154,7 @@ export class CompanyRouting {
 
   async close(): Promise<void> {
     this.lifetime.abort();
+    this.confirmedRoutes.clear();
     const entries = [...this.senders];
     this.senders.clear();
     await Promise.allSettled(entries.map(async ([company, entry]) => {

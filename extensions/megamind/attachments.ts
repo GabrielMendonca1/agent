@@ -1,3 +1,4 @@
+import { secretStore } from "./trust.ts";
 // Arquivos no chat do Megamind: o agente manda arquivos locais e baixa os que
 // recebe. MCP não carrega bytes, então o envio é o multipart de
 // POST /chat ou /send com a credencial do dispositivo. Downloads usam /chat,
@@ -43,6 +44,7 @@ export async function resolveFiles(paths: readonly string[], cwd: string, filena
     const expanded = expandHome(raw);
     if (!portablePath(expanded)) throw new LocalError({ kind: "attachment_path" });
     const path = isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
+    if (secretStore(path) || secretStore(await realpath(path).catch(() => ""))) throw new LocalError({ kind: "secret_file" });
     const info = await stat(path).catch(() => undefined);
     const fileName = basename(path);
     if (!info?.isFile()) throw new LocalError({ kind: "attachment_missing", fileName });

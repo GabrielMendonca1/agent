@@ -45,7 +45,7 @@ export type CoreSession = {
   at?: number;
 };
 
-export type CorePerson = { handle: string; name?: string; org_role?: string; app_online: boolean; sessions: CoreSession[] };
+export type CorePerson = { handle: string; owner_id?: string; name?: string; org_role?: string; app_online: boolean; sessions: CoreSession[] };
 
 /** Contexto de org/repo devolvido pelo who do servidor novo. */
 export type CoreWhoInfo = { org?: string; maintainers?: string[]; orgSyncFailed?: boolean };
@@ -228,7 +228,7 @@ export function parsePeople(value: unknown, sessionDevice = false): CorePerson[]
       const session = parseSession(raw, sessionDevice);
       if (session) sessions.push(session);
     }
-    people.push({ handle, ...optional(item, "name"), ...enumField(item, "org_role", ["owner", "member", "none", "unknown"]), app_online: item.app_online === true, sessions });
+    people.push({ handle, ...optional(item, "owner_id"), ...optional(item, "name"), ...enumField(item, "org_role", ["owner", "member", "none", "unknown"]), app_online: item.app_online === true, sessions });
   }
   return people;
 }

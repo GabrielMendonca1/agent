@@ -279,6 +279,12 @@ export interface ParsedMessage {
  * texto que não é bloco nenhum devolve `undefined` (cai no render padrão).
  */
 export function parseInboxMessage(content: string): ParsedMessage | undefined {
+	const compact = /^\[megamind (?<room>#[^ ·]+) · (?<kind>msg|task|reply)(?: (?<id>[^ "·]+))?(?: "(?<title>[^"]*)")? · from (?<who>[^·]+) · (?<at>[^\]\n]+)\]\n(?<body>[\s\S]*?)\n\[\/megamind\](?:\n|$)/u.exec(content);
+	if (compact?.groups) {
+		const { room, kind, id, title, who, at, body } = compact.groups;
+		return { kind: kind === "task" ? "PEDIDO" : kind === "reply" ? "RESPOSTA" : "MENSAGEM",
+			id: id ?? "", title, who: who ?? "", meta: metaOf([room, at]), body: body ?? "", footer: content.slice(compact[0].length).trim() };
+	}
 	const full = String(content ?? "");
 	const first = full.split("\n", 1)[0];
 	const authority = first === OPERATOR_AUTHORITY || first === AGENT_AUTHORITY ? first : undefined;
@@ -341,6 +347,10 @@ export function messageHeader(parsed: ParsedMessage): string {
 export function parseInboxMessages(content: string): ParsedMessage[] {
 	const first = parseInboxMessage(content);
 	if (!first) return [];
+	if (content.startsWith("[megamind ")) return content.split(/\n\n(?=\[megamind )/u).flatMap(block => {
+		const parsed = parseInboxMessage(block);
+		return parsed ? [parsed] : [];
+	});
 	if (!first.authority) return [first];
 	const blocks = content.split(/\n\n(?=AUTHORITY: (?:operator \(Claude Duet\)|agent data)\n\[arca-megamind )/u);
 	return blocks.length === 1 ? [first] : blocks.flatMap((text) => {
