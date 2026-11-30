@@ -1,6 +1,6 @@
 ---
 name: peers
-description: Use for on-demand coordination with Pi sessions on this machine: discover local peers, send a message, track a request, or read a bounded transcript excerpt. For another machine or a person, use megamind_*.
+description: "Use for on-demand coordination with Pi sessions on this machine: discover local peers, send a message, track a request, or read a bounded transcript excerpt. For another machine or a person, use megamind_*."
 ---
 
 # Peers: coordenação local sob demanda
