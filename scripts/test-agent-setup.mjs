@@ -94,7 +94,6 @@ try {
 			`${BRAIN_LIVE_TREE}/lib/durable-sessions.ts`,
 			`${BRAIN_LIVE_TREE}/lib/image-normalize.ts`,
 			`${AGENT_TREE}/lib/json-file.ts`,
-			`${AGENT_TREE}/lib/prompt-slot.ts`,
 			`${AGENT_TREE}/lib/secret-scan.ts`,
 		]) {
 			assert.ok(files.has(`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${kept}`), `falta no bundle: ${kept}`);

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Contagem de sessões sob o editor, vermelha enquanto há pedidos abertos.
+/** Descoberta sem injeção no prompt, entrega local e status de pedidos no rodapé.
  * Carrega a extensão real com Pi falso e malha IPC num diretório temporário.
  */
 import assert from 'node:assert/strict';
@@ -41,10 +41,11 @@ try {
   async function session() {
     const handlers = new Map();
     const tools = new Map();
+    const messages = [];
     const pi = {
       on(name, h) { handlers.set(name, [...(handlers.get(name) ?? []), h]); },
       registerTool(t) { tools.set(t.name, t); }, registerCommand() {}, registerMessageRenderer() {}, registerEntryRenderer() {}, registerFlag() {}, getFlag() {},
-      sendMessage() {}, sendUserMessage() {}, appendEntry() {},
+      sendMessage(message, options) { messages.push({ message, options }); }, sendUserMessage() {}, appendEntry() {},
     };
     peers(pi, { dir });
     const writes = [];
@@ -58,7 +59,7 @@ try {
     for (const h of handlers.get('session_start') ?? []) await h({ reason: 'startup' }, ctx);
     const stop = async () => { for (const h of handlers.get('session_shutdown') ?? []) await h({ reason: 'quit' }, ctx); };
     const call = async (name, args) => (await tools.get(name).execute('x', args)).content[0].text;
-    const s = { writes, legacy, ctx, handlers, stop, call, id, short: id.slice(-6) };
+    const s = { writes, legacy, ctx, handlers, tools, messages, stop, call, id, short: id.slice(-6) };
     sessions.push(s);
     return s;
   }
@@ -128,6 +129,38 @@ try {
 
   const [b, c] = others;
   const settle = () => new Promise((r) => setTimeout(r, 150));
+
+  assert.deepEqual([...me.tools.keys()].sort(), [
+    'peers_ask', 'peers_context', 'peers_list', 'peers_reply', 'peers_send', 'peers_status',
+  ]);
+  const subject = 'Subject visible only on demand';
+  for (const forced of [false, true]) {
+    const systemPrompt = forced ? 'CUSTOM {{PI_PEERS}} {{PI_PEERS_ENTRIES}}' : 'BASE';
+    const event = {
+      type: 'before_agent_start', messageType: 'user', prompt: subject, systemPrompt,
+      systemPromptOptions: { sections: {}, ...(forced ? { forceSystemPrompt: systemPrompt } : {}) },
+    };
+    const original = structuredClone(event);
+    for (const h of b.handlers.get('before_agent_start') ?? []) {
+      assert.equal(await h(event, b.ctx), undefined, 'peers must not return prompt content');
+    }
+    assert.deepEqual(event, original, 'peers must not mutate the prompt or its sections');
+  }
+  for (const h of b.handlers.get('agent_start') ?? []) await h({}, b.ctx);
+  const list = await me.call('peers_list', {});
+  assert.ok(list.split('\n').some(line => line.startsWith(`- ${b.short} `) && line.includes(`busy · ${subject}`)), list);
+  console.log('ok prompt unchanged with live peers; tools registered and activity discoverable on demand');
+
+  const body = 'Local coordination message';
+  const sent = await me.call('peers_send', { to: b.short, body });
+  const sentId = sent.match(/p-[0-9a-f]+/)?.[0];
+  assert.ok(sentId, sent);
+  await repaint(b);
+  const delivered = b.messages.find(({ message }) => message.details?.id === sentId);
+  assert.equal(delivered?.message.customType, 'pi-peers');
+  assert.ok(delivered.message.content.includes(body));
+  assert.deepEqual(delivered.options, { triggerTurn: true, deliverAs: 'followUp' });
+  console.log('ok local message reaches the peer as a custom turn event');
 
   // Eu peço a B: B vermelho (acompanha o pedido enquanto não fechar).
   const asked = await me.call('peers_ask', { to: b.short, title: 'faça X', body: 'detalhes' });
