@@ -912,13 +912,27 @@ function resourcePaths(entries, target) {
 		.map((entry) => pathIdentity(resolveSettingsEntry(entry, target))));
 }
 
-function removeManagedArrayEntries(current, additions, baseline, agentRoot, target) {
+// A registered extension directory can be disabled by its entrypoint, not just by its own path.
+function pairedDisables(previous, kept, key, target) {
+	const disables = previous.filter((value) => typeof value === "string" && value.startsWith("-"));
+	if (disables.length === 0) return [];
+	const paths = resourcePaths(kept, target);
+	if (key === "extensions") {
+		for (const value of kept) {
+			if (typeof value !== "string" || DISABLED.test(value)) continue;
+			for (const entry of extensionEntryFiles(resolveSettingsEntry(value, target))) paths.add(pathIdentity(entry));
+		}
+	}
+	return disables.filter((value) => paths.has(pathIdentity(resolveSettingsEntry(value, target))));
+}
+
+function removeManagedArrayEntries(current, additions, baseline, agentRoot, key, target) {
 	const before = new Set(baseline);
 	const beforePaths = resourcePaths(baseline, target);
 	const exact = new Set(additions ?? []);
 	const known = additions && resourcePaths(additions, target);
 	const oldRoot = typeof agentRoot === "string" && isAbsolute(agentRoot) ? agentRoot : null;
-	return current.filter((value) => {
+	const kept = current.filter((value) => {
 		if (before.has(value)) return true;
 		if (typeof value !== "string" || DISABLED.test(value)) return !exact.has(value);
 		const path = resolveSettingsEntry(value, target);
@@ -929,16 +943,19 @@ function removeManagedArrayEntries(current, additions, baseline, agentRoot, targ
 		if (!value || /^\+?builtin:/.test(value)) return true;
 		return !(oldRoot && pathWithin(oldRoot, path)) && !pathMissing(path);
 	});
+	const retained = new Set([...kept, ...pairedDisables(current, kept, key, target)]);
+	return current.filter((value) => retained.has(value));
 }
 
-function reconcileResourcePaths(entries, oldRoot, baseline, target) {
+function reconcileResourcePaths(entries, oldRoot, baseline, key, target) {
 	const beforePaths = resourcePaths(baseline, target);
+	const paired = new Set(pairedDisables(entries, entries, key, target));
 	const tempRoots = [tmpdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
 	return entries.flatMap((entry) => {
 		if (typeof entry !== "string") return [entry];
 		if (DISABLED.test(entry)) {
 			const path = resolveSettingsEntry(entry, target);
-			if (oldRoot && pathWithin(oldRoot, path)) return [`${entry[0]}${join(target.agentRoot, relative(oldRoot, path))}`];
+			if (!paired.has(entry) && oldRoot && pathWithin(oldRoot, path)) return [`${entry[0]}${join(target.agentRoot, relative(oldRoot, path))}`];
 			return [entry];
 		}
 		const path = entry.replace(/^\+/, "");
@@ -1022,7 +1039,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 			if (arrayBackup !== undefined && (currentHash !== entry.afterHash || !arrayBackup)) {
 				const added = receiptArrayAdditions(receipt, entry, arrayBackup);
 				if (!added) warnings.push({ key: entry.key, reason: "delta do recibo/CAS não comprovado; removendo apenas caminhos sob agentRoot do par anterior ou inexistentes" });
-				const kept = removeManagedArrayEntries(current, added, baselines.get(entry.key) ?? [], receipt.agentRoot, switchTo);
+				const kept = removeManagedArrayEntries(current, added, baselines.get(entry.key) ?? [], receipt.agentRoot, entry.key, switchTo);
 				if (kept.length !== current.length) {
 					settings[entry.key] = kept;
 					restored.push({ key: entry.key });
@@ -1046,7 +1063,11 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 				continue;
 			}
 			const backup = arrayBackup ?? readJson(entry.casPath);
-			if (backup.absent === true) delete settings[entry.key];
+			const before = asList(backup.value);
+			// The exact-hash path can still undo a disable for a positive entry in the baseline.
+			const paired = arrayBackup ? pairedDisables(current, before, entry.key, switchTo).filter((value) => !before.includes(value)) : [];
+			if (paired.length) settings[entry.key] = [...before, ...new Set(paired)];
+			else if (backup.absent === true) delete settings[entry.key];
 			else settings[entry.key] = backup.value;
 			restored.push({ key: entry.key });
 			changed = true;
@@ -1058,7 +1079,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 					if (current !== undefined && !preserveSettings.includes(key)) preserve(key);
 					continue;
 				}
-				const next = reconcileResourcePaths(current, receipt.agentRoot, baselines.get(key) ?? [], switchTo);
+				const next = reconcileResourcePaths(current, receipt.agentRoot, baselines.get(key) ?? [], key, switchTo);
 				if (next.length !== current.length || next.some((value, index) => value !== current[index])) {
 					settings[key] = next;
 					restored.push({ key });
