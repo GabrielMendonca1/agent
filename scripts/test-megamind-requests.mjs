@@ -1,5 +1,5 @@
-import { pathToFileURL } from 'node:url';
 #!/usr/bin/env node
+import { pathToFileURL } from 'node:url';
 // Portão permanente: pedidos a pessoas/sessões e compatibilidade do protocolo.
 import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from 'node:assert/strict';
