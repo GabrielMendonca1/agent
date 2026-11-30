@@ -1,17 +1,34 @@
 import { constants, chmodSync, copyFileSync, existsSync, lstatSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const info = p => { try { return lstatSync(p); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
 const within = (root, p) => p === root || p.startsWith(root + sep);
 
-export function migrateFromMark({ platform = process.platform, createSymlink = symlinkSync, dryRun = false, includeCredentials = false, home = homedir(), store = process.env.AGENT_STORE || join(home, '.local/share/agent'), destination = process.env.PI_CODING_AGENT_DIR || join(home, '.agent') } = {}) {
+function probeForwarder(path, { platform, home, store }) {
+  // Exercise the baked fallback, not the Megamind pane that invoked migration.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !['PI_CODING_AGENT_DIR', 'HOME', 'USERPROFILE', 'AGENT_STORE', '_AGENT_MIGRATION_PROBE'].includes(key.toUpperCase())));
+  Object.assign(env, { HOME: home, USERPROFILE: home, AGENT_STORE: store });
+  const options = { env, stdio: 'ignore', timeout: 15_000, windowsHide: true };
+  if (platform !== 'win32') return spawnSync(path, ['--version'], options);
+  if (path.endsWith('.ps1')) {
+    return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', path, '--version'], options);
+  }
+  env._AGENT_MIGRATION_PROBE = path;
+  return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/v:off', '/s', '/c', '""%_AGENT_MIGRATION_PROBE%" --version"'],
+    { ...options, windowsVerbatimArguments: true });
+}
+
+export function migrateFromMark({ platform = process.platform, createSymlink = symlinkSync, renameLauncher = renameSync,
+  probeLauncher = probeForwarder, dryRun = false, includeCredentials = false, home = homedir(),
+  store = process.env.AGENT_STORE || join(home, '.local/share/agent'), destination = join(home, '.agent') } = {}) {
   home = resolve(home); store = resolve(store); destination = resolve(destination);
   const source = join(home, '.pi/agent'), markStore = join(home, '.local/share/pi-overlay');
-  if (within(source, destination) || within(destination, source)) throw new Error('Source and destination overlap');
-  const report = { dryRun, includeCredentials, copied: [], alreadyExisted: [], skipped: [], manual: [], launchers: [] };
+  const report = { dryRun, includeCredentials, destination, copied: [], alreadyExisted: [], skipped: [], manual: [], launchers: [] };
   const record = (kind, path, reason) => report[kind].push({ path, reason });
   // Never follow source or destination symlinks when copying profile data.
   function safeParents(path) {
@@ -20,7 +37,6 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
       if (p === home || dirname(p) === p) break;
     }
   }
-  safeParents(source); safeParents(destination);
   function copy(src, dst) {
     const st = info(src);
     if (!st) return;
@@ -44,64 +60,6 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
           utimesSync(temp, st.atime, st.mtime);
           linkSync(temp, dst);
         } finally { rmSync(staging, { recursive: true, force: true }); }
-      }
-    }
-  }
-  // Opt in to copying credentials as opaque files; never load or report their values.
-  for (const name of ['auth.json', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations', 'secrets', 'models.json']) {
-    const path = join(source, name);
-    if (includeCredentials) copy(path, join(destination, name));
-    else if (info(path)) record('skipped', path, 'may contain credentials; requires --include-credentials');
-  }
-  for (const [name, reason] of Object.entries({
-    'mcp.json': 'MCP configuration can contain credentials; reconfigure manually',
-    'models-store.json': 'cached model headers can contain credentials; refresh the catalog instead',
-  })) {
-    const path = join(source, name);
-    if (info(path)) record('skipped', path, reason);
-  }
-  for (const name of ['sessions', 'subagent-jobs', 'keybindings.json', 'project-overviews', 'session-list-index.json']) copy(join(source, name), join(destination, name));
-  // Store-managed skills live outside the profile. Copy only personal resource files;
-  // copy() skips symlinks, including any links from the profile back into the store.
-  for (const name of ['skills', 'agents', 'prompts', 'themes']) copy(join(source, name), join(destination, name));
-  const settings = join(source, 'settings.json'), targetSettings = join(destination, 'settings.json');
-  if (info(settings)?.isFile()) {
-    safeParents(targetSettings);
-    const from = JSON.parse(readFileSync(settings, 'utf8'));
-    const originalSettings = existsSync(targetSettings) ? readFileSync(targetSettings, 'utf8') : null;
-    const to = originalSettings === null ? {} : JSON.parse(originalSettings);
-    if (!from || typeof from !== 'object' || Array.isArray(from) || !to || typeof to !== 'object' || Array.isArray(to)) throw new Error('Settings must be JSON objects');
-    let changed = false;
-    for (const [key, value] of Object.entries(from)) {
-      if (!['defaultProvider', 'defaultModel', 'theme', 'defaultThinkingLevel'].includes(key) || /mark-ii|pi-overlay/.test(JSON.stringify({ [key]: value }))) {
-        record('skipped', `${settings}#${key}`, 'not an allowed user default; resource registrations never migrated');
-        if (/mark-ii|pi-overlay/.test(JSON.stringify({ [key]: value }))) record('manual', `${settings}#${key}`, 'Mark-specific setting not migrated');
-      } else if (Object.hasOwn(to, key)) record('alreadyExisted', `${targetSettings}#${key}`, 'user default preserved');
-      else { to[key] = value; changed = true; record('copied', `${targetSettings}#${key}`, 'missing user default'); }
-    }
-    if (changed && !dryRun) {
-      mkdirSync(destination, { recursive: true, mode: 0o700 });
-      const temp = `${targetSettings}.migration-${process.pid}`;
-      writeFileSync(temp, JSON.stringify(to, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-      try {
-        const current = existsSync(targetSettings) ? readFileSync(targetSettings, 'utf8') : null;
-        if (current !== originalSettings) throw new Error('Destination settings changed during migration; retry');
-        renameSync(temp, targetSettings);
-      } finally { if (info(temp)) unlinkSync(temp); }
-    }
-  }
-  const durable = join(source, 'durable-sessions');
-  if (info(durable)) {
-    const args = [fileURLToPath(new URL('../import-durable-sessions.mjs', import.meta.url)), '--source', durable, '--destination', join(destination, 'sessions')];
-    if (dryRun) args.push('--dry-run');
-    const result = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
-    // Importer emits metadata only; do not expose raw child output or errors.
-    if (result.status !== 0) record('manual', durable, 'durable importer failed; rerun import-durable-sessions.mjs with explicit source/destination');
-    {
-      for (const line of (result.stdout || '').split('\n')) {
-        let event; try { event = JSON.parse(line); } catch { continue; }
-        if (event.status === 'skipped' && /symlink in destination path/.test(event.reason)) record('manual', event.target || event.source || durable, event.reason);
-        if (event.status) record(event.status === 'skipped' ? (/exists/.test(event.reason) ? 'alreadyExisted' : 'skipped') : 'copied', event.target || event.source || durable, event.reason || event.status);
       }
     }
   }
@@ -132,23 +90,35 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
   const cmdQuote = s => s.replaceAll('%', '%%');
   const psQuote = s => "'" + s.replaceAll("'", "''") + "'";
   const marker = 'agent Mark migration forwarding wrapper';
+  // The default and other ASCII paths relative to HOME need no code page change,
+  // even when the actual home directory contains non-ASCII characters.
+  const relativeDestination = relative(home, destination);
+  const fromHome = !isAbsolute(relativeDestination) && !/[^\x20-\x7e]/.test(relativeDestination);
+  const cmdDestination = fromHome ? `%~dp0..\\..\\${cmdQuote(relativeDestination)}` : cmdQuote(destination);
+  const utf8Cmd = /[^\x20-\x7e]/.test(cmdDestination);
+  const cmdFallback = `for %%I in ("${cmdDestination}\\.") do set "PI_CODING_AGENT_DIR=%%~fI"`;
   const wrappers = platform === 'win32' ? [
     ['pi.cmd', `@echo off
-rem ${marker} v2
-setlocal DisableDelayedExpansion
+rem ${marker} v3
+setlocal EnableExtensions DisableDelayedExpansion
 if not defined PI_CODING_AGENT_DIR goto :agent_default_profile
 set "_agent_pi_profile=%PI_CODING_AGENT_DIR:"=%"
-for %%I in ("%_agent_pi_profile:/=\\%\\.") do for %%J in ("${cmdQuote(source)}\\.") do if /i "%%~fI"=="%%~fJ" goto :agent_default_profile
-set "_agent_pi_profile="
+for %%I in ("%_agent_pi_profile:/=\\%\\.") do for %%J in ("%~dp0..\\..\\.pi\\agent\\.") do if /i "%%~fI"=="%%~fJ" goto :agent_default_profile
 goto :agent_forward
 :agent_default_profile
-set "_agent_pi_profile="
-set "PI_CODING_AGENT_DIR=${cmdQuote(destination)}"
+${utf8Cmd ? `rem Switch only while reading the non-ASCII destination; restore before forwarding.
+set "_agent_pi_cp="
+for /f "tokens=2 delims=:" %%I in ('chcp') do for /f %%J in ("%%I") do set "_agent_pi_cp=%%J"
+if not defined _agent_pi_cp exit /b 1
+chcp 65001 >nul || exit /b 1
+${cmdFallback}
+chcp %_agent_pi_cp% >nul || exit /b 1
+set "_agent_pi_cp="` : cmdFallback}
 :agent_forward
-call "%~dp0agent.cmd" %*
-exit /b %errorlevel%
+set "_agent_pi_profile="
+"%~dp0agent.cmd" %*
 `.replaceAll('\n', '\r\n')],
-    ['pi.ps1', `# ${marker} v2
+    ['pi.ps1', `\uFEFF# ${marker} v3
 $profileDir = $env:PI_CODING_AGENT_DIR
 $useDefault = -not $profileDir
 if ($profileDir) {
@@ -162,7 +132,7 @@ if ($useDefault) { $env:PI_CODING_AGENT_DIR = ${psQuote(destination)} }
 exit $LASTEXITCODE
 `],
   ] : [['pi', `#!/usr/bin/env bash
-# ${marker} v2
+# ${marker} v3
 is_mark_profile() {
   local path=$1 part normalized=''
   [[ $path == /* ]] || path=$PWD/$path
@@ -183,66 +153,189 @@ if [[ -z \${PI_CODING_AGENT_DIR:-} ]] || is_mark_profile "$PI_CODING_AGENT_DIR" 
 fi
 exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
 `]];
-  for (const [name, forwarding] of wrappers) {
-    const wrapper = join(home, '.local/bin', name);
-    const st = info(wrapper);
-    const content = st?.isFile() ? readFileSync(wrapper, 'utf8') : '';
-    const markerLine = `${name === 'pi.cmd' ? 'rem' : '#'} ${marker}`;
-    const lines = content.split(/\r?\n/);
-    const oldForwarder = lines.includes(markerLine);
-    const mark = /pi-overlay|mark-ii/.test(content) || (platform !== 'win32' && st?.isSymbolicLink() && isMarkLauncherLink(wrapper));
-    const launcher = (status, kind, reason) => {
-      report.launchers.push({ path: wrapper, status, reason });
-      record(kind, wrapper, reason);
-    };
-    if (lines.includes(`${markerLine} v2`) || (!oldForwarder && !mark && /(?:exec\s+.*agent|agent\.cmd)/.test(content))) {
-      launcher('already-forwarding', 'alreadyExisted', 'already forwards to Agent');
-    } else if (!mark && !oldForwarder) {
-      launcher('skipped', 'skipped', 'missing or unrecognized launcher; preserved');
-    } else if (!existsSync(join(home, platform === 'win32' ? '.local/bin/agent.cmd' : '.local/bin/agent'))) {
-      launcher('blocked', 'manual', 'Agent command missing; install Agent before replacing pi');
-    } else {
-      const saved = backup(wrapper, true);
-      if (!dryRun) {
-        const staging = mkdtempSync(join(dirname(wrapper), '.mark-migration-'));
-        const temp = join(staging, name);
-        try {
-          writeFileSync(temp, forwarding, { flag: 'wx', mode: 0o755 });
-          renameSync(temp, wrapper);
-        } finally { rmSync(staging, { recursive: true, force: true }); }
+  function migrateProfile() {
+    const comparable = path => platform === 'win32' ? path.toLowerCase() : path;
+    if (within(comparable(source), comparable(destination)) || within(comparable(destination), comparable(source))) {
+      throw new Error('Source and destination overlap');
+    }
+    safeParents(source); safeParents(destination);
+    // Opt in to copying credentials as opaque files; never load or report their values.
+    for (const name of ['auth.json', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations', 'secrets', 'models.json']) {
+      const path = join(source, name);
+      if (includeCredentials) copy(path, join(destination, name));
+      else if (info(path)) record('skipped', path, 'may contain credentials; requires --include-credentials');
+    }
+    for (const [name, reason] of Object.entries({
+      'mcp.json': 'MCP configuration can contain credentials; reconfigure manually',
+      'models-store.json': 'cached model headers can contain credentials; refresh the catalog instead',
+    })) {
+      const path = join(source, name);
+      if (info(path)) record('skipped', path, reason);
+    }
+    for (const name of ['sessions', 'subagent-jobs', 'keybindings.json', 'project-overviews', 'session-list-index.json']) copy(join(source, name), join(destination, name));
+    // Store-managed skills live outside the profile. Copy only personal resource files;
+    // copy() skips symlinks, including any links from the profile back into the store.
+    for (const name of ['skills', 'agents', 'prompts', 'themes']) copy(join(source, name), join(destination, name));
+    const settings = join(source, 'settings.json'), targetSettings = join(destination, 'settings.json');
+    if (info(settings)?.isFile()) {
+      safeParents(targetSettings);
+      const from = JSON.parse(readFileSync(settings, 'utf8'));
+      const originalSettings = existsSync(targetSettings) ? readFileSync(targetSettings, 'utf8') : null;
+      const to = originalSettings === null ? {} : JSON.parse(originalSettings);
+      if (!from || typeof from !== 'object' || Array.isArray(from) || !to || typeof to !== 'object' || Array.isArray(to)) throw new Error('Settings must be JSON objects');
+      let changed = false;
+      for (const [key, value] of Object.entries(from)) {
+        if (!['defaultProvider', 'defaultModel', 'theme', 'defaultThinkingLevel'].includes(key) || /mark-ii|pi-overlay/.test(JSON.stringify({ [key]: value }))) {
+          record('skipped', `${settings}#${key}`, 'not an allowed user default; resource registrations never migrated');
+          if (/mark-ii|pi-overlay/.test(JSON.stringify({ [key]: value }))) record('manual', `${settings}#${key}`, 'Mark-specific setting not migrated');
+        } else if (Object.hasOwn(to, key)) record('alreadyExisted', `${targetSettings}#${key}`, 'user default preserved');
+        else { to[key] = value; changed = true; record('copied', `${targetSettings}#${key}`, 'missing user default'); }
       }
-      report.launchers.push({ path: wrapper, status: dryRun ? 'planned' : 'converted', backup: saved });
-      record('copied', wrapper, `forward to Agent; backup: ${saved}`);
+      if (changed && !dryRun) {
+        mkdirSync(destination, { recursive: true, mode: 0o700 });
+        const temp = `${targetSettings}.migration-${process.pid}`;
+        writeFileSync(temp, JSON.stringify(to, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+        try {
+          const current = existsSync(targetSettings) ? readFileSync(targetSettings, 'utf8') : null;
+          if (current !== originalSettings) throw new Error('Destination settings changed during migration; retry');
+          renameSync(temp, targetSettings);
+        } finally { if (info(temp)) unlinkSync(temp); }
+      }
+    }
+    const durable = join(source, 'durable-sessions');
+    if (info(durable)) {
+      const args = [fileURLToPath(new URL('../import-durable-sessions.mjs', import.meta.url)), '--source', durable, '--destination', join(destination, 'sessions')];
+      if (dryRun) args.push('--dry-run');
+      const result = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+      // Importer emits metadata only; do not expose raw child output or errors.
+      if (result.status !== 0) record('manual', durable, 'durable importer failed; rerun import-durable-sessions.mjs with explicit source/destination');
+      {
+        for (const line of (result.stdout || '').split('\n')) {
+          let event; try { event = JSON.parse(line); } catch { continue; }
+          if (event.status === 'skipped' && /symlink in destination path/.test(event.reason)) record('manual', event.target || event.source || durable, event.reason);
+          if (event.status) record(event.status === 'skipped' ? (/exists/.test(event.reason) ? 'alreadyExisted' : 'skipped') : 'copied', event.target || event.source || durable, event.reason || event.status);
+        }
+      }
+    }
+    const skills = join(home, '.agents/skills');
+    safeParents(dirname(skills));
+    if (info(skills)?.isDirectory() && !info(skills).isSymbolicLink() && !existsSync(join(store, 'skills'))) record('manual', skills, 'Agent standard skills unavailable; activate Agent before migrating links');
+    else if (info(skills)?.isDirectory() && !info(skills).isSymbolicLink()) {
+      for (const name of readdirSync(skills).sort()) {
+        const link = join(skills, name);
+        if (!info(link)?.isSymbolicLink()) continue;
+        const target = resolve(skills, readlinkSync(link));
+        if (!within(markStore, target)) continue;
+        const standard = join(store, 'skills', name), saved = backup(link);
+        const available = existsSync(standard);
+        record('copied', link, `${available ? 'repoint to Agent' : 'remove obsolete Mark link'}; backup: ${saved}`);
+        if (!dryRun) { unlinkSync(link); if (available) createSymlink(resolve(standard), link, platform === 'win32' ? 'junction' : undefined); }
+      }
+    }
+    if (info(join(source, 'superagent'))) record('manual', join(source, 'superagent'), 'daemon state not migrated; stop/reconfigure manually');
+    const worktrees = join(source, 'mark/worktrees');
+    function inspectTrees(path) {
+      if (!info(path)?.isDirectory() || info(path).isSymbolicLink()) return;
+      if (info(join(path, '.git'))) {
+        const git = args => spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', path, ...args], { encoding: 'utf8' });
+        const dirty = git(['status', '--porcelain']), branch = git(['branch', '--show-current']);
+        const ahead = git(['rev-list', '--count', '@{upstream}..HEAD']);
+        if (dirty.status !== 0 || dirty.stdout.trim() || ahead.status !== 0 || Number(ahead.stdout) > 0) record('manual', path, `worktree preserved; branch ${branch.stdout.trim() || '(detached)'}; ${dirty.stdout.trim() ? 'dirty; ' : ''}${ahead.status !== 0 ? 'no upstream/integration unknown' : `${Number(ahead.stdout)} commits ahead of upstream`}`);
+        return;
+      }
+      for (const name of readdirSync(path)) inspectTrees(join(path, name));
+    }
+    inspectTrees(worktrees);
+  }
+  const candidates = wrappers.map(([name, forwarding]) => {
+    const path = join(home, '.local/bin', name);
+    const entry = { path, status: 'not-converted', backup: null };
+    report.launchers.push(entry);
+    return { name, forwarding, entry };
+  });
+  const pending = [];
+  const swapped = [];
+  let active;
+  try {
+    for (const candidate of candidates) {
+      active = candidate;
+      const { entry, name, forwarding } = candidate;
+      const st = info(entry.path);
+      const content = st?.isFile() ? readFileSync(entry.path, 'utf8') : '';
+      const markerLine = `${name === 'pi.cmd' ? 'rem' : '#'} ${marker}`;
+      const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
+      const managed = ['', ' v2', ' v3'].some(version => lines.includes(markerLine + version));
+      const mark = /pi-overlay|mark-ii/.test(content) || (platform !== 'win32' && st?.isSymbolicLink() && isMarkLauncherLink(entry.path));
+      if (managed && content === forwarding) {
+        entry.status = 'already-forwarding';
+        record('alreadyExisted', entry.path, 'already forwards to Agent');
+      } else if (!mark && !managed) {
+        entry.status = 'skipped';
+        record('skipped', entry.path, 'missing or unrecognized launcher; preserved');
+      } else pending.push(candidate);
+    }
+    active = undefined;
+    migrateProfile();
+    if (report.manual.some(item => item.reason.startsWith('durable importer failed'))) {
+      throw new Error('Durable session import failed; launchers unchanged');
+    }
+    for (const candidate of pending) {
+      active = candidate;
+      const { entry, name, forwarding } = candidate;
+      if (dryRun) {
+        entry.backup = backup(entry.path, true);
+        entry.status = 'planned';
+        record('copied', entry.path, `forward to Agent; backup: ${entry.backup}`);
+        continue;
+      }
+      // Keep the staged file next to the final wrapper: both probe and launch
+      // must resolve the same sibling agent.cmd / Agent home.
+      const temp = join(dirname(entry.path), `.mark-migration-${randomUUID()}-${name}`);
+      candidate.temp = temp;
+      writeFileSync(temp, forwarding, { flag: 'wx', mode: 0o755 });
+      const result = probeLauncher(temp, { platform, home, store });
+      if (result.status !== 0 || result.error || result.signal) {
+        const detail = result.error?.code || result.signal || `exit ${result.status}`;
+        throw new Error(`Launcher --version probe failed (${detail}); launchers unchanged`);
+      }
+    }
+    if (!dryRun) {
+      // Complete all backups before publishing any launcher.
+      for (const candidate of pending) {
+        active = candidate;
+        candidate.entry.backup = backup(candidate.entry.path, true);
+      }
+      for (const candidate of pending) {
+        active = candidate;
+        const { entry, temp } = candidate;
+        renameLauncher(temp, entry.path);
+        entry.status = 'converted';
+        swapped.push(candidate);
+      }
+      for (const { entry } of swapped) record('copied', entry.path, `forward to Agent; backup: ${entry.backup}`);
+    }
+  } catch (error) {
+    report.error = error.code || (error instanceof SyntaxError ? 'Invalid settings JSON' : error.message);
+    if (active) {
+      active.entry.status = 'blocked';
+      record('manual', active.entry.path, report.error);
+    }
+    for (const { entry } of swapped.reverse()) {
+      try {
+        renameLauncher(entry.backup, entry.path);
+        entry.backup = null; // The rename consumed the backup and restored the original.
+        entry.status = 'rolled-back';
+      } catch (rollbackError) {
+        entry.status = 'rollback-failed';
+        record('manual', entry.path, `Restore launcher from ${entry.backup} (${rollbackError.code || 'rename failed'})`);
+      }
+    }
+  } finally {
+    for (const { temp } of pending) {
+      if (!temp) continue;
+      try { rmSync(temp, { force: true }); }
+      catch { record('manual', temp, 'Could not remove staged launcher'); }
     }
   }
-  const skills = join(home, '.agents/skills');
-  safeParents(dirname(skills));
-  if (info(skills)?.isDirectory() && !info(skills).isSymbolicLink() && !existsSync(join(store, 'skills'))) record('manual', skills, 'Agent standard skills unavailable; activate Agent before migrating links');
-  else if (info(skills)?.isDirectory() && !info(skills).isSymbolicLink()) {
-    for (const name of readdirSync(skills).sort()) {
-      const link = join(skills, name);
-      if (!info(link)?.isSymbolicLink()) continue;
-      const target = resolve(skills, readlinkSync(link));
-      if (!within(markStore, target)) continue;
-      const standard = join(store, 'skills', name), saved = backup(link);
-      const available = existsSync(standard);
-      record('copied', link, `${available ? 'repoint to Agent' : 'remove obsolete Mark link'}; backup: ${saved}`);
-      if (!dryRun) { unlinkSync(link); if (available) createSymlink(resolve(standard), link, platform === 'win32' ? 'junction' : undefined); }
-    }
-  }
-  if (info(join(source, 'superagent'))) record('manual', join(source, 'superagent'), 'daemon state not migrated; stop/reconfigure manually');
-  const worktrees = join(source, 'mark/worktrees');
-  function inspectTrees(path) {
-    if (!info(path)?.isDirectory() || info(path).isSymbolicLink()) return;
-    if (info(join(path, '.git'))) {
-      const git = args => spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', path, ...args], { encoding: 'utf8' });
-      const dirty = git(['status', '--porcelain']), branch = git(['branch', '--show-current']);
-      const ahead = git(['rev-list', '--count', '@{upstream}..HEAD']);
-      if (dirty.status !== 0 || dirty.stdout.trim() || ahead.status !== 0 || Number(ahead.stdout) > 0) record('manual', path, `worktree preserved; branch ${branch.stdout.trim() || '(detached)'}; ${dirty.stdout.trim() ? 'dirty; ' : ''}${ahead.status !== 0 ? 'no upstream/integration unknown' : `${Number(ahead.stdout)} commits ahead of upstream`}`);
-      return;
-    }
-    for (const name of readdirSync(path)) inspectTrees(join(path, name));
-  }
-  inspectTrees(worktrees);
   return report;
 }

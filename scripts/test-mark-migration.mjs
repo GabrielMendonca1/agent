@@ -2,7 +2,7 @@
 // Every subprocess has a fixture HOME and explicit profile; never inherit the user's profile.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,16 +10,17 @@ import { migrateFromMark } from './lib/mark-migration.mjs';
 import { writeAgentConfig } from './lib/agent-runtime.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'agent-mark-migration-'));
-const home = join(root, 'home'), store = join(home, '.local/share/agent'), source = join(home, '.pi/agent'), dest = join(home, '.agent');
-const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_STORE: store, AGENT_REPO: resolve('.'), PI_CODING_AGENT_DIR: dest };
+const home = join(root, 'Usuário Ç'), store = join(home, '.local/share/agent'), source = join(home, '.pi/agent'), dest = join(home, '.agent');
+const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_STORE: store, AGENT_REPO: resolve('.'), PI_CODING_AGENT_DIR: join(home, 'inherited pane') };
 const put = (path, data) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, data); };
 const json = (path, data) => put(path, JSON.stringify(data));
-function run(...args) {
+function migrateCli(expectedStatus, ...args) {
   const r = spawnSync('bash', ['scripts/agent-wrapper.sh', 'migrate-from-mark', '--json', ...args], { env, encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.equal(r.status, expectedStatus, r.stderr + r.stdout);
   assert.ok(!r.stdout.includes('SECRET_VALUE'));
   return JSON.parse(r.stdout);
 }
+const run = (...args) => migrateCli(0, ...args);
 function snapshot(path) {
   const result = [];
   function walk(p) {
@@ -143,6 +144,15 @@ try {
   const plannedLauncher = run('--dry-run').launchers[0];
   assert.equal(plannedLauncher.status, 'planned');
   assert.deepEqual(snapshot(home), beforeSymlinkMigration);
+  const agent = join(home, '.local/bin/agent');
+  const goodAgent = readFileSync(agent, 'utf8');
+  put(agent, '#!/bin/bash\nprintf "SECRET_VALUE\\n" >&2\nexit 9\n');
+  const failedProbe = migrateCli(1);
+  assert.ok(failedProbe.error);
+  assert.equal(failedProbe.launchers[0].status, 'blocked');
+  assert.equal(failedProbe.launchers[0].backup, null);
+  assert.equal(readlinkSync(pi), relativeMarkPi);
+  put(agent, goodAgent);
   const converted = run().launchers[0];
   assert.deepEqual(converted, { path: pi, status: 'converted', backup: `${pi}.before-agent-migration-1` });
   assert.ok(lstatSync(pi).isFile());
@@ -189,7 +199,12 @@ try {
   assert.ok(run('--include-credentials').alreadyExisted.some(e => e.path === join(dest, 'auth.json')));
   assert.ok(!existsSync(join(root, 'outside')));
   // Simulate the Windows branch without touching the host profile or requiring symlink privileges.
-  const winHome = join(root, 'win-home'), winStore = join(winHome, '.local/share/agent');
+  assert.equal(run('--destination', join(home, 'explicit Agent')).destination, join(home, 'explicit Agent'));
+  const explicit = spawnSync(pi, ['--version'], { env: launchEnv(undefined), encoding: 'utf8' });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(explicit.stdout, `Agent --version ${join(home, 'explicit Agent')}\n`);
+  assert.ok(!existsSync(env.PI_CODING_AGENT_DIR));
+  const winHome = join(root, 'Windows Usuário Ç'), winStore = join(winHome, '.local/share/agent');
   put(join(winHome, '.local/bin/agent.cmd'), '@echo off');
   for (const ext of ['cmd', 'ps1']) put(join(winHome, `.local/bin/pi.${ext}`), '# pi-overlay Mark launcher');
   const winSkill = join(winHome, '.agents/skills/demo');
@@ -199,17 +214,56 @@ try {
   mkdirSync(markTarget, {recursive:true});
   symlinkSync(markTarget, winSkill);
   const options={home:winHome,store:winStore,destination:join(winHome,'.agent'),platform:'win32'};
+  const cmdPath = join(winHome, '.local/bin/pi.cmd'), psPath = join(winHome, '.local/bin/pi.ps1');
+  const markText = '# pi-overlay Mark launcher';
   const beforeWin=snapshot(winHome);
   migrateFromMark({...options,dryRun:true});
   assert.deepEqual(snapshot(winHome),beforeWin);
+  const profileError = migrateFromMark({ ...options, createSymlink: () => { throw new Error('simulated skill failure'); },
+    probeLauncher: () => assert.fail('must finish profile work before probing') });
+  assert.equal(profileError.error, 'simulated skill failure');
+  assert.deepEqual(profileError.launchers.map(e => e.status), ['not-converted', 'not-converted']);
+  assert.equal(readFileSync(cmdPath, 'utf8'), markText);
+  assert.equal(readFileSync(psPath, 'utf8'), markText);
   const junctions=[];
-  migrateFromMark({...options,createSymlink:(target,path,type)=>{junctions.push([target,path,type]);symlinkSync(target,path);}});
-  const cmd = readFileSync(join(winHome, '.local/bin/pi.cmd'), 'utf8');
-  assert.ok(cmd.includes(`set "PI_CODING_AGENT_DIR=${options.destination}"`));
+  const probes = [];
+  const withProbes = { ...options, probeLauncher: path => {
+    assert.equal(readFileSync(cmdPath, 'utf8'), markText);
+    assert.equal(readFileSync(psPath, 'utf8'), markText);
+    assert.equal(realpathSync(winSkill), realpathSync(join(winStore, 'skills/demo')));
+    probes.push(path);
+    return { status: 0 };
+  } };
+  const rolledBack = migrateFromMark({ ...withProbes, createSymlink: (target,path,type) => {
+    junctions.push([target,path,type]); symlinkSync(target,path);
+  }, renameLauncher: (from, to) => {
+    if (to === psPath) {
+      assert.match(readFileSync(cmdPath, 'utf8'), /forwarding wrapper v3/);
+      throw Object.assign(new Error('simulated locked pi.ps1'), { code: 'EPERM' });
+    }
+    renameSync(from, to);
+  } });
+  assert.equal(rolledBack.error, 'EPERM');
+  assert.deepEqual(rolledBack.launchers.map(e => e.status), ['rolled-back', 'blocked']);
+  assert.equal(rolledBack.launchers[0].backup, null);
+  assert.equal(readFileSync(rolledBack.launchers[1].backup, 'utf8'), markText);
+  assert.equal(readFileSync(cmdPath, 'utf8'), markText);
+  assert.equal(readFileSync(psPath, 'utf8'), markText);
+  assert.equal(probes.length, 2);
+  assert.ok(probes.every(path => !existsSync(path)));
+  const winReport = migrateFromMark(withProbes);
+  assert.equal(winReport.error, undefined);
+  const cmdBytes = readFileSync(cmdPath);
+  assert.ok(cmdBytes.every(byte => byte < 128), 'default .cmd must be ASCII even in a Unicode home');
+  const cmd = cmdBytes.toString('ascii');
+  assert.ok(cmd.includes('%~dp0..\\..\\.agent'));
   assert.match(cmd, /if not defined PI_CODING_AGENT_DIR goto :agent_default_profile/);
   assert.match(cmd, /if \/i "%%~fI"=="%%~fJ" goto :agent_default_profile/);
-  assert.match(cmd, /call "%~dp0agent.cmd" %\*/);
-  const ps = readFileSync(join(winHome, '.local/bin/pi.ps1'), 'utf8');
+  assert.match(cmd, /"%~dp0agent.cmd" %\*/);
+  const psBytes = readFileSync(psPath);
+  assert.deepEqual([...psBytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+  const ps = psBytes.toString('utf8');
+  assert.ok(ps.includes(options.destination));
   assert.match(ps, /OrdinalIgnoreCase/);
   assert.match(ps, /if \(\$useDefault\) \{ \$env:PI_CODING_AGENT_DIR = /);
   assert.match(ps, /agent.cmd.*@args/);
@@ -218,5 +272,9 @@ try {
   assert.ok(junctions.every(([target,,type])=>resolve(target)===target&&type==='junction'));
   assert.equal(realpathSync(winSkill),realpathSync(join(winStore,'skills/demo')));
   assert.equal(migrateFromMark(options).alreadyExisted.filter(e=>/pi\.(cmd|ps1)$/.test(e.path)).length,2);
+  put(cmdPath, '@echo off\r\nrem not our launcher; comments mention agent.cmd\r\n');
+  const unmanaged = migrateFromMark(options);
+  assert.equal(unmanaged.launchers[0].status, 'skipped');
+  assert.match(readFileSync(cmdPath, 'utf8'), /not our launcher/);
   console.log('ok Mark migration: isolated HOME, dry-run, copy, durable import, repeat, privacy, backups, skill realpath');
 } finally { rmSync(root, { recursive: true, force: true }); }
