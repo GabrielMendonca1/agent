@@ -34,6 +34,13 @@ try {
   };
   const { CoreV5, itemOf } = await jiti.import(join(repo, 'extensions/megamind/core-v5.ts'));
   const { CoreV6, parseItem, resetCore, resolveCore } = await jiti.import(join(repo, 'extensions/megamind/core.ts'));
+  await new CoreV5().hello({ session_id: 'sender', project_id: 'project', harness: 'pi', label: 'Legacy pane',
+    note: 'working', pid: 100, pid_birth: '2026-01-01T00:00:00Z', repo_key: 'example.org/team/test',
+    last_input_at: '2026-01-01T00:00:00Z', hidden: true, follow: { kind: 'room', id: 'r', on: true }, unknown: true });
+  ok('v5 register_agent sends only legacy allowlisted fields', () => {
+    assert.deepEqual(calls.find(call => call.name === 'register_agent').arguments,
+      { session_id: 'sender', project_id: 'project', harness: 'pi', label: 'Legacy pane', note: 'working' });
+  });
   for (const Core of [CoreV5, CoreV6]) {
     const core = new Core();
     for (const to of ['@Handle', 'actor:pb:person123']) {
@@ -95,7 +102,7 @@ try {
         assert.deepEqual([...channel.features], []);
         assert.deepEqual(seen.at(-1).arguments, { session_id, cursor: 'opaque-receipt', limit: 20 });
       });
-      await new CoreV5().hello(presence);
+      await new CoreV5({ features: ["inbox_presence"] }).hello(presence);
       assert.deepEqual(seen.find(call => call.name === 'register_agent').arguments, presence);
     } finally { globalThis.fetch = fetchBefore; }
   }

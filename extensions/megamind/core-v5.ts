@@ -182,7 +182,12 @@ export class CoreV5 implements MegamindCore {
   }
 
   async hello(args: HelloArgs, signal?: AbortSignal): Promise<CoreHello> {
-    const { cwd: _cwd, ...payload } = args;
+    const { session_id, project_id, harness, label, note, branch, paths, idle, last_prompt, last_input_at, inbox_pin, pid, pid_birth, open_command_id } = args;
+    const payload = { session_id, project_id, harness, label, note, branch, paths, idle,
+      ...(this.lastPrompt ? { last_prompt } : {}),
+      ...(this.features.has("inbox_presence") ? { last_input_at, inbox_pin } : {}),
+      ...(this.features.has("device_commands") ? { open_command_id, ...(pid && pid_birth ? { pid, pid_birth } : {}) } : {}),
+    };
     const session = await checkedToolCall(TOOL.register, payload, signal);
     const record = resultRecord(session);
     await verifyGatewayAuth();
