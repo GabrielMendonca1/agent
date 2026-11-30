@@ -1,11 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { IntakeJournal, deliveryKey } from "./intake.ts";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveCore, type CoreItem, type CorePerson, type MegamindCore } from "./core.ts";
 import { TOOL } from "./contract.ts";
-import { checkedToolCall, currentAuthContext, withGatewayAuth, withGatewayCompany } from "./gateway.ts";
+import { cacheDir, checkedToolCall, currentAuthContext, withGatewayAuth, withGatewayCompany } from "./gateway.ts";
 import { companyOf, megamindProfile, otherEnrollments, type MegamindCompanyId } from "./profile.ts";
 export class CompanyRoutingError extends Error {}
 
@@ -46,7 +47,7 @@ export async function auditCrossCompany(route: CompanyRoute, target: string, siz
 
 export class CompanyRouting {
   private readonly senders = new Map<MegamindCompanyId, { core: MegamindCore; pending: Promise<CompanySender> }>();
-  private readonly confirmedRoutes = new Set<string>();
+  private readonly confirmedRoutes = new Map<string, { from: unknown; to: unknown }>();
   private lifetime = new AbortController();
 
   configured(): MegamindCompanyId[] {
@@ -57,7 +58,7 @@ export class CompanyRouting {
     return withGatewayCompany(company, () => resolveCore(signal, true, undefined, false, this.lifetime.signal));
   }
 
-  async select(explicit: unknown, target: string, sending: boolean, confirmed: boolean,
+  async select(explicit: unknown, target: string, sending: boolean, confirmed: boolean | ((company: MegamindCompanyId) => boolean),
     primaryCore: () => Promise<MegamindCore>, signal?: AbortSignal): Promise<CompanyRoute | undefined> {
     const profile = megamindProfile();
     const primary = companyOf(profile.id)?.id;
@@ -97,19 +98,27 @@ export class CompanyRouting {
     }
     if (sending && primary) {
       const key = `${primary}:${company}`;
-      if (confirmed) this.confirmedRoutes.add(key);
-      if (!this.confirmedRoutes.has(key)) throw new CompanyRoutingError("cross_company_requires_confirmation");
+      const from = await currentAuthContext();
+      const to = await withGatewayCompany(company, currentAuthContext);
+      if (!from || !to) throw new CompanyRoutingError("not_found");
+      if (typeof confirmed === "function" ? confirmed(company) : confirmed) this.confirmedRoutes.set(key, { from, to });
+      const proof = this.confirmedRoutes.get(key);
+      if (proof?.from !== from || proof?.to !== to) {
+        this.confirmedRoutes.delete(key);
+        throw new CompanyRoutingError("cross_company_requires_confirmation");
+      }
     }
     return { company, ...(sending && primary ? { crossFrom: primary } : {}) };
   }
 
-  async sender(company: MegamindCompanyId, core: MegamindCore, signal?: AbortSignal): Promise<CompanySender> {
+  async sender(company: MegamindCompanyId, core: MegamindCore, signal?: AbortSignal, pane?: string): Promise<CompanySender> {
     let entry = this.senders.get(company);
     if (entry?.core !== core) {
-      const id = randomUUID();
-      const hidden = core.features?.has("hidden_sessions") === true;
+      const hidden = core.features?.has("inbox_eligible_only") === true && core.features?.has("hidden_sessions") === true;
+      const hex = pane && core.authContext && createHash("sha256").update(JSON.stringify([pane, company, core.authContext.endpoint, core.authContext.credentialHash])).digest("hex");
+      const id = hidden && hex ? `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}` : randomUUID();
       const pending = (async (): Promise<CompanySender> => {
-        if (hidden) await checkedToolCall(TOOL.hello, { session_id: id, harness: "pi", project_id: "unscoped", label: "Pi", hidden: true }, signal);
+        if (hidden) await core.hello({ session_id: id, harness: "pi", project_id: "unscoped", label: "Hidden Pi", hidden: true }, signal);
         else if (!core.features?.has("held_delivery")) throw new CompanyRoutingError(`This company does not support sending without presence.${NO_REPLIES}`);
         return { core, id, hidden, cursor: "", sent: new Set() };
       })();
@@ -127,7 +136,7 @@ export class CompanyRouting {
     if (sender.sent.size > 500) sender.sent.delete(sender.sent.values().next().value!);
   }
 
-  async replies(company: MegamindCompanyId): Promise<CoreItem[]> {
+  async replies(company: MegamindCompanyId, inserted: ReadonlySet<string> = new Set()): Promise<CoreItem[]> {
     const entry = this.senders.get(company);
     if (!entry) return [];
     const sender = await entry.pending;
@@ -138,13 +147,17 @@ export class CompanyRouting {
     const pending = withGatewayCompany(company, async () => {
       const { core, id } = sender;
       if (await currentAuthContext() !== core.authContext || this.senders.get(company) !== entry) return [];
-      const batch = await core.readInbox?.(id, sender.cursor, 20, signal) ?? await core.read(id, { limit: 20 }, signal);
-      signal.throwIfAborted();
-      const items = Array.isArray(batch) ? batch : batch.items;
-      if (core.acknowledges && items.length) await core.ack(id, items.map(item => item.id), signal);
-      if (!Array.isArray(batch) && batch.cursor !== undefined) sender.cursor = batch.cursor;
-      return items.filter(item => (item.kind === "reply" && sender.sent.has(item.id))
-        || (item.kind === "message" && !!item.reply_to && sender.sent.has(item.reply_to)));
+      const auth = core.authContext;
+      if (!auth) return [];
+      return withGatewayAuth(auth, async () => {
+        const journal = new IntakeJournal(cacheDir(), auth, id);
+        const pending = await journal.recover(inserted, signal);
+        if (pending.length) return pending;
+        const batch = await core.readInbox?.(id, "", 20, signal);
+        if (Array.isArray(batch) || !batch?.cursor || !batch.items.length) return [];
+        await journal.stage(id, batch.cursor, batch.items);
+        return (await journal.recover(inserted, signal)).filter(item => !inserted.has(deliveryKey(item)));
+      });
     });
     sender.polling = pending;
     try { return await pending; } finally { sender.polling = undefined; }

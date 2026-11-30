@@ -1,3 +1,5 @@
+import { scanAttachment, scanOutbound } from "./egress.ts";
+import { configuredSecretValues } from "./gateway.ts";
 import { secretStore } from "./trust.ts";
 // Arquivos no chat do Megamind: o agente manda arquivos locais e baixa os que
 // recebe. MCP não carrega bytes, então o envio é o multipart de
@@ -78,13 +80,16 @@ async function authorized(signal?: AbortSignal): Promise<{ endpoint: string; bea
 }
 
 export type UploadArgs = { session_id: string; body: string; request_id: string; files: readonly LocalFile[] }
-  & ({ channel: string } | { to: string });
+  & ({ channel: string } | { to: string }) | { v7: JsonObject; files: readonly LocalFile[] };
 
 /** Envia a mensagem com arquivos; a resposta é a mesma do `chat_post` (`message_id`, `woken`). */
 export async function uploadChat(args: UploadArgs, signal?: AbortSignal): Promise<JsonObject> {
   const auth = await authorized(signal);
   const form = new FormData();
-  if ("to" in args) {
+  const { files: _outgoingFiles, ...metadata } = args;
+  const secrets = configuredSecretValues();
+  scanOutbound(metadata, secrets);
+  if ("to" in args || "v7" in args) {
     const { files: _files, ...payload } = args;
     form.set("args", JSON.stringify(payload));
   } else {
@@ -106,12 +111,14 @@ export async function uploadChat(args: UploadArgs, signal?: AbortSignal): Promis
         if (!bytesRead) throw new Error("Attachment changed before upload");
         position += bytesRead;
       }
+      scanOutbound(file.name, secrets);
+      scanAttachment(bytes, secrets);
       form.append("attachments", new Blob([bytes], { type: file.mime }), file.name);
     } finally {
       await handle.close();
     }
   }
-  const response = await fetch(attachmentUrl(auth.endpoint, "to" in args ? "send" : "chat"), {
+  const response = await fetch(attachmentUrl(auth.endpoint, ("to" in args || "v7" in args) ? "send" : "chat"), {
     method: "POST",
     redirect: "error",
     headers: { Accept: "application/json", Authorization: `Bearer ${auth.bearer}` },
@@ -329,6 +336,7 @@ export async function downloadFiles(message_id: string, files: { name: string; s
   const routes: AttachmentRoute[] = route ? [route] : ["chat", "messages", "requests"];
   const auth = await authorized(signal);
   const saved: string[] = [];
+  const entries: Array<{path: string; name: string; size: number; mime: string}> = [];
   const images: InboxImage[] = [];
   const imageHints: string[] = [];
   let failed = 0;
@@ -366,6 +374,7 @@ export async function downloadFiles(message_id: string, files: { name: string; s
       }
       const bytes = Buffer.concat(chunks, size);
       const path = await saveAttachment(dir, leaf, bytes);
+      entries.push({ path, name: leaf, size, mime: response.headers.get("content-type")?.split(";")[0] ?? "application/octet-stream" });
       saved.push(path);
       const mimeType = size <= MAX_IMAGE_BYTES && images.length < imageLimit ? imageMime(bytes) : undefined;
       const image = mimeType ? await normalizeInboxImage(bytes, auth.signal) : undefined;
@@ -376,7 +385,7 @@ export async function downloadFiles(message_id: string, files: { name: string; s
       failed++;
     }
   }
-  return { saved, images, imageHints, failed };
+  return { saved, images, imageHints, failed, entries };
 }
 
 /** `@handle` → handle e o grupo → seu canal: só o chat recebe arquivo. */

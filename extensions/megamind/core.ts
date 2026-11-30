@@ -71,6 +71,13 @@ export type CoreItem = {
   result_owner_id?: string;
   result_via?: string;
   reply_to?: string;
+  reply_ref?: string;
+  repo?: string;
+  wireKind?: string;
+  version?: number;
+  generation?: number;
+  message?: JsonObject;
+  task?: JsonObject;
   ask?: { title?: string; status?: string };
   created_at?: string;
   /** Arquivos de uma mensagem do chat; baixados com megamind_fetch. */
@@ -276,6 +283,13 @@ export function parseItem(value: unknown): CoreItem | undefined {
     ...optional(value, "result_owner_id"),
     ...optional(value, "result_via"),
     ...optional(value, "reply_to"),
+    ...optional(value, "reply_ref"),
+    ...optional(value, "repo"),
+    ...(object(value.message) ? { message: value.message } : {}),
+    ...(object(value.task) ? { task: value.task } : {}),
+    ...(Number.isSafeInteger(value.version) && typeof value.version === "number" ? { version: value.version, wireKind: kind === "ask" ? "request" : kind === "reply" ? "request_update"
+      : text(value.reply_ref)?.startsWith("chat:") ? "chat" : text(value.kind) } : {}),
+    ...(Number.isSafeInteger(value.generation) && typeof value.generation === "number" ? { generation: value.generation } : {}),
     ...(ask && (ask.title || ask.status) ? { ask } : {}),
     ...optional(value, "created_at"),
     ...parseAttachments(value.attachments),
@@ -395,7 +409,10 @@ export class CoreV6 implements MegamindCore {
   }
 
   async hello(args: HelloArgs, signal?: AbortSignal): Promise<CoreHello> {
-    const { cwd, ...base } = args;
+    const { cwd, repo_key, hidden, follow, active_task, ...legacy } = args;
+    const v7 = this.features.has("inbox_eligible_only");
+    const base = { ...legacy, ...(this.features.has("collab_v7") ? { ...(follow ? { follow } : {}), ...(active_task !== undefined ? { active_task } : {}) } : {}), ...(v7 ? { agent_protocol: "v7", ...(repo_key ? { repo_key } : {}) } : {}),
+      ...(v7 && hidden === true && this.features.has("hidden_sessions") ? { hidden: true } : {}) };
     const workingDir = cwd?.trim();
     const payload = !this.awaitingHello && this.agentCwd && workingDir !== undefined && !/\p{Cc}/u.test(workingDir) && [...workingDir].length <= 512
       ? { ...base, cwd: workingDir }
@@ -474,14 +491,15 @@ export class CoreV6 implements MegamindCore {
   }
 
   async readInbox(session_id: string, cursor: string, limit: number, signal?: AbortSignal): Promise<InboxBatch | CoreItem[]> {
-    if (!this.inboxCursor) {
+    const v7 = this.features.has("inbox_eligible_only");
+    if (!this.inboxCursor && !v7) {
       if (!this.features.has("operator_grants")) return this.read(session_id, { limit }, signal);
       const result = requireOk(TOOL.read, await toolCall(TOOL.read, { session_id, limit }, signal));
       return { items: parseItems(result), discarded: 0, controls: parseControls(resultRecord(result), this.features) };
     }
-    const result = requireOk(TOOL.read, await toolCall(TOOL.read, { session_id, cursor, limit, ...(this.features.has("channel_kind") ? { kinds: ["channel"] } : {}) }, signal));
+    const result = requireOk(TOOL.read, await toolCall(TOOL.read, v7 ? { session_id, cursor: "" } : { session_id, cursor, limit, ...(this.features.has("channel_kind") ? { kinds: ["channel"] } : {}) }, signal));
     const record = resultRecord(result);
-    if (!Array.isArray(record?.items) || record.items.length > limit
+    if (!Array.isArray(record?.items) || record.items.length > (v7 ? 50 : limit)
       || typeof record.cursor !== "string" || (record.items.length === 0) !== (record.cursor === "")) {
       throw new CoreError("malformed Megamind inbox batch");
     }
@@ -586,7 +604,7 @@ export async function resolveCore(signal?: AbortSignal, requireProbe = false, au
       const probe = await probeCore(signal);
       lifetime?.throwIfAborted();
       // The new hub must first complete hello before optional comms are enabled.
-      if (awaitingHello) probe.features = [];
+      if (awaitingHello) probe.features = probe.features?.filter(feature => feature === "inbox_eligible_only" || feature === "collab_v7" || feature === "hidden_sessions");
       if (probe.core !== undefined && probe.core >= CORE_V6) return bindCore(new CoreV6(probe, awaitingHello), context, lifetime);
       const { CoreV5 } = await import("./core-v5.ts");
       lifetime?.throwIfAborted();

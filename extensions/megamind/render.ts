@@ -279,6 +279,16 @@ export interface ParsedMessage {
  * texto que não é bloco nenhum devolve `undefined` (cai no render padrão).
  */
 export function parseInboxMessage(content: string): ParsedMessage | undefined {
+	const v7 = /^\[MM (?<id>\S+) (?<who>.*) → (?<to>.*) ref=(?<ref>\S+)\]\n\[megamind\]\n(?<body>[\s\S]*?)\n\[\/megamind\](?:\n|$)/u.exec(content);
+	if (v7?.groups) {
+		const { id, who, to, ref } = v7.groups;
+		const lines = (v7.groups.body ?? "").split("\n");
+		if (lines[0]?.startsWith("repo: ")) lines.shift();
+		const variant = /^(task|reply)(?:: |$)/u.exec(lines[0] ?? "")?.[1];
+		const title = variant ? lines.shift()?.slice(variant.length + 2) : undefined;
+		const body = lines.join("\n").replace(/^\[(?:you|operator|member|data|direct_human|human_prompt|member_agent)\] /gmu, "");
+		return { kind: variant === "task" ? "PEDIDO" : variant === "reply" ? "RESPOSTA" : "MENSAGEM", id: id ?? "", who: who ?? "", title, meta: metaOf([to, ref]), body, footer: content.slice(v7[0].length).trim() };
+	}
 	const compact = /^\[megamind (?<room>#[^ ·]+) · (?<kind>msg|task|reply)(?: (?<id>[^ "·]+))?(?: "(?<title>[^"]*)")? · from (?<who>[^·]+) · (?<at>[^\]\n]+)\]\n(?<body>[\s\S]*?)\n\[\/megamind\](?:\n|$)/u.exec(content);
 	if (compact?.groups) {
 		const { room, kind, id, title, who, at, body } = compact.groups;
@@ -347,7 +357,7 @@ export function messageHeader(parsed: ParsedMessage): string {
 export function parseInboxMessages(content: string): ParsedMessage[] {
 	const first = parseInboxMessage(content);
 	if (!first) return [];
-	if (content.startsWith("[megamind ")) return content.split(/\n\n(?=\[megamind )/u).flatMap(block => {
+	if (content.startsWith("[megamind ") || content.startsWith("[MM ")) return content.split(/\n\n(?=\[(?:MM|megamind) )/u).flatMap(block => {
 		const parsed = parseInboxMessage(block);
 		return parsed ? [parsed] : [];
 	});

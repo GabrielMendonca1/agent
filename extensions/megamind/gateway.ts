@@ -1,3 +1,4 @@
+import { scanOutbound, SecretDetected } from "./egress.ts";
 import { debuglog } from "node:util";
 import { coreErrorMessage } from "./error-message.ts";
 // Transporte da extensão arca-megamind: config do enrollment, credencial e a chamada
@@ -152,6 +153,10 @@ export function assertSafeUrl(value: string): URL {
 
 // The identity object changes even when a previously observed account or hub returns.
 export type AuthContext = Readonly<{ company: string; configPath: string; endpoint: string; credentialHash: string }>;
+const observedSecrets = new Map<string, string>();
+export function configuredSecretValues(): string[] {
+  return [...observedSecrets.values(), ...Object.entries(process.env).flatMap(([key, value]) => /(?:TOKEN|API_KEY|PASSWORD|SECRET|PRIVATE_KEY)$/iu.test(key) && value ? [value] : [])];
+}
 const observedAuth = new Map<string, AuthContext>();
 const companyScope = new AsyncLocalStorage<MegamindCompanyId>();
 export const gatewayScope = () => companyScope.getStore() ?? "default";
@@ -173,11 +178,14 @@ async function loadAuth() {
   const company = scope === "default" ? undefined : companyOf(scope);
   const path = resolve(company && company.id !== profile.id
     ? companyConfigPath(company, process.env, homedir()) : profile.configPath ?? defaultConfigPath());
-  const id = company?.id ?? profile.id;
   try {
     const config = await readMetadata(path, profile.id === "none" || (!company && profile.id === "personal"));
-    const endpoint = assertSafeUrl(config.endpoint).href;
+    const url = assertSafeUrl(config.endpoint);
+    const endpoint = url.href;
+    // A custom config file can still be enrolled at a canonical tenant MCP route.
+    const id = company?.id ?? (profile.id === "custom" ? /\/api\/(arca|omni)\/mcp\/?$/u.exec(url.pathname)?.[1] ?? profile.id : profile.id);
     const bearer = await token(config.tokenFile);
+    observedSecrets.set(scope, bearer);
     const credentialHash = createHash("sha256").update(bearer).digest("hex");
     let context = observedAuth.get(scope);
     if (context?.company !== id || context.configPath !== path || context.endpoint !== endpoint || context.credentialHash !== credentialHash) {
@@ -238,6 +246,11 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
     throw new GatewayPreSendError("Megamind enrollment could not be verified or the request was cancelled before sending.");
   }
   const { endpoint, bearer, context } = auth;
+  try { scanOutbound(params, configuredSecretValues()); }
+  catch (error) {
+    if (error instanceof SecretDetected) throw new GatewayPreSendError(error.message);
+    throw error;
+  }
   authObservation.getStore()?.add(context);
   const controller = new AbortController();
   const abort = () => controller.abort();

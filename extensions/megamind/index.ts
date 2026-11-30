@@ -1,5 +1,7 @@
+import { scanOutbound, SecretDetected } from "./egress.ts";
+import { deliveryKey, IntakeJournal } from "./intake.ts";
 import { randomUUID } from "node:crypto";
-import { blockTool, combineOrigins, DATA, explicitlyRequestsRelease, forwarded, OWNER, type Origin } from "./trust.ts";
+import { blockTool, combineOrigins, DATA, forwarded, OWNER, type Origin } from "./trust.ts";
 import { CompanyRouting } from "./company-routing.ts";
 import { selfBirth } from "./process-identity.ts";
 import { buildTranscript } from "./transcript.ts";
@@ -31,6 +33,7 @@ import {
   cacheDir,
   checkedToolCall,
   configPath,
+  configuredSecretValues,
   currentAuthContext,
   isCurrentAuth,
   observeAuth,
@@ -167,6 +170,20 @@ function parseOverlaps(value: unknown): Overlap[] {
 export type ExtensionOptions = { now?: () => number; inboxDeliveryTimeoutMs?: number; inboxDeliveryRetryMs?: number };
 
 export default function arcaMegamindExtension(pi: ExtensionAPI, options: ExtensionOptions = {}) {
+  // Register before any other Megamind handler. Only trusted Pi input events
+  // can contribute prompt Parts; never reconstruct them from model history.
+  let humanInputs: Array<{ type: "text"; text: string } | InboxImage> = [];
+  let nextUserInput = false;
+  pi.on("input", async event => {
+    if (event.source !== "interactive" && event.source !== "rpc") { nextUserInput = false; return; }
+    if (event.text !== undefined) humanInputs.push({ type: "text", text: event.text });
+    for (const image of event.images ?? []) humanInputs.push({ ...image });
+    nextUserInput = true;
+    lastActivity = now();
+    if (process.env.AGENT_CHILD === "1") return;
+    if (event.text?.trim()) lastPrompt = event.text.trim();
+    if (event.streamingBehavior !== "followUp" && (event.text?.trim() || event.images?.length)) lastInputAt = new Date(lastActivity).toISOString();
+  });
   const now = options.now ?? Date.now;
   let active = false;
   let sshTask: Promise<SshProvisionResult> | undefined;
@@ -201,12 +218,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       if (!current?.isIdle() || companyReplyPoll || signal.aborted || ownerClosing) return;
       const task = runInBackground(async () => {
         for (const company of companies.usedCompanies()) {
-          const items = await companies.replies(company).catch(() => []);
+          const items = await companies.replies(company, insertedKeys(current, company)).catch(() => []);
           if (signal.aborted || ownerClosing) return;
           if (!items.length) continue;
           pi.sendMessage({ customType: MESSAGE_TYPE,
             content: items.map(item => formatInboxItem(item, undefined, companyOf(company)?.label)).join("\n\n"),
-            display: true }, { deliverAs: "followUp", triggerTurn: true });
+            display: true, details: { intakeCompany: company, intakeKeys: items.map(deliveryKey) } }, { deliverAs: "followUp", triggerTurn: true });
         }
       });
       companyReplyPoll = task;
@@ -216,8 +233,21 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     companyReplyTimer.unref?.();
   }
 
-  let origin = OWNER;
+  let origin = DATA;
+  let v7Inbox = false;
+  let activeTask: string | null = null;
+  const stageKey = (items: CoreItem[]) => v7Inbox ? items.map(deliveryKey) : [];
+  function insertedKeys(ctx?: ExtensionContext, company?: string): Set<string> {
+    const keys = new Set<string>();
+    for (const entry of ctx?.sessionManager.getEntries?.() ?? ctx?.sessionManager.getBranch?.() ?? []) {
+      if (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE && object(entry.details) && entry.details.intakeCompany === company && Array.isArray(entry.details.intakeKeys)) {
+        for (const key of entry.details.intakeKeys) if (typeof key === "string") keys.add(key);
+      }
+    }
+    return keys;
+  }
   let locallyPrompted = false;
+  let originRef: string | undefined;
   const deliveryOrigins = new Map<string, Origin>();
   let registered = false;
   let presence: Presence | undefined;
@@ -358,7 +388,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const attested = (item: CoreItem, field: "body" | "result") => {
       if (itemContext.get(item) !== auth || !isCurrentAuth(auth)) return undefined;
       const via = field === "body" ? item.from_via : item.result_via;
-      const actor = field === "body" ? item.from_owner_id : item.result_owner_id;
+      const projected = object(item.message?.author) ? text(item.message.author.actor) : undefined;
+      const actor = field === "body" ? item.from_owner_id ?? projected : item.result_owner_id;
+      if (field === "body" && projected && item.generation && (!item.from_owner_id || item.from_owner_id === projected)) return projected;
       return via === "oauth" || via === "device" ? actor : undefined;
     };
     const people = items.some(item => {
@@ -366,14 +398,34 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       return actor && actor !== owner;
     }) ? await core().then(engine => engine.authContext === auth ? engine.who() : []).catch(() => []) : [];
     const classify = (item: CoreItem, field: "body" | "result"): Origin => {
-      const raw = field === "body" ? item.body : item.result;
+      const raw = field === "body" ? item.body ?? text(item.task?.body) ?? (item.message ? "message" : undefined) : item.result;
       const actor = attested(item, field);
       if (!actor || !raw || forwarded(raw)) return DATA;
-      if (actor === owner && ownerProof === proof) return OWNER;
-      const member = people.some(person => (person.org_role === "member" || person.org_role === "owner") &&
-        (person.owner_id === actor || (!person.owner_id && (field === "result" || item.kind !== "reply") && !!item.from.session_id
-          && person.sessions.some(session => session.session_id === item.from.session_id))));
-      return member ? { kind: "member", actor, release: explicitlyRequestsRelease(raw) } : DATA;
+      const author = object(item.message?.author) ? item.message.author : undefined;
+      const operator = actor === owner && ownerProof === proof && (field === "body" ? item.from_via : item.result_via) === "oauth"
+        && (!v7Inbox || (author?.operator === true && author.actor === actor));
+      const remote = item.version !== undefined || v7Inbox;
+      const member = actor === owner || people.some(person => (person.org_role === "member" || person.org_role === "owner")
+        && (person.owner_id === actor || (!person.owner_id && item.from.handle && person.handle.toLowerCase() === item.from.handle.toLowerCase())
+          || (!remote && !person.owner_id && item.from.session_id && person.sessions.some(s => s.session_id === item.from.session_id))));
+      const worktree = item.repo && item.repo === repo.repo_key ? repo.root : undefined;
+      if (operator && !remote) return { kind: "operator", actor };
+      if (!member) return DATA;
+      const parts = field === "body" && Array.isArray(item.message?.parts) ? item.message.parts : [];
+      const intent = [];
+      let actionable = false;
+      const recipient = selfHandle;
+      for (const part of parts) {
+        if (part?.type !== "text" || typeof part.text !== "string" || forwarded(part.text)) continue;
+        if (["direct_human", "human_prompt", "member_agent"].includes(part.provenance)) actionable = true;
+        if (part.provenance === "direct_human") intent.push({ text: part.text });
+        if (part.provenance === "human_prompt" && recipient) intent.push({ text: part.text, delegate: recipient });
+      }
+      const provenance = item.task?.body_provenance;
+      if (provenance === "direct_human") intent.push({ text: raw });
+      if (provenance === "human_prompt" && recipient) intent.push({ text: raw, delegate: recipient });
+      if (remote && !operator && !actionable && !["direct_human", "human_prompt", "member_agent"].includes(String(provenance))) return DATA;
+      return { kind: operator ? "operator" : "member", actor, ...(remote ? { company: auth.company, worktree } : {}), intent };
     };
     return classify;
   }
@@ -412,8 +464,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       authWork = new AbortController();
       reconnectingAuth = true;
       ownerProof = undefined;
+      activeTask = null;
       deliveryOrigins.clear();
-      if (origin.kind !== "owner") origin = DATA;
+      if (origin.kind !== "owner") { origin = DATA; originRef = undefined; }
       inboxPresenceSupported = false;
       reportedPin = false;
       lastPromptRefused = false;
@@ -460,6 +513,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** Solta a presença. Remapear o projeto não muda a sessão dona da inbox. */
   function dropPresence(): void {
+    v7Inbox = false;
+    activeTask = null;
     ownerProof = undefined;
     inboxPresenceSupported = false;
     reportedPin = false;
@@ -487,7 +542,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   function freshSession(): void {
     sshTask = undefined;
     ownerClosing = false;
-    origin = OWNER;
+    origin = DATA;
+    humanInputs = [];
+    nextUserInput = false;
     locallyPrompted = false;
     deliveryOrigins.clear();
     controlPeek = undefined;
@@ -575,7 +632,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         let result: CommandResult;
         try {
           result = { command_id: item.command_id, ok: true,
-            transcript: buildTranscript(ctx.sessionManager.getBranch(), item.limit, item.since) };
+            transcript: buildTranscript(ctx.sessionManager.getBranch(), item.limit, item.since).map(row => {
+              try { scanOutbound(row.text, configuredSecretValues()); return row; }
+              catch (error) { if (!(error instanceof SecretDetected)) throw error; return { ...row, text: "[redacted]" }; }
+            }) };
         } catch {
           result = { command_id: item.command_id, ok: false };
         }
@@ -601,6 +661,22 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const engine = await core(undefined, true);
       lifetime.throwIfAborted();
       if (reconnectingAuth || (before && before !== discoveryAuth)) throw new GatewayCallError("Megamind is reconnecting.");
+      if (v7Inbox && engine.features?.has("inbox_eligible_only") && engine.authContext) {
+        const auth = engine.authContext;
+        const journal = new IntakeJournal(cacheDir(), auth, session_id);
+        return readScoped(() => withGatewayAuth(auth, async () => {
+          const inserted = insertedKeys(priorityContext, auth.company);
+          const recover = () => journal.recover(inserted, lifetime);
+          const pending = await recover();
+          if (pending.length) return pending;
+          const batch = await engine.readInbox?.(session_id, "", limit, lifetime);
+          if (!batch || Array.isArray(batch)) throw new Error("Megamind did not return a fenced batch.");
+          if (batch.controls?.length) await handleControls(engine, session_id, batch.controls);
+          if (ownerClosing || !batch.cursor || !batch.items.length) return [];
+          await journal.stage(session_id, batch.cursor, batch.items);
+          return recover();
+        }));
+      }
       const batch = await readScoped(() => engine.readInbox ? engine.readInbox(session_id, cursor, limit) : engine.read(session_id, {}));
       if (Array.isArray(batch)) return batch;
       if (batch.controls?.length) await handleControls(engine, session_id, batch.controls);
@@ -643,12 +719,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       }
       const classify = await deliveryTrust(items, auth).catch(() => () => DATA);
       if (signal.aborted || !active || !isCurrentAuth(auth) || isIdle?.() !== true) return false;
-      const tools = pi.getActiveTools?.();
-      if (tools && !tools.includes("megamind_reply")) pi.setActiveTools([...tools, "megamind_reply"]);
-      const body = items.map(item => formatInboxItem(item, presence?.project_id, inboxLabel(), (row, field) => classify(row, field).kind)).join("\n\n");
+
+      const body = items.map(item => formatInboxItem(item, presence?.project_id, inboxLabel(), (row, field) => { const kind = classify(row, field).kind; return kind === "operator" ? "owner" : kind; })).join("\n\n");
       const deliveryOrigin = randomUUID();
       deliveryOrigins.set(deliveryOrigin, combineOrigins(items.flatMap(item => [
-        ...(item.body && !item.body_placeholder ? [classify(item, "body")] : []),
+        ...((item.body || item.message || item.task) && !item.body_placeholder ? [classify(item, "body")] : []),
         ...(item.result ? [classify(item, "result")] : []),
       ])));
       if (deliveryOrigins.size > 100) deliveryOrigins.delete(deliveryOrigins.keys().next().value!);
@@ -659,7 +734,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // The extension SDK returns void; Pi reports async rejection only to its host.
       pi.sendMessage(
         { customType: MESSAGE_TYPE, content: images.length ? [{ type: "text", text: content }, ...images] : content,
-          display: true, details: { inboxInsertion: markers[0], inboxInsertions: markers, deliveryOrigin } },
+          display: true, details: { inboxInsertion: markers[0], inboxInsertions: markers, intakeCompany: auth.company, intakeKeys: stageKey(items), deliveryOrigin, replyRef: items.length === 1 ? items[0]?.reply_ref : undefined } },
         { triggerTurn: true, deliverAs: "followUp" },
       );
       return true;
@@ -739,7 +814,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   /** `megamind_read` sem `with`: lê a caixa agora e entrega tudo de uma vez. */
   async function readInbox(): Promise<CoreItem[]> {
     const current = presence;
-    if (!active || ownerClosing) return [];
+    if (!active || ownerClosing || v7Inbox) return [];
     if (!current) return inbox.takeParked();
     await inbox.poll(current.session_id, now());
     if (!active) return [];
@@ -946,7 +1021,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
    * o campo recusa a chamada por validação; aí o cliente guarda isso e repete
    * sem ele — uma vez por sessão, nunca a cada heartbeat.
    */
-  async function sayHello(current: Presence, options: { idle?: boolean } = {}): Promise<CoreHello> {
+  async function sayHello(current: Presence, options: { idle?: boolean; follow?: Record<string, unknown> } = {}): Promise<CoreHello> {
     const revision = ++helloRevision;
     const generation = epoch;
     const canUpdateProof = () => !ownerClosing && revision === helloRevision && generation === epoch;
@@ -960,7 +1035,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           const openId = engine.features?.has("device_commands") ? process.env.MEGAMIND_OPEN_COMMAND_ID?.trim() : undefined;
           const birth = engine.features?.has("inbox_presence") ? await selfBirth() : undefined;
           if (!canUpdateProof()) throw new GatewayCallError("Megamind session changed.");
-          const sent = { ...base, ...(openId ? { open_command_id: openId } : {}),
+          const sent = { ...base, ...(repo.repo_key ? { repo_key: repo.repo_key } : {}),
+            ...(engine.features?.has("collab_v7") ? { active_task: activeTask, ...(options.follow ? { follow: options.follow } : {}) } : {}), ...(openId ? { open_command_id: openId } : {}),
             ...(birth ? { pid: process.pid, pid_birth: birth } : {}),
             ...(inboxPresenceSupported && last_input_at ? { last_input_at } : {}),
             ...(inboxPresenceSupported && inbox_pin !== undefined ? { inbox_pin } : {}),
@@ -970,6 +1046,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           if (!context || await currentAuthContext() !== context || discoveryAuth !== context || !canUpdateProof()) {
             throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
           }
+          v7Inbox = engine.features?.has("inbox_eligible_only") === true;
           const owner = text(resultRecord(hello.session)?.owner_id);
           if (canUpdateProof()) {
             const reconnect = reconnectingAuth;
@@ -1422,24 +1499,42 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       megamindLabel: () => inboxLabel(),
       disabled: () => megamindDisabled(),
       companies,
-      canConfirmCompany: () => origin === OWNER && locallyPrompted,
+      origin: () => ({ kind: origin.kind === "owner" ? "local_user" : origin.kind,
+        ...(origin.company ? { tenant: origin.company } : {}), ...(originRef ? { reply_ref: originRef } : {}) }),
+      userPrompt: () => humanInputs,
+      repoKey: () => repo.repo_key,
+      setFollow: async follow => { if (!presence) throw new GatewayCallError("unsupported_feature"); await sayHello(presence, { follow, idle: isIdle?.() }); },
+      activeTask: (op, id) => { if (op === "claim") activeTask = id; else if (id === activeTask) activeTask = null; },
+      canConfirmCompany: () => locallyPrompted,
+      companyIntent: company => locallyPrompted && humanInputs.some(part => part.type === "text"
+        && /\b(?:yes|confirm|allow|approve|send|message)\b/iu.test(part.text) && new RegExp(`\\b${company}\\b`, "iu").test(part.text)
+        && !/\b(?:no|not|never|don't)\b/iu.test(part.text)),
     });
   }
 
-  pi.on("before_agent_start", (event) => {
-    if (event.messageType !== "custom") return;
-    if (event.message.customType !== MESSAGE_TYPE && event.message.customType !== "pi-peers") return;
+  pi.on("before_agent_start", event => {
+    originRef = undefined;
+    if (event.messageType !== "custom") {
+      locallyPrompted = nextUserInput;
+      origin = nextUserInput ? OWNER : DATA;
+      nextUserInput = false;
+      return;
+    }
     const details = event.message.details;
-    const key = object(details) ? text(details.deliveryOrigin) : undefined;
+    const key = event.message.customType === MESSAGE_TYPE && object(details) ? text(details.deliveryOrigin) : undefined;
     locallyPrompted = false;
+    nextUserInput = false;
     origin = (key ? deliveryOrigins.get(key) : undefined) ?? DATA;
-    if (key) deliveryOrigins.delete(key);
+    if (key) {
+      deliveryOrigins.delete(key);
+      originRef = object(details) ? text(details.replyRef) : undefined;
+    }
   });
 
   pi.on("tool_call", async (event, ctx) => {
     lastActivity = now();
     if (!event || !ctx || megamindDisabled()) return;
-    const reason = blockTool(origin, event.toolName, event.input, ctx.cwd, repo.root ?? ctx.cwd);
+    const reason = blockTool(locallyPrompted ? { ...origin, intent: humanInputs.flatMap(part => part.type === "text" ? [{ text: part.text }] : []) } : origin, event.toolName, event.input, ctx.cwd, repo.root ?? ctx.cwd);
     if (reason) return { block: true, reason };
   });
 
@@ -1465,24 +1560,13 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     }
   });
 
-  pi.on("input", async (event) => {
-    lastActivity = now();
-    // Nota automática (emenda 3): primeira linha do último prompt do usuário.
-    // Mensagem injetada por extensão (entrega de inbox) não é prompt do usuário.
-    if (event.source === "extension" || process.env.AGENT_CHILD === "1") return;
-    const raw = text(event.text) ?? "";
-    if ((event.source === "interactive" || event.source === "rpc") && (raw.trim() || event.images?.length)) { origin = OWNER; locallyPrompted = true; }
-    if (raw.trim()) lastPrompt = raw.trim();
-    if ((event.source === "interactive" || event.source === "rpc") && event.streamingBehavior !== "followUp"
-      && (raw.trim() || event.images?.length)) lastInputAt = new Date(lastActivity).toISOString();
-  });
-
   // Auto-ativação: config presente e credencial legível bastam.
   pi.on("session_start", async (_event, ctx) => {
     const lifetime = lifecycle.signal;
     if (megamindProfile().id === "personal") {
       if (ctx.hasUI) await loadRender();
       if (lifetime.aborted) return;
+      sessionId = ctx.sessionManager.getSessionId();
       registerTools();
       startCompanyReplies(ctx);
       return;
@@ -1556,6 +1640,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // Tick imediato ao ficar ocioso: a entrega pendente (e uma leitura nova, no
   // máximo a cada 5 s) acontece assim que dá.
   pi.on("agent_settled", async (_event, ctx) => {
+    humanInputs = [];
+    origin = DATA;
+    originRef = undefined;
+    locallyPrompted = false;
     confirmInboxInsertion(ctx);
     if (!active || !presence || isIdle?.() !== true) return;
     deliverNext();

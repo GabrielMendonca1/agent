@@ -154,12 +154,14 @@ try {
     try { assert.equal(await new Promise((done, reject) => { p.once('error', reject); p.once('close', done); }), 0, stderr); }
     finally { clearTimeout(timer); }
     const declared = fake.messages()[before]?.tools?.map(tool => tool.name) ?? [];
-    for (const name of ['codemode', 'megamind_who', 'megamind_send', 'megamind_reply', 'megamind_ask', 'megamind_read']) {
+    const direct = ['codemode', 'megamind_who', 'megamind_send', 'megamind_read'];
+    if (mode === 'on') direct.push('megamind_task', 'megamind_follow', 'megamind_fetch');
+    for (const name of direct) {
       assert.ok(declared.includes(name), `${mode}: ${name} absent from the first provider request (${declared.join(', ')})`);
     }
-    for (const name of ['megamind_fetch', 'megamind_projects']) assert.ok(!declared.includes(name), `${mode}: ${name} was not deferred`);
+    for (const name of ['megamind_ask', 'megamind_reply', 'megamind_projects']) assert.ok(!declared.includes(name), `${mode}: ${name} was not deferred`);
   }
-  console.log('ok first provider request declares the five direct Megamind tools in both Codemode modes');
+  console.log('ok first provider request declares Megamind v7 tools; Codemode-only keeps its direct allowlist');
   const manager = SessionManager.create(root, join(root, 'sessions'));
   // Images were tested above; omit fake image bytes from wire test.
   for (const m of messages.filter(m => m.toolCallId !== 'image' && !m.content?.some?.(c => c.id === 'image'))) manager.appendMessage(m);
