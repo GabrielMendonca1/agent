@@ -186,7 +186,7 @@ try {
     core: async () => new CoreV5(), now: Date.now,
   });
   ok('request tool has an optional project and no capability tool', () => {
-    assert.deepEqual(Object.keys(tools.get('megamind_ask').parameters.properties), ['to', 'title', 'body', 'project_id']);
+    assert.deepEqual(Object.keys(tools.get('megamind_ask').parameters.properties), ['to', 'title', 'body', 'project_id', 'company', 'confirm_cross_company']);
     assert.deepEqual(tools.get('megamind_ask').parameters.required, ['to', 'title', 'body']);
     assert.ok(tools.has('megamind_projects'));
     assert.equal(tools.size, 7);
@@ -1454,6 +1454,117 @@ try {
       await handlers.get('session_shutdown')({ reason: 'reload' }, ctx);
       if (priorOpen === undefined) delete process.env.MEGAMIND_OPEN_COMMAND_ID;
       else process.env.MEGAMIND_OPEN_COMMAND_ID = priorOpen;
+    }
+  }
+  {
+    const home = join(root, 'company-home');
+    const restore = Object.fromEntries(['HOME', 'USERPROFILE', 'MEGAMIND_CONFIG', 'ARCA_MEGAMIND_CONFIG', 'OMNI_MEGAMIND_CONFIG'].map(key => [key, process.env[key]]));
+    process.env.HOME = process.env.USERPROFILE = home;
+    delete process.env.ARCA_MEGAMIND_CONFIG;
+    delete process.env.OMNI_MEGAMIND_CONFIG;
+    const arcaPath = join(home, '.config', 'arca-projects', 'config.json');
+    const omniPath = join(home, '.config', 'omni-megamind', 'config.json');
+    for (const [id, path] of [['arca', arcaPath], ['omni', omniPath]]) {
+      mkdirSync(resolve(path, '..'), { recursive: true });
+      writeFileSync(join(home, `${id}.token`), `fixture-${id}-token`, { mode: 0o600 });
+      writeFileSync(path, JSON.stringify({ endpoint: `https://${id}.example/api/${id}/mcp`, token_file: join(home, `${id}.token`) }));
+    }
+    const remote = '019a0000-0000-7000-8000-00000000beef';
+    const session = '019a0000-0000-7000-8000-00000000aaaa';
+    const wire = [], wrongTokens = [];
+    const pinnedReady = Promise.withResolvers();
+    const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => session, getBranch: () => [] } };
+    let replyBatch = [];
+    globalThis.fetch = async (url, init) => {
+      const company = new URL(url).hostname.split('.')[0];
+      const headers = new Headers(init.headers);
+      if (headers.get('authorization') && headers.get('authorization') !== `Bearer fixture-${company}-token`) wrongTokens.push(company);
+      if (!init.body) { wire.push([company, String(url)]); return new Response(null, { status: 429 }); }
+      const { method, params } = JSON.parse(init.body);
+      const rpc = result => Response.json({ result });
+      const features = company === 'omni' ? ['hidden_sessions', 'held_delivery'] : ['held_delivery'];
+      if (method === 'initialize') {
+        wire.push([company, method]);
+        return rpc({ capabilities: { [company]: { core: 6, inbox_cursor: true, features } } });
+      }
+      const { name, arguments: args } = params;
+      wire.push([company, name, args]);
+      if (name === 'hello') return rpc({ session: { session_id: args.session_id }, features });
+      if (name === 'who') return rpc({ people: [{ handle: 'shared', sessions: [] }, company === 'omni'
+        ? { handle: 'other', sessions: [{ session_id: remote }] } : { handle: 'here', sessions: [] }] });
+      if (name === 'send') return rpc({ id: args.ask ? 'ownrequest' : 'ownmessage', delivery: company === 'arca' ? 'held' : 'queued' });
+      if (name === 'read') {
+        if (company === 'arca' && args.session_id === session) pinnedReady.resolve();
+        const items = replyBatch;
+        replyBatch = [];
+        return rpc({ items, cursor: items.length ? 'replyreceipt' : '' });
+      }
+      return rpc({ items: [] });
+    };
+    const log = join(home, '.agent', 'megamind', 'cross-company.log');
+    try {
+      for (const mode of ['personal', arcaPath]) {
+        process.env.MEGAMIND_CONFIG = mode;
+        const handlers = new Map(), tools = new Map();
+        extension({ on: (event, handler) => handlers.set(event, handler), registerTool: tool => tools.set(tool.name, tool),
+          registerCommand() {}, appendEntry() {}, sendMessage() {} });
+        const run = async (name, args) => (await tools.get(`megamind_${name}`).execute('phase3', args, undefined, undefined, ctx)).content.map(part => part.text).join('\n');
+        const send = args => run('send', { body: 'fixture body', ...args });
+        const from = wire.length;
+        try {
+          await handlers.get('session_start')({}, ctx);
+          if (mode === 'personal') {
+            assert.equal(wire.length, from, 'personal start must not provision SSH or contact either hub');
+            assert.equal(await send({ to: '@shared' }), 'ambiguous_company: arca, omni');
+            assert.equal(await send({ to: '@nobody' }), 'not_found');
+            assert.equal(wire.filter(([, name]) => name === 'hello').length, 0);
+            assert.match(await send({ to: '@shared', company: 'arca' }), /replies cannot come back/i);
+            const held = wire.find(([id, name]) => id === 'arca' && name === 'send');
+            assert.equal(held[2].hold_when_offline, true);
+            assert.equal(wire.filter(([id, name]) => id === 'arca' && name === 'hello').length, 0);
+            assert.match(await send({ to: '#omni' }), /sent/);
+            assert.match(await send({ to: remote }), /sent/);
+            assert.match(await run('ask', { to: '@other', title: 'question', body: 'details' }), /ownrequest/);
+            const hellos = wire.filter(([, name]) => name === 'hello');
+            assert.equal(hellos.length, 1);
+            assert.deepEqual([hellos[0][0], hellos[0][2].hidden, hellos[0][2].project_id], ['omni', true, 'unscoped']);
+            assert.ok(wire.filter(([id, name]) => id === 'omni' && name === 'send').every(([, , args]) => args.session_id === hellos[0][2].session_id));
+            replyBatch = [{ kind: 'channel', id: 'digest', body: 'discard digest' }, { kind: 'ask', id: 'unrelated', body: 'discard ask' },
+              { kind: 'reply', id: 'ownrequest', result: 'request reply' }, { kind: 'message', id: 'dmreply', reply_to: 'ownmessage', body: 'message reply' }];
+            const replies = await run('read', { company: 'omni' });
+            ok('personal: company lookup, no eager presence, hidden first send, fallback and reply-only reads', () => {
+              assert.match(replies, /request reply/);
+              assert.match(replies, /message reply/);
+              assert.doesNotMatch(replies, /discard/);
+              assert.equal(existsSync(log), false);
+            });
+          } else {
+            await waitFor(pinnedReady.promise, 'pinned presence did not start');
+            const crossSends = () => wire.slice(from).filter(([id, name]) => id === 'omni' && name === 'send');
+            assert.match(await send({ to: '@shared' }), /sent/);
+            assert.equal(await send({ to: '@other' }), 'cross_company_requires_confirmation');
+            assert.equal(await send({ to: remote, company: 'omni' }), 'cross_company_requires_confirmation');
+            assert.equal(crossSends().length, 0);
+            assert.equal(existsSync(log), false);
+            assert.match(await send({ to: '@other', confirm_cross_company: true }), /sent/);
+            ok('pinned: guard requires confirmation and audits only the cross-company send', () => {
+              assert.equal(crossSends().length, 1);
+              assert.equal(statSync(log).mode & 0o777, 0o600);
+              const content = readFileSync(log, 'utf8').trim();
+              const { at, ...entry } = JSON.parse(content);
+              assert.ok(Number.isFinite(Date.parse(at)));
+              assert.deepEqual(entry, { from: 'arca', to: 'omni', target: '@other', size: 12 });
+              assert.doesNotMatch(content, /fixture body|fixture-.*-token/);
+            });
+          }
+        } finally { await handlers.get('session_shutdown')({ reason: 'reload' }, ctx); }
+      }
+      ok('company credentials stay isolated under concurrent discovery and sends', () => assert.deepEqual(wrongTokens, []));
+    } finally {
+      for (const [key, value] of Object.entries(restore)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   }
   const { formatInboxItem } = await jiti.import(join(repo, 'extensions/megamind/messaging.ts'));
