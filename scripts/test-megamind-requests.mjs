@@ -1626,7 +1626,7 @@ try {
             assert.match(await send({ to: remote }), /sent/);
             ok('pinned: confirmation lasts for the company pair and every send is audited', () => {
               assert.equal(crossSends().length, 2);
-              assert.equal(statSync(log).mode & 0o777, 0o600);
+              if (process.platform !== 'win32') assert.equal(statSync(log).mode & 0o777, 0o600); // Windows has no POSIX modes; the per-user profile ACL applies
               const content = readFileSync(log, 'utf8').trim();
               const { at, ...entry } = JSON.parse(content.split('\n')[0]);
               assert.ok(Number.isFinite(Date.parse(at)));
