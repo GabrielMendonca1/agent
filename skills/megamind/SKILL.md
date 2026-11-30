@@ -22,9 +22,8 @@ The companies' stores and any personal vault are separate: never substitute
 one for another. Blocks arrive as `[arca-megamind …]`
 for both — that is the wire format, not the company.
 
-**Routing.** A session `megamind_who` marks as "esta máquina" is
-local (Pi: `peers_send <short6>`, CLI `pi-peers send <short6>`; without Peers, go
-through your own user). **Another machine, or a person → Megamind.**
+**Routing.** Use `megamind_send` for local or remote sessions and for people.
+For a local session, use the full session UUID from `megamind_who`; the tool tries the local mesh first.
 
 ### VM access
 

@@ -342,6 +342,9 @@ export function request(endpoint: string, envelope: Record<string, unknown>, tim
   });
 }
 
+// Scan a copy so exact placeholders are ignored without changing the delivered text.
+const REDACTED_ASSIGNMENT = /\b(?:token|access_token|key|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|sig|signature|password|secret|code|senha|passwd|pwd)\s*[:=]\s*(["']?)(?:REDACTED|\[redacted\]|%5Bredacted%5D)\1(?=[&#\s"'<>`]|$)/giu;
+
 export function checkBody(body: unknown): { text?: string; error?: string } {
   const value =
     typeof body === "string"
@@ -351,13 +354,20 @@ export function checkBody(body: unknown): { text?: string; error?: string } {
       : "";
   if (!value) return { error: "`body` is empty" };
   if (bytes(value) > BODY_MAX) return { error: `\`body\` exceeds ${BODY_MAX} bytes; send the essentials or point to a file` };
-  if (looksSecret(value.replaceAll(/([?&])[^=&\s]+=%5Bredacted%5D(?=[&#\s]|$)/gu, "$1redacted"))) return { error: "the body looks like a secret; peers never carries tokens, passwords or keys" };
+  if (looksSecret(value.replaceAll(REDACTED_ASSIGNMENT, "masked=-"))) return { error: "the body looks like a secret; peers never carries tokens, passwords or keys" };
   return { text: value };
 }
 
 // -------------------------------------------------------------- blocos
 
 const BLOCK_END = "[/peers]";
+const SESSION_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+
+function replyHint(sessionId?: string): string {
+  return sessionId && SESSION_UUID.test(sessionId)
+    ? `Reply with megamind_send {to: "${sessionId}"}.`
+    : "To reply, find the sender's full session ID with megamind_who, then use megamind_send.";
+}
 
 /**
  * Corpo de terceiro: nada pode forjar o marcador do bloco (nem com indentação
@@ -390,14 +400,14 @@ const HANDLING_POLICY = "Handle this for your user without waiting for them: rea
 /** Bloco de mensagem comum, no mesmo formato do `[arca-megamind …]`. */
 export function messageBlock(item: {
   id: string;
-  from: { short: string; project: string; branch?: string };
+  from: { short: string; project: string; branch?: string; sessionId?: string };
   body: string;
   at: number;
   reply_to?: string;
 }): { text: string; guidance: string } {
   const guidance =
     `Another Pi session on this machine messaged you: ${AUTHORITY}.`
-    + ` Reply with peers_send {to: "${item.from.short}", reply_to: "${item.id}"}.`;
+    + ` ${replyHint(item.from.sessionId)}`;
   const chain = item.reply_to ? ` (reply to ${item.reply_to})` : "";
   return {
     guidance,
@@ -412,7 +422,7 @@ export function messageBlock(item: {
 /** Bloco de pedido acompanhado: diz com que tool responder. */
 export function askBlock(item: {
   id: string;
-  from: { short: string; project: string; branch?: string };
+  from: { short: string; project: string; branch?: string; sessionId?: string };
   title: string;
   body: string;
   at: number;
@@ -434,12 +444,12 @@ export function askBlock(item: {
 /** Bloco da resposta a um pedido que esta sessão fez. */
 export function replyBlock(item: {
   id: string;
-  from: { short: string; project: string; branch?: string };
+  from: { short: string; project: string; branch?: string; sessionId?: string };
   status: string;
   result: string;
   at: number;
 }): { text: string; guidance: string } {
-  const guidance = `This was your request. If you still need something, peers_send {to: "${item.from.short}", reply_to: "${item.id}"}.`;
+  const guidance = `This was your request. ${replyHint(item.from.sessionId)}`;
   return {
     guidance,
     text: block(
@@ -923,7 +933,9 @@ export class Mesh {
       this.respond(socket, { ok: false, error: `queue full (${QUEUE_MAX}); the session has not read what arrived yet` });
       return;
     }
+    const sender = typeof envelope.from === "string" ? envelope.from : undefined;
     const from = {
+      sessionId: sender && SESSION_UUID.test(sender) ? sender : undefined,
       short: clean(envelope.from_short, 12) || "?",
       project: clean(envelope.from_project, PROJECT_MAX) || "-",
       branch: clean(envelope.from_branch, BRANCH_MAX),
@@ -953,7 +965,6 @@ export class Mesh {
       built = messageBlock({ id, from, body: checked.text!, at, reply_to: replyTo });
       meta = { kind: "message", id, ...from, at, body: checked.text!, guidance: built.guidance, reply_to: replyTo };
     }
-    const sender = typeof envelope.from === "string" ? envelope.from : undefined;
     const item: Pending = {
       id,
       key: randomUUID(),
@@ -1134,7 +1145,7 @@ export class Mesh {
       return send(id, checked.text!);
     };
     if (!found.peer) {
-      if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(to.trim())) return fallback(to.trim(), found.error!);
+      if (SESSION_UUID.test(to.trim())) return fallback(to.trim(), found.error!);
       return { ok: false, text: found.error! };
     }
     const peer = found.peer;
@@ -1197,7 +1208,7 @@ export class Mesh {
     if (!found.peer) return { ok: false, text: found.error! };
     const peer = found.peer;
     if (peer.v < PROTOCOL) {
-      return { ok: false, text: `peers_ask: ${peer.short} still runs peers v${peer.v} and does not understand requests; ask it to /reload or use peers_send` };
+      return { ok: false, text: `peers_ask: ${peer.short} still runs peers v${peer.v} and does not understand requests; ask it to /reload or use megamind_send with its full session ID` };
     }
     const id = newId();
     try {
@@ -1377,7 +1388,7 @@ export function slotBlock(peers: PeerRecord[], now: number, max = 6): { block: s
   const omitted = others.length - shown.length;
   return {
     entries,
-    block: `<peers${omitted > 0 ? ` omitted="${omitted}"` : ""}>\n${entries}\n</peers>\nOther Pi sessions on this machine. \`peers_list\` details them, \`peers_send\` messages one (returns an id; \`reply_to\` threads), \`peers_ask\`/\`peers_reply\` is a tracked request, \`peers_context\` reads one; whether to talk is your call.`,
+    block: `<peers${omitted > 0 ? ` omitted="${omitted}"` : ""}>\n${entries}\n</peers>\nOther Pi sessions on this machine. \`peers_list\` details them, \`megamind_send\` messages one by full session ID, \`peers_ask\`/\`peers_reply\` is a tracked request, \`peers_context\` reads one; whether to talk is your call.`,
   };
 }
 

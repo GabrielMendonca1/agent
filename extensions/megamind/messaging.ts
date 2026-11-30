@@ -42,7 +42,7 @@ export function redactLinks(value: string): string {
       const i = param.indexOf("=");
       if (i < 0) return param;
       try {
-        return SECRET_QUERY.has(decodeURIComponent(param.slice(0, i)).toLowerCase()) ? `${param.slice(0, i + 1)}%5Bredacted%5D` : param;
+        return SECRET_QUERY.has(decodeURIComponent(param.slice(0, i)).toLowerCase()) ? `${param.slice(0, i + 1)}REDACTED` : param;
       } catch { return param; }
     });
     return `${url.slice(0, query + 1)}${params.join("&")}${url.slice(end)}`;
@@ -202,9 +202,12 @@ export function oneLine(value: unknown): string {
   return (text(value) ?? "").replace(/[\r\n]+/gu, " ");
 }
 
+// Match the peer scanner while both extensions can be installed independently.
+const REDACTED_ASSIGNMENT = /\b(?:token|access_token|key|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|sig|signature|password|secret|code|senha|passwd|pwd)\s*[:=]\s*(["']?)(?:REDACTED|\[redacted\]|%5Bredacted%5D)\1(?=[&#\s"'<>`]|$)/giu;
+
 /** `true` quando o texto não pode sair da máquina. */
 export function looksSecret(...values: string[]): boolean {
-  return values.some((value) => typeof value === "string" && SECRET_PATTERNS.some((pattern) => pattern.test(value.replaceAll(/([?&])[^=&\s]+=%5Bredacted%5D(?=[&#\s]|$)/gu, "$1redacted"))));
+  return values.some((value) => typeof value === "string" && SECRET_PATTERNS.some((pattern) => pattern.test(value.replaceAll(REDACTED_ASSIGNMENT, "masked=-"))));
 }
 
 export const SECRET_MSG = "looks like a secret; Megamind never carries tokens, passwords or keys";

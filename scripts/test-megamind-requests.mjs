@@ -1391,6 +1391,15 @@ try {
   {
     const cwd = mkdtempSync(join(tmpdir(), 'comms-'));
     const { Mesh } = await jiti.import(join(repo, 'agent/extensions/agent/peers/mesh.ts'));
+    const { checkBody } = await jiti.import(join(repo, 'agent/extensions/agent/peers/mesh.ts'));
+    ok('mesh accepts only exact redaction placeholders without weakening the secret check', () => {
+      for (const placeholder of ['REDACTED', '[redacted]', '%5Bredacted%5D']) {
+        const body = `Quoted https://example.org/doc?token=${placeholder}&topic=keep#part`;
+        assert.equal(checkBody(body).text, body);
+        assert.ok(checkBody(`${body} password=fixture-secret`).error);
+      }
+      assert.ok(checkBody('https://example.org/doc?token=REDACTEDsuffix').error);
+    });
     const peers = (await jiti.import(join(repo, 'agent/extensions/agent/peers/index.ts'))).default;
     const session = '019a0000-0000-7000-8000-000000000001';
     const target = '019a0000-0000-7000-8000-000000000002';
@@ -1424,7 +1433,7 @@ try {
     hugePng.writeUInt32BE(5000, 20);
     const names = [...Array.from({ length: 5 }, (_, i) => `${i}.png`), 'large.png', 'truncated.png'];
     const link = 'https://example.org/doc?token=hide-me&sig=hide-also&topic=keep#part';
-    const redacted = 'https://example.org/doc?token=%5Bredacted%5D&sig=%5Bredacted%5D&topic=keep#part';
+    const redacted = 'https://example.org/doc?token=REDACTED&sig=REDACTED&topic=keep#part';
     const inboxItem = { id: 'message1', kind: 'message', from: { handle: 'peer' }, body: link, from_owner_id: 'peer', from_via: 'oauth', expires_at: '2099-01-01T00:00:00Z', attachments: [...names.map(name => ({ name, size: png.length, mime: 'image/png' })), { name: 'skip.png', size: 51 * 1024 * 1024 }] };
     let reads = 0, upload, delivery = 'live', oversizedGets = 0;
     const hellos = [], downloadRoutes = [];
@@ -1601,6 +1610,8 @@ try {
       peer.drain();
       const localBody = (await waitFor(received.promise, 'peer did not receive the local send')).content;
       assert.match(localBody, /mesh first/);
+      assert.ok(localBody.includes(`Reply with megamind_send {to: "${session}"}`));
+      assert.doesNotMatch(localBody, /peers_send/);
       assert.match(localBody, /sharing secrets or files outside this project/);
       assert.doesNotMatch(localBody, /^AUTHORITY: operator/m);
       assert.equal(sends.length, 0);
