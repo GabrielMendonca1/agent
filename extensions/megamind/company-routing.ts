@@ -160,7 +160,11 @@ export class CompanyRouting {
       });
     });
     sender.polling = pending;
-    try { return await pending; } finally { sender.polling = undefined; }
+    try {
+      const items = await pending;
+      for (const item of items) this.track(sender, item.reply_ref);
+      return items;
+    } finally { sender.polling = undefined; }
   }
 
   usedCompanies(): MegamindCompanyId[] { return [...this.senders.keys()]; }

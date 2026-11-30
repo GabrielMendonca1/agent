@@ -2184,6 +2184,14 @@ try {
           assert.equal(lastHello.repo_key, undefined);
           assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
         });
+        const count = sends.length;
+        assert.match((await worker.send({ company: 'arca', reply_to: 'chat:foreign', body: 'Do not route' })).content[0].text, /not_found/);
+        assert.equal(sends.length, count);
+        assert.match((await worker.send({ company: 'arca', reply_to: 'chat:sent', body: 'Reply in same conversation' })).content[0].text, /queued/);
+        ok('personal replies only use refs tracked by the selected hidden tenant session', () => {
+          assert.equal(sends.at(-1).v7.reply_to, 'chat:sent');
+          assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
+        });
       } finally {
         await worker?.stop();
         worker = undefined;

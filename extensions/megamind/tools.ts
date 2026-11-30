@@ -427,6 +427,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
               if (v7Only || args.files || route?.crossFrom && turn.kind !== "local_user") return toolError("unsupported_feature");
               return execute(id, params, signal, update, ctx);
             }
+            if (route && wire.reply_to && (!sender?.hidden || typeof wire.reply_to !== "string" || !sender.sent.has(wire.reply_to))) return toolError("not_found");
             if (!session_id) return toolError(noPresence);
             const posted = await bound(() => sendV7(session_id, publicArgs, { company: auth?.company ?? profile.id,
               origin: turn, prompts: deps.userPrompt?.() ?? [], repo: route ? undefined : deps.repoKey?.(), cwd,
@@ -482,7 +483,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           const target = oneLine(sending ? args.to : read ? args.with : undefined).trim();
           const route = await companies.select(args.company, target, sending, args.confirm_cross_company === true ? deps.companyIntent ?? (deps.canConfirmCompany?.() !== false) : false, deps.core, signal);
           if (!route) return await run();
-          if (sending && (args.files !== undefined || args.refs !== undefined || args.thread !== undefined || args.reply_to !== undefined || args.repo !== undefined)) return toolError("invalid_request");
+          if (sending && (args.files !== undefined || args.refs !== undefined || args.thread !== undefined || (args.reply_to !== undefined && route.crossFrom) || args.repo !== undefined)) return toolError("invalid_request");
           if (args.forward_of !== undefined) return toolError("forward_rejected: requests cannot be forwarded across companies");
           return await inCompany(route);
         } catch (error) { return toolError(formatCoreError(error, profile)); }
