@@ -118,6 +118,7 @@ const LABEL_MIN = 8;
 const BYE_TIMEOUT_MS = 3_000;
 /** Mensagem custom do aviso de sobreposição (entra no contexto, não dispara turno). */
 const PEER_TYPE = "arca-megamind-peer";
+const LOCAL_RESULT_TYPES = new Set(["subagent-result", "jobs-result", "checks"]);
 /** Prefixo das tools desta extensão (o hook de resultado só olha as nossas). */
 const TOOL_PREFIX = "megamind_";
 const PRIORITY_STATUS_KEY = "arca-megamind-priority";
@@ -1531,6 +1532,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       nextUserInput = false;
       return;
     }
+    // Results of work this session started (subagent, jobs, checks) continue the turn that started it.
+    if (LOCAL_RESULT_TYPES.has(event.message.customType)) { nextUserInput = false; return; }
     const details = event.message.details;
     const key = event.message.customType === MESSAGE_TYPE && object(details) ? text(details.deliveryOrigin) : undefined;
     locallyPrompted = false;
