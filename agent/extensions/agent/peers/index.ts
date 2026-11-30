@@ -1,8 +1,7 @@
 // peers: coordenação entre sessões do Pi **na mesma máquina** (IPC local).
 // Nada de rede: outra máquina ou outro sócio é `megamind_*`.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { injectSlot } from "../lib/prompt-slot.ts";
-import { MESSAGE_TYPE, Mesh, RECEIPT_TYPE, slotBlock, type IncomingMeta, type MeshOptions } from "./mesh.ts";
+import { MESSAGE_TYPE, Mesh, RECEIPT_TYPE, type IncomingMeta, type MeshOptions } from "./mesh.ts";
 import { compactToolsEnabled, incomingComponent, receiptLine, type ToolTheme } from "./render.ts";
 import { registerPeerTools } from "./tools.ts";
 
@@ -102,11 +101,7 @@ export default function (pi: ExtensionAPI, options: MeshOptions = {}) {
   pi.on("before_agent_start", (event, ctx: ExtensionContext) => {
     ui = ctx;
     mesh.adopt(ctx);
-    const prompt = typeof (event as any)?.prompt === "string" ? (event as any).prompt : "";
-    if (prompt) mesh.noteSubject(prompt);
-    const value = slotBlock(mesh.peers(), Date.now());
-    const systemPrompt = injectSlot(event.systemPrompt, "PEERS", value ? { ...value } : null);
-    if (systemPrompt === null) return;
-    return { systemPrompt };
+    // Mantém o assunto para descoberta sob demanda em peers_list.
+    if (event.messageType === "user") mesh.noteSubject(event.prompt);
   });
 }

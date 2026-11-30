@@ -6,7 +6,7 @@
  * - campos registrados de cada tool (description, promptSnippet, promptGuidelines) e todas as
  *   descriptions aninhadas do schema TypeBox;
  * - política, seção de notas, categorias de skills e as seções injetadas pelo project-prompt
- *   (estruturadas e no prompt forçado), o slot de peers, o loop guard e os prompts de /notes e /rules init;
+ *   (estruturadas e no prompt forçado), o loop guard e os prompts de /notes e /rules init;
  * - `description:` dos papéis em agent/agents/*.md.
  * Falha com diacríticos do português ou palavras comuns (quando, sempre, antes, depois, arquivo,
  * usuário, tarefa, resultado, pedido, mensagem, nenhum(a), ainda).
@@ -221,16 +221,9 @@ try {
   await commands.get('rules').handler('init', commandCtx);
   assert.equal(sent.length, 2, 'notes e rules init mandam um prompt cada');
   sent.forEach((text, i) => check(`command prompt ${['notes', 'rules init'][i]}`, text));
-  const { slotBlock } = await jiti.import(join(repo, 'agent/extensions/agent/peers/mesh.ts'));
-  const peer = { short: 'abc123', project: 'demo', branch: 'main', status: 'idle', note: 'note', at: Date.now() };
-  const now = Date.now();
-  const slot = slotBlock([peer, { ...peer, short: 'old123', at: now - 3 * 3600_000 }, { ...peer, short: 'self01', self: true }], now)?.block;
-  assert.match(slot, /^abc123 .* now$/m, 'par recente aparece no slot');
-  assert.match(slot, /^old123 .* 3h$/m, 'par antigo aparece no slot');
-  check('peers slot', slot);
   const guard = await jiti.import(join(repo, 'agent/core/loop-guard.mjs'));
   for (const name of ['NUDGE', 'CYCLE_NUDGE', 'STOP', 'CYCLE_STOP']) check(`loop guard ${name}`, guard[name]);
-  console.log('ok seções injetadas, slot de peers e loop guard');
+  console.log('ok seções injetadas e loop guard');
 
   // Wrappers fixos em runtime: dados de fixture em inglês ASCII, para o check medir só o texto do Agent.
   // Fora: corpo do usuário/par, ids e marcadores de protocolo ([peers …], [arca-megamind …], megamind:).
