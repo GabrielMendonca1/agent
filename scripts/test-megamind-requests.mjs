@@ -1330,6 +1330,132 @@ try {
       credential('fictional-device-credential');
     }
   }
+  for (const mode of ['legacy', 'v5', 'v6']) {
+    const handlers = new Map(), tools = new Map(), messages = [], wire = [];
+    const firstRead = Promise.withResolvers(), closed = Promise.withResolvers();
+    const own = { from_via: 'oauth', from_owner_id: 'owner' };
+    const control = (id, action, fields = {}) => ({ kind: 'control', id, action, command_id: `${id}cmd`,
+      body: 'REMOTE CONTROL PROSE MUST NOT REACH PI', ...own, ...fields });
+    const stamp = '2026-01-02T03:04:05.000Z';
+    const entry = (timestamp, role, content) => ({ type: 'message', timestamp, message: { role, content } });
+    const text = text => ({ type: 'text', text });
+    const history = [
+      entry('2026-01-01T00:00:00Z', 'user', 'outside since'),
+      entry(stamp, 'user', 'outside limit'),
+      entry(stamp, 'user', [text('prompt'), { type: 'image', data: 'not text' }]),
+      entry(stamp, 'assistant', [{ type: 'thinking', thinking: 'private reasoning' }, text('answer'),
+        { type: 'toolCall', name: 'lookup', arguments: { query: 'q'.repeat(300) } }]),
+      entry(stamp, 'toolResult', [text('r'.repeat(550))]),
+      entry(stamp, 'toolResult', [text('Bearer fixture-secret')]),
+      entry(stamp, 'assistant', [{ type: 'toolCall', name: 'lookup', arguments: { password: 'abc' } }]),
+    ];
+    const ctx = { cwd: root, hasUI: false, isIdle: () => false, sessionManager: {
+      getSessionId: () => 'sender', getBranch: () => history,
+    }, abort: () => wire.push(['abort']), shutdown: () => { wire.push(['shutdown']); closed.resolve(); } };
+    const intervals = [];
+    const originalInterval = globalThis.setInterval;
+    let clockOffset = 0;
+    const advertised = mode !== 'legacy';
+    const features = advertised ? ['operator_grants', 'device_commands', 'inbox_presence'] : [];
+    let items = [control('forged', 'close', { from_via: 'device' }), control('missing', 'close', { from_owner_id: undefined }),
+      control('foreign', 'close', { from_owner_id: 'someoneelse' }), control('readshort', 'transcript', { limit: 6, since: stamp }),
+      control('readsince', 'transcript', { since: stamp })];
+    extension({ on: (name, fn) => handlers.set(name, fn), registerTool: tool => tools.set(tool.name, tool),
+      registerCommand() {}, appendEntry() {}, sendMessage: item => messages.push(item) }, { now: () => Date.now() + clockOffset });
+    const priorOpen = process.env.MEGAMIND_OPEN_COMMAND_ID;
+    process.env.MEGAMIND_OPEN_COMMAND_ID = 'fixtureopen';
+    globalThis.fetch = async (_url, init) => {
+      if (!init.body) return new Response(null, { status: 429 });
+      const { method, params } = JSON.parse(init.body);
+      const rpc = result => Response.json({ result });
+      if (method === 'initialize') return rpc({ capabilities: { arca: { core: mode === 'v5' ? 5 : 6, inbox_cursor: true, features } } });
+      const { name, arguments: args } = params;
+      wire.push([name, args]);
+      if (name === 'projects_list') return rpc({ items: [{ id: 'project', repos: ['example.org/team/test'] }] });
+      if (name === 'hello' || name === 'register_agent') return rpc({ session: { owner_id: 'owner' }, owner_id: 'owner', features });
+      if (name === 'read' || name === 'inbox') {
+        const response = rpc({ items, cursor: items.length ? 'ownerreceipt' : '', features });
+        items = [];
+        firstRead.resolve();
+        return response;
+      }
+      return rpc({});
+    };
+    const manual = async () => (await tools.get('megamind_read').execute('manual-control-fixture', {})).content[0].text;
+    try {
+      globalThis.setInterval = (callback, delay, ...args) => {
+        if (delay === 60_000) intervals.push(callback);
+        return originalInterval(callback, delay, ...args);
+      };
+      await handlers.get('session_start')({}, ctx);
+      await waitFor(firstRead.promise, 'owner control inbox did not start');
+      globalThis.setInterval = originalInterval;
+      const output = await manual(); // Joins the first in-flight inbox poll.
+      const hello = wire.find(([name]) => name === 'hello' || name === 'register_agent')[1];
+      const reports = () => wire.filter(([name]) => name === 'command_result').map(([, args]) => args);
+      ok(`${mode}: owner controls are gated, attested, and never rendered`, () => {
+        assert.doesNotMatch(output, /REMOTE CONTROL PROSE/);
+        assert.deepEqual(messages, []);
+        assert.equal(wire.some(([name]) => name === 'abort' || name === 'shutdown'), false);
+        assert.deepEqual(reports().map(({ command_id }) => command_id), advertised ? ['readshortcmd', 'readsincecmd'] : []);
+        assert.deepEqual(wire.filter(([name]) => name === 'acknowledge').map(([, args]) => args.ids), advertised ? [['readshort'], ['readsince']] : []);
+        assert.equal(hello.open_command_id, advertised ? 'fixtureopen' : undefined);
+        assert.equal(hello.pid, advertised ? process.pid : undefined);
+        if (advertised) assert.ok(hello.pid_birth);
+        else assert.equal(hello.pid_birth, undefined);
+      });
+      if (advertised) {
+        ok(`${mode}: transcript uses active-branch text, bounds tool data, redacts secrets and honors since and limit`, () => {
+          const [{ ok: passed, transcript }, { transcript: since }] = reports();
+          assert.equal(passed, true);
+          assert.deepEqual(transcript.map(row => row.role), ['user', 'assistant', 'toolCall', 'toolResult', 'toolResult', 'toolCall']);
+          assert.deepEqual(transcript.map(row => row.text), ['prompt', 'answer', `lookup {"query":"${'q'.repeat(190)}`, 'r'.repeat(500), 'Bearer [redacted]', 'lookup [redacted]']);
+          assert.ok(transcript.every(row => row.at === stamp));
+          assert.deepEqual(since.map(row => row.text), ['outside limit', ...transcript.map(row => row.text)]);
+        });
+        history.push(entry(stamp, 'assistant', [text('🦊"'.repeat(40_000))]));
+        items = [control('readlarge', 'transcript')];
+        await manual();
+        ok(`${mode}: transcript cap counts UTF-8 and JSON escaping`, () => {
+          const large = reports().at(-1);
+          assert.equal(large.command_id, 'readlargecmd');
+          const bytes = Buffer.byteLength(JSON.stringify(large));
+          assert.ok(bytes <= 65_536 && bytes > 64_000);
+        });
+        if (mode === 'v6') {
+          // Leave a normal cursor batch queued while Pi is busy. A later control
+          // must still reach the extension without acknowledging that batch.
+          const queued = Promise.withResolvers();
+          ctx.hasUI = true;
+          ctx.ui = { setStatus: (_key, value) => { if (value?.includes("1 queued")) queued.resolve(); } };
+          items = [{ id: 'normal', kind: 'message', body: 'wait until idle' }];
+          clockOffset += 5_001;
+          intervals[1]();
+          await waitFor(queued.promise, 'normal inbox batch not queued');
+        }
+        const start = wire.length;
+        items = [control('quit', 'close')];
+        if (mode === 'v6') {
+          clockOffset += 5_001;
+          intervals[1]();
+        } else await manual();
+        await waitFor(closed.promise, 'owner close did not request shutdown');
+        ok(`${mode}: close aborts a busy turn, then bye, ack, result and graceful shutdown`, () => {
+          assert.deepEqual(wire.slice(start), [wire[start], ['abort'],
+            [mode === 'v5' ? 'handoff' : 'bye', { session_id: 'sender', summary: 'Session closed by owner' }],
+            ['acknowledge', { session_id: 'sender', ids: ['quit'] }],
+            ['command_result', { command_id: 'quitcmd', ok: true }], ['shutdown']]);
+          assert.equal(wire[start][0], 'inbox');
+          assert.deepEqual(messages, []);
+        });
+      }
+    } finally {
+      globalThis.setInterval = originalInterval;
+      await handlers.get('session_shutdown')({ reason: 'reload' }, ctx);
+      if (priorOpen === undefined) delete process.env.MEGAMIND_OPEN_COMMAND_ID;
+      else process.env.MEGAMIND_OPEN_COMMAND_ID = priorOpen;
+    }
+  }
   const { formatInboxItem } = await jiti.import(join(repo, 'extensions/megamind/messaging.ts'));
   const from = { handle: 'ana', session_id: 'abcdef123456', project_id: 'proj', label: 'pi x@Mac', kind: 'agent' };
   const at = '2026-01-01T10:00:00Z';
