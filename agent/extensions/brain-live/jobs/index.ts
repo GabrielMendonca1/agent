@@ -80,7 +80,7 @@ export default function jobs(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
-    name: "jobs", label: "jobs", exposure: "model-only",
+    name: "jobs", label: "jobs",
     description: "Run background bash commands and manage bash/codemode jobs. Start waits up to 5 minutes, then returns a jobId and output tail. Completion wakes the model when idle. Logs are saved under the session's jobs directory.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("start"), Type.Literal("status"), Type.Literal("wait"), Type.Literal("output"), Type.Literal("cancel")]),

@@ -116,7 +116,7 @@ function renderers(op: PeerToolDetails["op"], summaryOf: (args: any) => Partial<
 
 export function registerPeerTools(pi: ExtensionAPI, mesh: Mesh): void {
   pi.registerTool({
-    exposure: "hidden",
+    exposure: "deferred",
     name: "peers_list",
     label: "Peers List",
     description:
@@ -137,7 +137,7 @@ export function registerPeerTools(pi: ExtensionAPI, mesh: Mesh): void {
   });
 
   pi.registerTool({
-    exposure: "hidden",
+    exposure: "deferred",
     name: "peers_send",
     label: "Peers Send",
     description:
@@ -164,7 +164,7 @@ export function registerPeerTools(pi: ExtensionAPI, mesh: Mesh): void {
   });
 
   pi.registerTool({
-    exposure: "hidden",
+    exposure: "deferred",
     name: "peers_ask",
     label: "Peers Ask",
     description:
@@ -191,7 +191,7 @@ export function registerPeerTools(pi: ExtensionAPI, mesh: Mesh): void {
   });
 
   pi.registerTool({
-    exposure: "hidden",
+    exposure: "deferred",
     name: "peers_reply",
     label: "Peers Reply",
     description:
@@ -215,7 +215,7 @@ export function registerPeerTools(pi: ExtensionAPI, mesh: Mesh): void {
   });
 
   pi.registerTool({
-    exposure: "hidden",
+    exposure: "deferred",
     name: "peers_context",
     label: "Peers Context",
     description:
@@ -242,7 +242,7 @@ export function registerPeerTools(pi: ExtensionAPI, mesh: Mesh): void {
   });
 
   pi.registerTool({
-    exposure: "hidden",
+    exposure: "deferred",
     name: "peers_status",
     label: "Peers Status",
     description: "Say in one line what this session is working on; other sessions on this machine see it in peers_list",
