@@ -58,7 +58,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
 
 export const PLAN_VERSION = 1;
@@ -655,7 +655,7 @@ export function applyAgentResources({ plan, backupDir, replaceReceipt = false })
 	let previous = null;
 	if (!replaceReceipt && existsSync(receiptPath)) {
 		const candidate = readJson(receiptPath);
-		if (candidate.version !== RECEIPT_VERSION || candidate.settingsPath !== plan.settingsPath) {
+		if (candidate.version !== RECEIPT_VERSION || pathIdentity(canonicalPath(candidate.settingsPath)) !== pathIdentity(canonicalPath(plan.settingsPath))) {
 			throw new Error(`recibo incompatível em ${receiptPath}; preserve e reconcilie antes de reaplicar`);
 		}
 		previous = candidate;
@@ -853,26 +853,35 @@ export function applyAgentResources({ plan, backupDir, replaceReceipt = false })
 		mkdirSync(dirname(to), { recursive: true });
 		copyFileSync(from, to, constants.COPYFILE_EXCL);
 	}
-	if (changed) writeAtomic(plan.settingsPath, `${JSON.stringify(settings, null, 2)}\n`, mode);
+	if (changed) writeAtomic(canonicalPath(plan.settingsPath), `${JSON.stringify(settings, null, 2)}\n`, mode);
 	return { receiptPath, changed: changed || keybindingsChanged || newlyCreated.length > 0, disabled: false, settings: settingsEntries, keybindings: keybindingEntries, created: newlyCreated.map(({ path }) => path), report: plan.report };
+}
+
+function readArrayBackup(entry) {
+	if (!entry.casPath) return null;
+	try {
+		const backup = readJson(entry.casPath);
+		return backup && hashValue(backup.absent ? undefined : backup.value) === entry.beforeHash ? backup : null;
+	} catch {
+		return null;
+	}
 }
 
 // v0.5.x records the before value in CAS and the ordered inputs to the after value in
 // report. Reconstruct the append and check afterHash before using it as proof of ownership.
-function receiptArrayAdditions(receipt, entry) {
-	if (!entry.casPath || !existsSync(entry.casPath)) return null;
-	const backup = readJson(entry.casPath);
+function receiptArrayAdditions(receipt, entry, backup = readArrayBackup(entry)) {
+	if (!backup) return null;
 	const before = asList(backup.value);
 	let additions = entry.added;
 	if (!additions && entry.key === "extensions" && Array.isArray(receipt.report?.extensions)) {
 		const extensions = receipt.report.extensions;
-		const exclusions = extensions.flatMap((item) => item.exclusions ?? []);
-		if (extensions.some((item) => item.name === "codemode-mode" && ["register", "already-registered", "exclude-only"].includes(item.action))) {
+		const exclusions = extensions.flatMap((item) => item?.exclusions ?? []);
+		if (extensions.some((item) => item?.name === "codemode-mode" && ["register", "already-registered", "exclude-only"].includes(item.action))) {
 			exclusions.push("-builtin:codemode");
 		}
-		additions = [...new Set(exclusions), ...extensions.filter((item) => item.action === "register").map((item) => item.agentPath)];
+		additions = [...new Set(exclusions), ...extensions.filter((item) => item?.action === "register").map((item) => item.agentPath)];
 	} else if (!additions && entry.key === "skills") additions = receipt.report?.skills?.register;
-	if (!Array.isArray(additions) || hashValue(backup.absent ? undefined : backup.value) !== entry.beforeHash) return null;
+	if (!Array.isArray(additions)) return null;
 	const known = new Set(before);
 	const added = additions.filter((value) => !known.has(value));
 	return hashValue([...before, ...added]) === entry.afterHash ? added : null;
@@ -881,6 +890,35 @@ function receiptArrayAdditions(receipt, entry) {
 function pathWithin(root, path) {
 	const suffix = relative(root, path);
 	return suffix === "" || (!isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`));
+}
+
+function canonicalPath(path) {
+	try {
+		return realpathSync.native(path);
+	} catch (error) {
+		if (error.code !== "ENOENT") throw error;
+		const parent = dirname(path);
+		return parent === path ? path : join(canonicalPath(parent), basename(path));
+	}
+}
+
+function pathIdentity(path) {
+	return process.platform === "win32" ? win32.normalize(path).toLowerCase() : path;
+}
+
+function removeManagedArrayEntries(current, additions, oldRoot, target) {
+	if (additions) {
+		const exact = new Set(additions);
+		if (process.platform !== "win32") return current.filter((value) => !exact.has(value));
+		const managedPaths = new Set(additions.filter((value) => typeof value === "string" && !DISABLED.test(value))
+			.map((value) => pathIdentity(resolveSettingsEntry(value, target))));
+		return current.filter((value) => !exact.has(value) && (typeof value !== "string" || DISABLED.test(value) ||
+			!managedPaths.has(pathIdentity(resolveSettingsEntry(value, target)))));
+	}
+	const roots = [oldRoot, ...(target.store ? [join(target.store, "agent"), join(target.store, "extensions")] : [])]
+		.filter((root) => typeof root === "string" && isAbsolute(root));
+	return current.filter((value) => typeof value !== "string" || DISABLED.test(value) ||
+		!roots.some((root) => pathWithin(root, resolveSettingsEntry(value, target))));
 }
 
 function reconcileResourcePaths(entries, oldRoot, target) {
@@ -905,13 +943,14 @@ function reconcileResourcePaths(entries, oldRoot, target) {
  * devolve `conflicts` e deixa o disco intacto — nunca um rollback parcial misturando chaves
  * restauradas com chaves que seguem do Agent. Repetível depois que o usuário reconcilia.
  * Idempotente no opt-out. Durante a troca (`switchTo`), inverte o delta de arrays e preserva
- * valores ambíguos com aviso; falta de prova do delta continua sendo conflito.
+ * valores ambíguos com aviso. Sem prova do delta, só tira caminhos de recursos gerenciados.
  */
 export function rollbackAgentResources({ receiptPath, switchTo }) {
 	const path = assertAbsolute("receiptPath", receiptPath);
 	const receipt = readJson(path);
 	if (receipt.version !== RECEIPT_VERSION) throw new Error(`recibo de outra versão: ${receipt.version}`);
-	if (switchTo && receipt.settingsPath !== resolve(switchTo.agentDir, "settings.json")) {
+	const settingsPath = canonicalPath(receipt.settingsPath);
+	if (switchTo && pathIdentity(settingsPath) !== pathIdentity(canonicalPath(resolve(switchTo.agentDir, "settings.json")))) {
 		return { conflicts: [{ path: receipt.settingsPath, reason: "recibo pertence a outro perfil" }] };
 	}
 	const restored = [];
@@ -927,10 +966,10 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 	const writes = []; // escritas decididas no preflight, executadas só sem conflito
 	const unlinks = [];
 
-	if ((switchTo || receipt.settings.length > 0) && existsSync(receipt.settingsPath)) {
-		const settings = readJson(receipt.settingsPath);
-		if (!isPlainObject(settings)) throw new Error(`${receipt.settingsPath} não é um objeto JSON`);
-		const mode = statSync(receipt.settingsPath).mode & 0o777;
+	if ((switchTo || receipt.settings.length > 0) && existsSync(settingsPath)) {
+		const settings = readJson(settingsPath);
+		if (!isPlainObject(settings)) throw new Error(`${settingsPath} não é um objeto JSON`);
+		const mode = statSync(settingsPath).mode & 0o777;
 		let changed = false;
 		for (const entry of receipt.settings) {
 			if (entry.leaves) {
@@ -963,22 +1002,23 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 				skipped.push({ key: entry.key, reason: "já estava no estado anterior" });
 				continue;
 			}
+			const current = settings[entry.key];
+			const resourceArray = ["extensions", "skills"].includes(entry.key);
+			const arrayBackup = switchTo && resourceArray && Array.isArray(current) ? readArrayBackup(entry) : undefined;
+			if (arrayBackup !== undefined && (currentHash !== entry.afterHash || !arrayBackup)) {
+				const added = receiptArrayAdditions(receipt, entry, arrayBackup);
+				if (!added) warnings.push({ key: entry.key, reason: "delta do recibo/CAS não comprovado; removendo apenas caminhos gerenciados" });
+				const kept = removeManagedArrayEntries(current, added, receipt.agentRoot, switchTo);
+				if (kept.length !== current.length) {
+					settings[entry.key] = kept;
+					restored.push({ key: entry.key });
+					changed = true;
+				}
+				continue;
+			}
 			if (currentHash !== entry.afterHash) {
-				if (switchTo) {
-					const current = settings[entry.key];
-					if (["extensions", "skills"].includes(entry.key) && Array.isArray(current)) {
-						const added = receiptArrayAdditions(receipt, entry);
-						if (added) {
-							const owned = new Set(added);
-							const kept = current.filter((value) => !owned.has(value));
-							if (kept.length !== current.length) {
-								settings[entry.key] = kept;
-								restored.push({ key: entry.key });
-								changed = true;
-							}
-						} else conflicts.push({ key: entry.key, reason: "não foi possível comprovar o delta do recibo/CAS" });
-					} else if (current !== undefined || !["extensions", "skills"].includes(entry.key)) preserve(entry.key);
-				} else conflicts.push({ key: entry.key, reason: "mudança posterior do usuário preservada" });
+				if (!switchTo) conflicts.push({ key: entry.key, reason: "mudança posterior do usuário preservada" });
+				else if (current !== undefined || !resourceArray) preserve(entry.key);
 				continue;
 			}
 			if (!entry.casPath) {
@@ -991,7 +1031,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 				conflicts.push({ key: entry.key, reason: `backup CAS ausente: ${entry.casPath}` });
 				continue;
 			}
-			const backup = readJson(entry.casPath);
+			const backup = arrayBackup ?? readJson(entry.casPath);
 			if (backup.absent === true) delete settings[entry.key];
 			else settings[entry.key] = backup.value;
 			restored.push({ key: entry.key });
@@ -1012,7 +1052,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 				}
 			}
 		}
-		if (changed) writes.push({ path: receipt.settingsPath, value: settings, mode });
+		if (changed) writes.push({ path: settingsPath, value: settings, mode });
 	} else if (!switchTo && receipt.settings.length > 0) {
 		for (const entry of receipt.settings) {
 			if (entry.leaves || entry.beforeAbsent) skipped.push({ key: entry.key, reason: "já estava ausente antes da aplicação" });
