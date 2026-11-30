@@ -55,7 +55,7 @@ try {
   json(join(dest, 'settings.json'), { defaultModel: 'agent-model', extensions: ['receipt'], skills: ['receipt'] });
   put(join(source, 'superagent/state'), 'not migrated');
   put(join(home, '.local/bin/pi'), '#!/bin/bash\nexec ~/.local/share/pi-overlay/current/bin/pi "$@"\n');
-  put(join(home, '.local/bin/agent'), '#!/bin/bash\nprintf "%s" "$PI_CODING_AGENT_DIR"\n');
+  put(join(home, '.local/bin/agent'), `#!/bin/bash\nif [[ $1 == --version ]]; then\n  [[ -z \${AGENT_STORE+x} && $PI_CODING_AGENT_DIR == '${dest}' ]] || exit 9\nfi\nprintf "%s" "$PI_CODING_AGENT_DIR"\n`);
   chmodSync(join(home, '.local/bin/agent'), 0o755);
   const links = join(home, '.agents/skills'); mkdirSync(links, { recursive: true });
   symlinkSync(join(home, '.local/share/pi-overlay/skills/megamind'), join(links, 'megamind'));
@@ -164,6 +164,9 @@ try {
     assert.equal(version.stdout, `Agent --version ${expected}\n`);
   }
   assert.equal(run().launchers[0].status, 'already-forwarding');
+  put(agent, '#!/bin/bash\nexit 9\n');
+  assert.equal(migrateCli(1).launchers[0].status, 'blocked');
+  put(agent, goodAgent);
   // Re-running migration also repairs an installed launcher from the previous release.
   const oldForwarder = `#!/usr/bin/env bash\n# agent Mark migration forwarding wrapper\nexport PI_CODING_AGENT_DIR='${dest}'\nexec '${join(home, '.local/bin/agent')}' "$@"\n`;
   put(pi, oldForwarder);
@@ -220,9 +223,14 @@ try {
   migrateFromMark({...options,dryRun:true});
   assert.deepEqual(snapshot(winHome),beforeWin);
   const profileError = migrateFromMark({ ...options, createSymlink: () => { throw new Error('simulated skill failure'); },
-    probeLauncher: () => assert.fail('must finish profile work before probing') });
+    probeLauncher: () => ({ status: 0 }) });
   assert.equal(profileError.error, 'simulated skill failure');
   assert.deepEqual(profileError.launchers.map(e => e.status), ['not-converted', 'not-converted']);
+  assert.equal(realpathSync(winSkill), realpathSync(markTarget));
+  const failedWinProbe = migrateFromMark({ ...options, probeLauncher: path => ({ status: path.endsWith('.ps1') ? 1 : 0 }),
+    createSymlink: () => assert.fail('must not stage skills after a failed probe') });
+  assert.match(failedWinProbe.error, /probe failed/);
+  assert.equal(realpathSync(winSkill), realpathSync(markTarget));
   assert.equal(readFileSync(cmdPath, 'utf8'), markText);
   assert.equal(readFileSync(psPath, 'utf8'), markText);
   const junctions=[];
@@ -230,7 +238,7 @@ try {
   const withProbes = { ...options, probeLauncher: path => {
     assert.equal(readFileSync(cmdPath, 'utf8'), markText);
     assert.equal(readFileSync(psPath, 'utf8'), markText);
-    assert.equal(realpathSync(winSkill), realpathSync(join(winStore, 'skills/demo')));
+    assert.equal(realpathSync(winSkill), realpathSync(markTarget));
     probes.push(path);
     return { status: 0 };
   } };
@@ -249,6 +257,7 @@ try {
   assert.equal(readFileSync(rolledBack.launchers[1].backup, 'utf8'), markText);
   assert.equal(readFileSync(cmdPath, 'utf8'), markText);
   assert.equal(readFileSync(psPath, 'utf8'), markText);
+  assert.equal(realpathSync(winSkill), realpathSync(markTarget));
   assert.equal(probes.length, 2);
   assert.ok(probes.every(path => !existsSync(path)));
   const winReport = migrateFromMark(withProbes);
@@ -256,7 +265,8 @@ try {
   const cmdBytes = readFileSync(cmdPath);
   assert.ok(cmdBytes.every(byte => byte < 128), 'default .cmd must be ASCII even in a Unicode home');
   const cmd = cmdBytes.toString('ascii');
-  assert.ok(cmd.includes('%~dp0..\\..\\.agent'));
+  assert.ok(cmd.includes('%USERPROFILE%\\.agent'));
+  assert.doesNotMatch(cmd, /chcp/i);
   assert.match(cmd, /if not defined PI_CODING_AGENT_DIR goto :agent_default_profile/);
   assert.match(cmd, /if \/i "%%~fI"=="%%~fJ" goto :agent_default_profile/);
   assert.match(cmd, /"%~dp0agent.cmd" %\*/);
@@ -271,10 +281,31 @@ try {
   assert.equal(junctions.length,2);
   assert.ok(junctions.every(([target,,type])=>resolve(target)===target&&type==='junction'));
   assert.equal(realpathSync(winSkill),realpathSync(join(winStore,'skills/demo')));
-  assert.equal(migrateFromMark(options).alreadyExisted.filter(e=>/pi\.(cmd|ps1)$/.test(e.path)).length,2);
+  const installedProbes = [];
+  const installedReport = migrateFromMark({ ...options, probeLauncher: path => {
+    installedProbes.push(path);
+    return { status: 0 };
+  } });
+  assert.deepEqual(installedProbes, [cmdPath, psPath]);
+  assert.deepEqual(installedReport.launchers.map(e => e.status), ['already-forwarding', 'already-forwarding']);
   put(cmdPath, '@echo off\r\nrem not our launcher; comments mention agent.cmd\r\n');
   const unmanaged = migrateFromMark(options);
   assert.equal(unmanaged.launchers[0].status, 'skipped');
   assert.match(readFileSync(cmdPath, 'utf8'), /not our launcher/);
+  put(cmdPath, markText);
+  put(psPath, markText);
+  const partial = migrateFromMark({ ...options, probeLauncher: path => path.endsWith('.ps1')
+    ? { status: 1, policyBlocked: true } : { status: 0 } });
+  assert.equal(partial.error, undefined);
+  assert.deepEqual(partial.launchers.map(e => e.status), ['converted', 'blocked']);
+  assert.match(partial.launchers[1].reason, /execution policy/);
+  assert.equal(readFileSync(psPath, 'utf8'), markText);
+  put(cmdPath, markText);
+  const external = migrateFromMark({ ...options, destination: join(realpathSync(root), 'Outro Usuário'), probeLauncher: path => {
+    assert.ok(path.endsWith('.ps1'));
+    return { status: 0 };
+  } });
+  assert.deepEqual(external.launchers.map(e => e.status), ['not-converted', 'converted']);
+  assert.equal(readFileSync(cmdPath, 'utf8'), markText);
   console.log('ok Mark migration: isolated HOME, dry-run, copy, durable import, repeat, privacy, backups, skill realpath');
 } finally { rmSync(root, { recursive: true, force: true }); }
