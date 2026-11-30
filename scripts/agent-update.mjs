@@ -1248,7 +1248,8 @@ function agentPiRoot(releaseDir, runtime, history = {}) {
  * reaplicação por ele. Um backup novo a cada enable perderia essa cadeia e um opt-out posterior
  * não saberia mais o que devolver. Quando a config já aponta para um recibo, o diretório dele manda.
  */
-function agentResourceBackupDir(store, config) {
+function agentResourceBackupDir(store, config, foreignReceipt = false) {
+	if (foreignReceipt) return mkdtempSync(join(store, agentStoreDir, "resources-backup-profile-"));
 	if (config?.resourceReceipt) return dirname(config.resourceReceipt);
 	return join(store, agentStoreDir, "resources-backup");
 }
@@ -1265,6 +1266,13 @@ function agentHostDirs({ store, profile }) {
 
 function requireAgentProfile(store, agentDir) {
 	if (!agentDir) fail(`The non-default store ${store} requires --profile <dir> or AGENT_PROFILE to change resource registrations.`);
+}
+
+// Older default-store installs could register in a profile inherited from the Pi session.
+function isForeignDefaultStoreReceipt(store, receiptPath, agentDir) {
+	if (!isDefaultStore(store) || !receiptPath) return false;
+	const registered = readJsonFile(receiptPath)?.agentDir;
+	return typeof registered === "string" && resolvedPath(registered) !== resolvedPath(agentDir);
 }
 
 function checkReceiptProfile(receiptPath, agentDir) {
@@ -1501,12 +1509,7 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 	// Par novo ⇒ registros novos. Sem o recibo do par antigo não há como DESFAZER os registros dele,
 	// e aplicar o novo em cima deixaria as extensões das duas releases carregando ao mesmo tempo.
 	const switching = artifact.artifactId !== config.artifactId;
-	// The default store can have a receipt from an older installer that inherited another profile.
-	// Keep that profile and its receipt untouched; register afresh in the selected profile.
-	const registered = isDefaultStore(store) && config.resourceReceipt
-		? readJsonFile(config.resourceReceipt)?.agentDir
-		: undefined;
-	const foreignReceipt = typeof registered === "string" && resolvedPath(registered) !== resolvedPath(agentDir);
+	const foreignReceipt = isForeignDefaultStoreReceipt(store, config.resourceReceipt, agentDir);
 	if (switching && config.resourceReceipt && !foreignReceipt) {
 		requireAgentProfile(store, agentDir);
 		checkReceiptProfile(config.resourceReceipt, agentDir);
@@ -1550,9 +1553,7 @@ function commitAgentPair(store, pair) {
 	let receiptPath = pair.config.resourceReceipt;
 	let switched;
 	if (pair.plan) {
-		const backupDir = pair.foreignReceipt
-			? mkdtempSync(join(store, agentStoreDir, "resources-backup-profile-"))
-			: agentResourceBackupDir(store, pair.oldConfig);
+		const backupDir = agentResourceBackupDir(store, pair.oldConfig, pair.foreignReceipt);
 		try { receiptPath = pair.resources.applyAgentResources({ plan: pair.plan, backupDir }).receiptPath; }
 		catch (error) {
 			const receipt = join(backupDir, pair.resources.RECEIPT_NAME);
@@ -1716,7 +1717,8 @@ async function agentEnable(options) {
 	const { homeDir, agentDir } = agentHostDirs(options);
 	const existing = runtime.readAgentConfig(store);
 	requireAgentProfile(store, agentDir);
-	checkReceiptProfile(existing?.resourceReceipt, agentDir);
+	const foreignReceipt = isForeignDefaultStoreReceipt(store, existing?.resourceReceipt, agentDir);
+	if (!foreignReceipt) checkReceiptProfile(existing?.resourceReceipt, agentDir);
 	// Religar sobre um opt-in que já vale: o recibo descreve registros que PERTENCEM a ele. Desfazer
 	// o recibo numa falha desta execução tiraria do ar o Agent que estava funcionando.
 	const hadOptIn = existing?.enabled === true;
@@ -1732,8 +1734,8 @@ async function agentEnable(options) {
 				snapshot: switched.snapshot,
 			}).note;
 		}
-		if (!receiptPath) return `no receipt was produced, so nothing could be rolled back automatically; inspect ${agentResourceBackupDir(store, existing)}`;
-		if (hadOptIn && existing.resourceReceipt) {
+		if (!receiptPath) return `no receipt was produced, so nothing could be rolled back automatically; inspect ${resourcesDir}`;
+		if (hadOptIn && existing.resourceReceipt && !foreignReceipt) {
 			return (
 				`the resource receipt ${receiptPath} was KEPT: it also describes the registrations of the opt-in that was ` +
 				`already enabled (artifact ${existing.artifactId}), which stays in place`
@@ -1758,7 +1760,7 @@ async function agentEnable(options) {
 		// Opt-in vivo com OUTRO artefato: é troca de par, não primeira ativação. O plano é replanejado
 		// depois de desfazer os registros do par antigo (senão o novo entraria em cima do antigo), então
 		// aqui só o artefato antigo é validado — ele é o alvo da restauração se a troca falhar.
-		if (hadOptIn && existing.artifactId !== artifact.artifactId && (existing.resourceReceipt || isDefaultStore(store))) {
+		if (hadOptIn && !foreignReceipt && existing.artifactId !== artifact.artifactId && (existing.resourceReceipt || isDefaultStore(store))) {
 			if (!(existing.resourceReceipt && existsSync(existing.resourceReceipt))) {
 				throw new Error(
 					`the opt-in already enabled (artifact ${existing.artifactId}) has no resource receipt at ` +
@@ -1778,7 +1780,7 @@ async function agentEnable(options) {
 	}
 	if (plan?.report) console.log(`Agent resource plan: ${JSON.stringify(plan.report)}`);
 
-	const resourcesDir = agentResourceBackupDir(store, existing);
+	const resourcesDir = agentResourceBackupDir(store, existing, foreignReceipt);
 	const backup = captureAgentBackup(store, "enable", { config: existing ?? undefined, resourcesDir });
 	const launcher = installWrapper(store, options.adoptLauncher);
 
@@ -1877,7 +1879,8 @@ async function agentDisable(options) {
 		return;
 	}
 	const { agentDir } = agentHostDirs(options);
-	if (config.resourceReceipt) {
+	const foreignReceipt = isForeignDefaultStoreReceipt(store, config.resourceReceipt, agentDir);
+	if (config.resourceReceipt && !foreignReceipt) {
 		requireAgentProfile(store, agentDir);
 		checkReceiptProfile(config.resourceReceipt, agentDir);
 	}
@@ -1895,6 +1898,10 @@ async function agentDisable(options) {
 		} catch (error) {
 			console.warn(`Agent is disabled, but ${join(store, "active.json")} still records it as enabled: ${error.message}`);
 		}
+	}
+	if (foreignReceipt) {
+		console.log(`${productDisplayName}: Agent disabled in ${store}; the receipt ${config.resourceReceipt} belongs to another profile and was left untouched. Backup at ${backup.dir}.`);
+		return;
 	}
 	if (!config.resourceReceipt) {
 		console.log(
