@@ -1,8 +1,8 @@
 /**
  * Garime Plan — checklist expansível junto ao editor.
  *
- * O agente substitui o plano inteiro pelo tool `plan`. O estado do plano
- * persiste na sessão; a expansão é apenas visual e reinicia em cada sessão.
+ * Durante um goal, exibe os passos de state.md. Fora dele, o tool `plan`
+ * persiste o plano na sessão. A expansão é visual e reinicia em cada sessão.
  *
  * Posição: na montagem Agent o widget vai para BAIXO do input
  * (placement público `belowEditor`). Por isso a
@@ -10,6 +10,8 @@
  * ↑ (ou esc) no plano volta para o input.
  */
 
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Key, Text, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -47,6 +49,7 @@ const PlanParams = Type.Object({
 });
 
 let steps: Step[] = [];
+let goalPlan: { id: string; steps: Step[] } | undefined;
 let expanded = false;
 
 const ICON: Record<Status, string> = {
@@ -78,6 +81,49 @@ function cleanSteps(value: unknown): Step[] {
 		.filter((step) => step.text.length > 0);
 }
 
+const CHECKBOX_STATUS: Record<string, Status> = { x: "done", " ": "pending", "~": "in_progress", "-": "skipped" };
+
+function readGoalPlan(cwd: string): typeof goalPlan {
+	const goals = join(cwd, ".pi", "goals");
+	let dirs;
+	try {
+		dirs = readdirSync(goals, { withFileTypes: true });
+	} catch {
+		return undefined;
+	}
+
+	let latest: { id: string; lines: string[]; mtime: number } | undefined;
+	for (const dir of dirs) {
+		if (!dir.isDirectory() && !dir.isSymbolicLink()) continue;
+		const path = join(goals, dir.name, "state.md");
+		try {
+			const stat = statSync(path);
+			if (!stat.isFile() || (latest && stat.mtimeMs <= latest.mtime)) continue;
+			const lines = readFileSync(path, "utf8").split(/\r?\n/);
+			const header = /^# goal (\S+) — (?:running|blocked)\s*$/.exec(lines[0]);
+			if (header) latest = { id: header[1], lines, mtime: stat.mtimeMs };
+		} catch {
+			// A checkpoint can disappear between listing and reading; skip it.
+		}
+	}
+	if (!latest) return undefined;
+	const start = latest.lines.findIndex(line => /^## Steps\s*$/.test(line));
+	if (start === -1) return undefined; // Older checkpoints use the session plan.
+
+	const items: Step[] = [];
+	for (let i = start + 1; i < latest.lines.length && items.length < MAX_STEPS; i++) {
+		const line = latest.lines[i];
+		if (/^#{1,2}\s/.test(line)) break;
+		const checkbox = /^- \[([xX ~-])\]\s+(\S.*)$/.exec(line);
+		if (checkbox) items.push({ status: CHECKBOX_STATUS[checkbox[1].toLowerCase()], text: checkbox[2] });
+	}
+	return { id: latest.id, steps: cleanSteps(items) };
+}
+
+function visibleSteps(): Step[] {
+	return goalPlan?.steps ?? steps;
+}
+
 function planSummary(items: Step[]): string {
 	const done = items.filter((step) => step.status === "done" || step.status === "skipped").length;
 	return `${done}/${items.length}`;
@@ -88,11 +134,11 @@ function currentStep(items: Step[]): Step | undefined {
 }
 
 /** Linhas puras do widget, exportadas para verificar largura e expansão. */
-export function renderPlanLines(items: Step[], isExpanded: boolean, width: number, theme: WidgetTheme, focused = false): string[] {
+export function renderPlanLines(items: Step[], isExpanded: boolean, width: number, theme: WidgetTheme, focused = false, title = "plano"): string[] {
 	if (width <= 0 || items.length === 0) return [];
 	const disclosure = isExpanded ? "▾" : "▸";
 	const hint = focused ? "Enter abre/fecha · ←/→ fecha/abre · ↑/esc volta" : "↓ seleciona · clique abre/fecha";
-	let header = `${focused ? theme.fg("accent", "› ") : ""}${disclosure} ${theme.fg("muted", `plano ${planSummary(items)}`)}`;
+	let header = `${focused ? theme.fg("accent", "› ") : ""}${disclosure} ${theme.fg("muted", `${title} ${planSummary(items)}`)}`;
 
 	if (!isExpanded) {
 		const current = currentStep(items);
@@ -130,6 +176,7 @@ export class PlanWidget implements Component {
 		private readonly setExpanded: (value: boolean) => void,
 		private readonly theme: WidgetTheme,
 		private readonly requestRender: () => void = () => {},
+		private readonly getTitle: () => string = () => "plano",
 	) {}
 
 	setEditorReturn(callback: (data?: string) => void): void {
@@ -141,7 +188,7 @@ export class PlanWidget implements Component {
 	}
 
 	render(width: number): string[] {
-		return renderPlanLines(this.getSteps(), this.getExpanded(), width, this.theme, this.focused);
+		return renderPlanLines(this.getSteps(), this.getExpanded(), width, this.theme, this.focused, this.getTitle());
 	}
 
 	handleInput(data: string): void {
@@ -185,7 +232,7 @@ let activeWidget: PlanWidget | undefined;
 function render(ctx: ExtensionContext): void {
 	if (!ctx.hasUI) return;
 	activeWidget?.releaseFocus();
-	if (steps.length === 0) {
+	if (visibleSteps().length === 0) {
 		activeWidget = undefined;
 		ctx.ui.setWidget(WIDGET_ID, undefined);
 		return;
@@ -194,7 +241,10 @@ function render(ctx: ExtensionContext): void {
 	ctx.ui.setWidget(
 		WIDGET_ID,
 		(tui, theme) => {
-			activeWidget = new PlanWidget(() => steps, () => expanded, (value) => { expanded = value; }, theme, () => tui.requestRender());
+			activeWidget = new PlanWidget(
+				visibleSteps, () => expanded, (value) => { expanded = value; }, theme, () => tui.requestRender(),
+				() => goalPlan ? `goal ${goalPlan.id}` : "plano",
+			);
 			return activeWidget;
 		},
 		{ placement: "belowEditor" },
@@ -209,11 +259,23 @@ function restore(ctx: ExtensionContext): void {
 	steps = cleanSteps(latest);
 }
 
+function readGoalForTui(ctx: ExtensionContext): typeof goalPlan {
+	if (!ctx.hasUI || ctx.mode !== "tui" || !ctx.cwd) return undefined;
+	return readGoalPlan(ctx.cwd);
+}
+
+function refreshGoal(_event: unknown, ctx: ExtensionContext): void {
+	const next = readGoalForTui(ctx);
+	if (JSON.stringify(next) === JSON.stringify(goalPlan)) return;
+	goalPlan = next;
+	render(ctx);
+}
+
 export default function (pi: ExtensionAPI) {
 	// Persistent project tasks live in their own tool, found through tool_search (decision f, docs/harness-spec.md).
 	pi.registerTool({ ...createTaskTool(), exposure: "deferred" });
 	pi.events.on(PLAN_FOCUS_EVENT, (request: PlanFocusRequest) => {
-		if (!activeWidget || steps.length === 0) return;
+		if (!activeWidget || visibleSteps().length === 0) return;
 		activeWidget.setEditorReturn((data) => {
 			request.tui.setFocus(request.editor);
 			request.tui.requestRender();
@@ -227,8 +289,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		expanded = false;
 		restore(ctx);
+		goalPlan = readGoalForTui(ctx);
 		render(ctx);
 	});
+	// Checkpoints are rewritten by tools. Refresh after writes, not on every frame.
+	pi.on("tool_execution_end", refreshGoal);
+	pi.on("turn_end", refreshGoal);
 
 	pi.registerTool({
 		name: "plan",
@@ -244,7 +310,7 @@ export default function (pi: ExtensionAPI) {
 			if (params.steps.filter(step => step.status === "in_progress").length > 1) return fail("Keep at most one step in_progress.");
 			steps = cleanSteps(params.steps);
 			pi.appendEntry(ENTRY_TYPE, { steps });
-			render(ctx);
+			if (!goalPlan) render(ctx);
 			const text = steps.length === 0 ? "plan cleared" : `plan ${planSummary(steps)}\n${steps.map((step) => `${ICON[step.status]} ${step.text}`).join("\n")}`;
 			return { content: [{ type: "text", text }], details: { steps } };
 		},
