@@ -296,12 +296,13 @@ try {
       assert.match(invalid.content[0].text, validTransitions);
       assert.doesNotMatch(invalid.content[0].text, /unknown_status|nested-secret|Server detail/);
     });
-    globalThis.fetch = refused('conflict', 'The record has changed.', { candidates: [{ session_id: 'abc123', label: 'fixture' }] });
+    globalThis.fetch = refused('conflict', 'The record has changed.', { candidates: [{ session_id: 'abc123', label: 'fixture', status: 'REMOTE_CANDIDATE' }, { session_id: 'def456', status: 'idle' }] });
     const ambiguous = await tools.get('megamind_reply').execute('call', { id: 'request123', status: 'done', result: 'finished' });
     ok('reply reconciles conflicts and preserves ambiguous-address candidates', () => {
       assert.equal(reconciled, 4);
       assert.match(ambiguous.content[0].text, /more than one session[\s\S]*abc123/);
-      assert.doesNotMatch(ambiguous.content[0].text, /expired/);
+      assert.doesNotMatch(ambiguous.content[0].text, /expired|REMOTE_CANDIDATE/);
+      assert.match(ambiguous.content[0].text, /def456.*idle/);
     });
   } finally {
     if (savedOmni === undefined) delete process.env.OMNI_MEGAMIND_CONFIG;
@@ -864,6 +865,7 @@ try {
     const handlers = new Map(), commands = new Map(), tools = new Map();
     const history = [], notices = [], status = [], rejects = [], calls = [];
     const delivered = Promise.withResolvers(), acknowledged = Promise.withResolvers(), drained = Promise.withResolvers();
+    const finishPoll = Promise.withResolvers();
     const session_id = '019a0000-0000-7000-8000-00000000abcd';
     const peer = '019a0000-0000-7000-8000-00000000beef';
     const presenceTool = version === 6 ? 'hello' : 'register_agent';
@@ -884,9 +886,9 @@ try {
     const interval = globalThis.setInterval;
     const child = process.env.AGENT_CHILD;
     delete process.env.AGENT_CHILD;
-    let heartbeat, clock = Date.now(), acked = false;
+    let heartbeat, pollTick, shutdown, clock = Date.now(), acked = false;
     globalThis.setInterval = (fn, delay, ...args) => {
-      if (delay === 60_000 && !heartbeat) heartbeat = fn;
+      if (delay === 60_000) { if (!heartbeat) heartbeat = fn; else pollTick = fn; }
       return interval(fn, delay, ...args);
     };
     extension({ on: (name, fn) => handlers.set(name, fn), registerTool: t => tools.set(t.name, t),
@@ -911,7 +913,7 @@ try {
         acked = true;
       }
       if (name === inboxTool) {
-        if (acked) drained.resolve();
+        if (acked) { drained.resolve(init.signal); await finishPoll.promise; }
         const items = acked ? [] : [{ id: 'legacy1', kind: 'message', from: {}, body: 'legacy inbox message' }];
         return rpc({ items, ...(version === 6 ? { cursor: items.length ? 'legacy-receipt' : '' } : {}) });
       }
@@ -929,7 +931,19 @@ try {
       history.push({ ...message, type: 'custom_message' });
       await handlers.get('turn_end')({}, ctx);
       const ack = await waitFor(acknowledged.promise, 'strict legacy inbox did not acknowledge');
-      await waitFor(drained.promise, 'strict legacy inbox did not finish its post-delivery poll');
+      // A v5 poll can race ahead of its separate ID ack. Drive the fallback after ack
+      // rather than waiting on the 5s throttle or the real 60s interval.
+      if (version === 5) {
+        for (let i = 0; i < 10; i++) {
+          clock += 6000;
+          pollTick();
+          if (await Promise.race([drained.promise.then(() => true), new Promise(resolve => setTimeout(resolve, 10, false))])) break;
+        }
+      }
+      const pollSignal = await waitFor(drained.promise, 'strict legacy inbox did not reach its post-delivery poll');
+      shutdown = handlers.get('session_shutdown')({ reason: 'reload' }, ctx);
+      try { assert.equal(pollSignal.aborted, true, 'shutdown aborts the in-flight poll'); }
+      finally { finishPoll.resolve(); await shutdown; }
       ok(`strict v${version} legacy session registers, heartbeats, reads, sends and acks without an unknown argument`, () => {
         assert.equal(calls.filter(name => name === presenceTool).length, 2);
         assert.equal(notices.filter(msg => msg === 'this Mainframe does not support choosing the inbox session yet').length, 2);
@@ -939,7 +953,8 @@ try {
         else assert.equal(ack.cursor, 'legacy-receipt');
       });
     } finally {
-      await handlers.get('session_shutdown')({ reason: 'reload' }, ctx);
+      finishPoll.resolve();
+      await (shutdown ?? handlers.get('session_shutdown')({ reason: 'reload' }, ctx));
       globalThis.setInterval = interval;
       globalThis.fetch = fetchBefore;
       if (child === undefined) delete process.env.AGENT_CHILD;
@@ -1305,7 +1320,8 @@ try {
       config('mainframe');
       const restoredHub = await readConversation(wireItem('m18'));
       ok('old-hub in-flight items, a new hub and a hub rollback cannot inherit authority', () => {
-        assert.deepEqual([fromOldHub, switchedHub, restoredHub].map(firstLine), [data, data, data]);
+        assert.match(fromOldHub, /session or enrollment changed/);
+        assert.deepEqual([switchedHub, restoredHub].map(firstLine), [data, data]);
       });
     } finally {
       await handlers.get('session_shutdown')({ reason: 'reload' }, ctx);

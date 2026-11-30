@@ -27,6 +27,7 @@ import {
   isCurrentAuth,
   observeAuth,
   withGatewayAuth,
+  withGatewayLifetime,
   type AuthContext,
   ERROR_DETAIL,
   gatewayStatus,
@@ -162,6 +163,21 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let sshTask: Promise<SshProvisionResult> | undefined;
   // Geração da sessão: resposta de requisição antiga nunca reativa presença.
   let epoch = 0;
+  let lifecycle = new AbortController();
+  let authWork = new AbortController();
+  const background = new Set<Promise<void>>();
+
+  function runInBackground(run: () => Promise<void>): Promise<void> {
+    const signal = lifecycle.signal;
+    if (signal.aborted) return Promise.resolve();
+    const task = withGatewayLifetime(signal, run);
+    background.add(task);
+    void task.then(() => background.delete(task), error => {
+      background.delete(task);
+      if (!signal.aborted) messagingFailed(error);
+    });
+    return task;
+  }
   let registered = false;
   let presence: Presence | undefined;
   let releasePoll: ReturnType<typeof setInterval> | undefined;
@@ -254,7 +270,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   async function readScoped<T extends CoreItem[] | InboxBatch>(read: () => Promise<T>): Promise<T> {
     const generation = epoch;
     const { result, context } = await observeAuth(read);
-    if (context && generation === epoch) {
+    if (generation !== epoch || lifecycle.signal.aborted) throw new GatewayCallError("Megamind session ended.");
+    const auth = context ? await currentAuthContext() : undefined;
+    if (generation !== epoch || auth !== context) {
+      throw new GatewayCallError("Megamind session or enrollment changed.");
+    }
+    if (context) {
       for (const item of Array.isArray(result) ? result : result.items) itemContext.set(item, context);
     }
     return result;
@@ -308,8 +329,13 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** Núcleo desta sessão (v6 ou adaptador v5), com o regime de ack junto. */
   async function core(signal?: AbortSignal, requireProbe = false): Promise<MegamindCore> {
+    const lifetime = lifecycle.signal;
+    lifetime.throwIfAborted();
     const auth = await currentAuthContext();
+    lifetime.throwIfAborted();
     if (discovered && auth !== discoveryAuth) {
+      authWork.abort();
+      authWork = new AbortController();
       reconnectingAuth = true;
       ownerProof = undefined;
       inboxPresenceSupported = false;
@@ -337,8 +363,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     }
     discovered = true;
     discoveryAuth = auth;
-    const resolved = await resolveCore(signal, requireProbe, auth, reconnectingAuth);
-    if (!auth || !isCurrentAuth(auth) || discoveryAuth !== auth) throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
+    const work = AbortSignal.any([lifetime, authWork.signal]);
+    const resolved = await resolveCore(signal ? AbortSignal.any([signal, work]) : work, requireProbe, auth, reconnectingAuth, authWork.signal);
+    work.throwIfAborted();
+    if (!auth || discoveryAuth !== auth || await currentAuthContext() !== auth) throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
+    work.throwIfAborted();
     acknowledges = resolved.acknowledges;
     coreVersion = resolved.core;
     return resolved;
@@ -417,6 +446,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   }
 
   function messagingFailed(error: unknown) {
+    if (lifecycle.signal.aborted) return;
     warnOnce("messaging", `${megamindName()} messaging failed: ${warningMessage(error)}`);
   }
 
@@ -428,16 +458,20 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // pode passar por "caixa vazia", senão o prune apagaria fila, ack pendente e
     // memória do que já foi entregue, e o item voltaria duplicado.
     fetch: async (session_id, cursor, limit) => {
+      const lifetime = lifecycle.signal;
       const before = discoveryAuth;
       const engine = await core(undefined, true);
+      lifetime.throwIfAborted();
       if (reconnectingAuth || (before && before !== discoveryAuth)) throw new GatewayCallError("Megamind is reconnecting.");
       return readScoped(() => engine.readInbox ? engine.readInbox(session_id, cursor, limit) : engine.read(session_id, {}));
     },
-    ack: async (session_id, ids) => {
+    ack: (session_id, ids) => runInBackground(async () => {
+      const lifetime = lifecycle.signal;
       const before = discoveryAuth;
       const engine = await core();
+      lifetime.throwIfAborted();
       if (before === discoveryAuth && !reconnectingAuth) await engine.ack(session_id, ids);
-    },
+    }),
     get acknowledges() {
       return acknowledges;
     },
@@ -596,11 +630,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     paintInboxStatus();
     const delivery = inbox.drain(current.session_id, isIdle?.() === true);
     if (!delivery) scheduleInboxWake();
-    else void delivery.then(() => {
+    else void runInBackground(async () => {
+      await delivery;
       if (!active || presence !== current) return;
       paintInboxStatus();
       scheduleInboxWake();
-    }).catch(messagingFailed);
+    });
   }
 
   /** Leitura antecipada da inbox (evento SSE ou sessão ociosa), com intervalo mínimo de 5 s. */
@@ -619,11 +654,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       return;
     }
     const current = presence;
-    void inbox.poll(current.session_id, now())
-      .then(() => {
-        if (active && presence === current) deliverNext();
-      })
-      .catch(messagingFailed);
+    void runInBackground(async () => {
+      const generation = epoch;
+      const auth = discoveryAuth;
+      await inbox.poll(current.session_id, now());
+      if (active && epoch === generation && presence === current && discoveryAuth === auth) deliverNext();
+    });
   }
 
   function stopTimers() {
@@ -713,7 +749,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** Presença completa: label, nota, branch e caminhos tocados (emenda 3). */
   async function presenceArgs(current: Presence, idle?: boolean, withLastPrompt = false): Promise<HelloArgs> {
-    const { branch, paths } = await repoSnapshot(repo.root);
+    const lifetime = lifecycle.signal;
+    const { branch, paths } = await repoSnapshot(repo.root, lifetime);
+    lifetime.throwIfAborted();
     // O rótulo do dispositivo pode ter chegado depois do primeiro registro: o
     // label é recalculado aqui para a presença convergir para o nome estável.
     current.label = sessionLabel(repo.root, sessionCwd ?? process.cwd());
@@ -741,8 +779,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const canUpdateProof = () => revision === helloRevision && generation === epoch;
     try {
       const engine = await core();
+      if (!canUpdateProof()) throw new GatewayCallError("Megamind session changed.");
       async function helloWithProof(args: HelloArgs): Promise<CoreHello> {
         try {
+          if (!canUpdateProof() || engine.authContext !== discoveryAuth) throw new GatewayCallError("Megamind session or enrollment changed.");
           const { last_input_at, inbox_pin, ...base } = args;
           const sent = inboxPresenceSupported ? { ...base, ...(last_input_at ? { last_input_at } : {}),
             ...(inbox_pin !== undefined ? { inbox_pin } : {}) } : base;
@@ -780,6 +820,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       try {
         return await helloWithProof(await presenceArgs(current, options.idle, withLastPrompt));
       } catch (error) {
+        if (!canUpdateProof() || engine.authContext !== discoveryAuth) throw error;
         const message = error instanceof GatewayCallError ? error.validationHint : "";
         // Campo novo na chamada: ele é o suspeito, a não ser que a recusa nomeie `idle`.
         if (withLastPrompt && rejectsValidation(message)) {
@@ -808,18 +849,26 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   async function resolveProject(cwd: string): Promise<string | null | undefined> {
     if (resolving) return undefined;
     resolving = true;
+    const signal = lifecycle.signal;
     try {
-      const root = await repoRoot(cwd);
+      const root = await repoRoot(cwd, { signal });
+      signal.throwIfAborted();
       repo = { ...(root ? { root } : {}) };
       if (!root) return null;
-      const key = await repoKeyOf(root);
+      const key = await repoKeyOf(root, { signal });
+      signal.throwIfAborted();
       if (key) repo.repo_key = key;
-      const catalog = key ? await fetchCatalog() : undefined;
+      const auth = key ? await currentAuthContext() : undefined;
+      signal.throwIfAborted();
+      const catalog = auth ? await withGatewayAuth(auth, () => fetchCatalog(signal)) : undefined;
+      signal.throwIfAborted();
+      if (auth && await currentAuthContext() !== auth) return undefined;
+      signal.throwIfAborted();
       const project = resolveProjectId(root, key, catalog);
       repo.project_id = key ? catalog?.byRepo.get(key) : undefined;
       return project;
     } catch (error) {
-      warnOnce("resolve", `${megamindName()} repo catalog unavailable: ${warningMessage(error)}`);
+      if (!signal.aborted) warnOnce("resolve", `${megamindName()} repo catalog unavailable: ${warningMessage(error)}`);
       return undefined;
     } finally {
       resolving = false;
@@ -834,12 +883,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     lastResolveAt = now();
     lastResolveOk = project_id !== undefined;
     if (project_id === undefined) {
-      void ensurePresence();
+      void runInBackground(ensurePresence);
       const delay = REGISTER_RETRY_MS[Math.min(bootstrapAttempt++, REGISTER_RETRY_MS.length - 1)]!;
       if (bootstrapTimer === undefined && now() - lastActivity <= IDLE_LIMIT_MS) {
         bootstrapTimer = setTimeout(() => {
           bootstrapTimer = undefined;
-          if (generation === epoch && active && now() - lastActivity <= IDLE_LIMIT_MS) void refreshProject(cwd);
+          if (generation === epoch && active && now() - lastActivity <= IDLE_LIMIT_MS) void runInBackground(() => refreshProject(cwd));
         }, delay);
         bootstrapTimer.unref?.();
       }
@@ -901,7 +950,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
         if (generation !== epoch) return;
-        void ensurePresence();
+        void runInBackground(ensurePresence);
       }, delay);
       retryTimer.unref?.();
     } finally {
@@ -1020,11 +1069,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   }
 
   function startResolving(cwd: string) {
-    void refreshProject(cwd);
+    void runInBackground(() => refreshProject(cwd));
     if (resolveTimer !== undefined) return;
     resolveTimer = setInterval(() => {
       if (!active || now() - lastActivity > IDLE_LIMIT_MS) return;
-      void refreshProject(cwd);
+      void runInBackground(() => refreshProject(cwd));
     }, RESOLVE_MS);
     resolveTimer.unref?.();
   }
@@ -1069,6 +1118,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         applyHello(hello);
         await announceRound(hello.session);
       } catch (error) {
+        if (!active || generation !== epoch || presence !== current) return;
         warnOnce("presence", `${megamindName()} presence heartbeat failed: ${warningMessage(error)}`);
         setConnection("reconnecting");
       }
@@ -1081,6 +1131,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         if (!active || generation !== epoch || presence !== current) return;
         rememberDeviceLabel(text(resultRecord(hello.session)?.device_label));
       } catch (error) {
+        if (!active || generation !== epoch || presence !== current) return;
         warnOnce("presence", `${megamindName()} idle presence failed: ${warningMessage(error)}`);
       }
     }
@@ -1094,7 +1145,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   function startHeartbeat() {
     if (heartbeat !== undefined || !presence) return;
-    heartbeat = setInterval(() => tick().catch(messagingFailed), HEARTBEAT_MS);
+    heartbeat = setInterval(() => runInBackground(tick), HEARTBEAT_MS);
     heartbeat.unref?.();
     inboxPoll = setInterval(() => {
       reconcileInboxReservation();
@@ -1105,14 +1156,17 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** `bye`: o que ficou desta sessão, e ela sai do who. Best-effort. */
   async function sayBye(summary: string): Promise<void> {
-    if (!presence) return;
+    const current = presence, auth = discoveryAuth;
+    if (!current || !auth) return;
     // Um deadline só para git + chamada: o shutdown não pode esperar 3×3 s.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), BYE_TIMEOUT_MS);
     timer.unref?.();
-    const { branch, paths } = await repoSnapshot(repo.root, controller.signal);
     try {
-      await (await core(controller.signal)).bye(presence.session_id, {
+      const { branch, paths } = await repoSnapshot(repo.root, controller.signal);
+      const engine = await resolveCore(controller.signal, false, auth);
+      controller.signal.throwIfAborted();
+      await engine.bye(current.session_id, {
         summary: outgoing(summary, LIMITS.body) || "sessão encerrada sem resumo",
         ...(branch ? { branch } : {}),
         paths,
@@ -1198,7 +1252,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // depois de falha transitória ou quando a rodada periódica já venceu.
     const stale = !lastResolveOk || now() - lastResolveAt >= RESOLVE_MS;
     if (active && !presence && sessionCwd && stale && retryTimer === undefined && bootstrapTimer === undefined) {
-      void refreshProject(sessionCwd);
+      void runInBackground(() => refreshProject(sessionCwd!));
     }
   });
 
@@ -1215,6 +1269,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   // Auto-ativação: config presente e credencial legível bastam.
   pi.on("session_start", async (_event, ctx) => {
+    const lifetime = lifecycle.signal;
     if (ctx.hasUI) {
       const notice = () => checkReleaseNotice((message) => ctx.ui.notify(message, "info"));
       void notice();
@@ -1230,21 +1285,24 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     }
     try {
       const config = await metadata();
+      lifetime.throwIfAborted();
       const bearer = await token(config.tokenFile);
+      lifetime.throwIfAborted();
       const company = companyOf(megamindProfile().id);
       if (!sshTask && company) {
         // Não aguarda rede/keygen no session_start. Só /megamind espera pelo diagnóstico.
         sshTask = provisionSsh({ company: company.id, endpoint: config.endpoint, bearer }).then((result) => {
-          if (result.reason && !result.silent) pi.appendEntry("megamind-ssh", { message: result.line });
+          if (!lifetime.aborted && result.reason && !result.silent) pi.appendEntry("megamind-ssh", { message: result.line });
           return result;
         });
       }
     } catch {
       // Sem enrollment: o aviso de setup sai uma vez por computador.
-      await setupHintOnce(ctx);
+      if (!lifetime.aborted) await setupHintOnce(ctx);
       return;
     }
     if (ctx.hasUI) await loadRender();
+    if (lifetime.aborted) return;
     shared[resultAuthorityKey] = resultAuthority;
     activate(ctx);
   });
@@ -1298,16 +1356,22 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (sessionId && serverSenders.get(sessionId) === serverSend) serverSenders.delete(sessionId);
     if (shared[resultAuthorityKey] === resultAuthority) delete shared[resultAuthorityKey];
     epoch += 1;
+    lifecycle.abort();
+    authWork.abort();
     stopTimers();
+    inbox.reset();
+    await Promise.allSettled([...background]);
     if (sendBye) {
       const summary = [
         currentNote() || "sessão encerrada",
-        openRequests.size > 0 ? `pedidos em aberto: ${[...openRequests.keys()].join(", ")}` : "",
+        openRequests.size > 0 ? `${openRequests.size} Megamind requests pending` : "",
       ].filter(Boolean).join(" · ");
       await sayBye(summary);
     }
     openRequests.clear();
     freshSession();
+    lifecycle = new AbortController();
+    authWork = new AbortController();
   });
 
   /** Aviso de enrollment: um por computador, marcado no cache local. */
@@ -1405,7 +1469,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       );
       lines.push(
         openRequests.size > 0
-          ? `- pedidos em atendimento: ${[...openRequests.entries()].map(([id, title]) => `${id}${title ? ` (${title})` : ""}`).join(", ")}`
+          ? `- ${openRequests.size} Megamind requests pending; use megamind_read`
           : "- pedidos em atendimento: nenhum",
       );
       lines.push(

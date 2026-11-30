@@ -9,6 +9,7 @@ import { CatalogUnavailableError, listProjects } from "./catalog.ts";
 import { LIMITS, REPLY_STATUS, SESSION_UUID, chatGroup } from "./contract.ts";
 import {
   CoreError,
+  SESSION_STATES,
   deliveryOf,
   type AddressCandidate,
   type CoreItem,
@@ -152,7 +153,7 @@ export function formatCandidates(candidates: AddressCandidate[]): string[] {
     const fields = [
       safeInline(redactServerText(candidate.label ?? "")) || "agent",
       safeInline(redactServerText(candidate.owner ?? "")),
-      safeInline(redactServerText(candidate.status ?? "")),
+      SESSION_STATES.find(status => status === candidate.status),
     ].filter(Boolean);
     return `- ${safeInline(redactServerText(candidate.session_id ?? ""))} · ${fields.join(" · ")}`;
   });

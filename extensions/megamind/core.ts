@@ -13,6 +13,7 @@ import {
   GatewayCallError,
   currentAuthContext,
   withGatewayAuth,
+  withGatewayLifetime,
   verifyGatewayAuth,
   type AuthContext,
   object,
@@ -148,6 +149,7 @@ export interface MegamindCore {
   ack(session_id: string, ids: string[], signal?: AbortSignal): Promise<void>;
 }
 
+export const SESSION_STATES = ["working", "idle", "closed"];
 export const SESSION_HARNESSES = ["pi", "claude-code", "codex", "desktop"];
 export const REQUEST_ITEM_STATES = ["sent", "accepted", "declined", "in_progress", "done", "failed", "expired", "approved", "denied", "pending"];
 
@@ -191,7 +193,7 @@ export function parseSession(value: unknown, sessionDevice = false): CoreSession
     ...enumField(value, "harness", SESSION_HARNESSES),
     ...optional(value, "note"),
     ...optional(value, "branch"),
-    ...enumField(value, "status", ["working", "idle", "closed"]),
+    ...enumField(value, "status", SESSION_STATES),
     ...optional(value, "last_seen"),
     ...(value.same_device === true ? { same_device: true } : {}),
     ...(Number.isFinite(at) ? { at } : {}),
@@ -299,7 +301,7 @@ export function parseCandidates(detail: unknown): AddressCandidate[] {
       ...optional(item, "session_id"),
       ...optional(item, "label"),
       ...optional(item, "owner"),
-      ...optional(item, "status"),
+      ...enumField(item, "status", SESSION_STATES),
     });
   }
   return candidates;
@@ -510,45 +512,59 @@ export async function probeCore(signal?: AbortSignal): Promise<CoreProbe> {
 
 // AuthContext is interned by endpoint, tenant and credential hash. Replacing the
 // context (even on a return to a prior hub) deliberately invalidates discovery.
-let cached: { auth: AuthContext; pending: Promise<MegamindCore> } | undefined;
+let cached: { auth: AuthContext; lifetime?: AbortSignal; pending: Promise<MegamindCore> } | undefined;
 
-function bindCore(core: MegamindCore, auth: AuthContext): MegamindCore {
+function bindCore(core: MegamindCore, auth: AuthContext, signal?: AbortSignal): MegamindCore {
   return new Proxy(core, {
     get(target, key, receiver) {
       if (key === "authContext") return auth;
       const value = Reflect.get(target, key, receiver);
-      return typeof value === "function" ? (...args: unknown[]) => withGatewayAuth(auth, () => Reflect.apply(value, target, args)) : value;
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        const call = () => withGatewayAuth(auth, () => Reflect.apply(value, target, args));
+        return signal ? withGatewayLifetime(signal, call) : call();
+      };
     },
   });
 }
 
 /** O núcleo desta sessão: v6 quando o servidor o anuncia, senão o adaptador v5. */
-export async function resolveCore(signal?: AbortSignal, requireProbe = false, auth?: AuthContext, reconnect = false): Promise<MegamindCore> {
+export async function resolveCore(signal?: AbortSignal, requireProbe = false, auth?: AuthContext, reconnect = false, lifetime?: AbortSignal): Promise<MegamindCore> {
+  lifetime?.throwIfAborted();
   auth ??= await currentAuthContext();
+  lifetime?.throwIfAborted();
   if (!auth) { resetCore(); throw new GatewayCallError(coreErrorMessage("unauthenticated")); }
   const context = auth;
-  if (cached?.auth !== context) {
+  if (cached?.auth !== context || cached.lifetime !== lifetime) {
     const awaitingHello = reconnect || cached !== undefined;
     const pending = withGatewayAuth(context, async () => {
       const probe = await probeCore(signal);
+      lifetime?.throwIfAborted();
       // The new hub must first complete hello before optional comms are enabled.
       if (awaitingHello) probe.features = [];
-      if (probe.core !== undefined && probe.core >= CORE_V6) return bindCore(new CoreV6(probe, awaitingHello), context);
+      if (probe.core !== undefined && probe.core >= CORE_V6) return bindCore(new CoreV6(probe, awaitingHello), context, lifetime);
       const { CoreV5 } = await import("./core-v5.ts");
-      return bindCore(new CoreV5(probe, awaitingHello), context);
+      lifetime?.throwIfAborted();
+      return bindCore(new CoreV5(probe, awaitingHello), context, lifetime);
     });
-    cached = { auth: context, pending };
+    cached = { auth: context, lifetime, pending };
   }
   const entry = cached;
   try {
-    return await entry.pending;
+    const core = await entry.pending;
+    signal?.throwIfAborted();
+    lifetime?.throwIfAborted();
+    return core;
   } catch (error) {
     if (cached === entry) cached = undefined;
+    signal?.throwIfAborted();
+    lifetime?.throwIfAborted();
     // Falha transitória não autoriza ler a caixa por um protocolo que confirma por ID.
     if (requireProbe && !(error instanceof GatewayCallError && error.rpcCode === -32601)) throw error;
     const names = serverProfile(undefined, megamindProfile().id);
     const { CoreV5 } = await import("./core-v5.ts");
-    return bindCore(new CoreV5(names), context);
+    lifetime?.throwIfAborted();
+    return bindCore(new CoreV5(names), context, lifetime);
   }
 }
 

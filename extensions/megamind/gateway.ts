@@ -150,6 +150,12 @@ export function assertSafeUrl(value: string): URL {
 // The identity object changes even when a previously observed account or hub returns.
 export type AuthContext = Readonly<{ company: string; configPath: string; endpoint: string; credentialHash: string }>;
 let observedAuth: AuthContext | undefined;
+const sessionSignal = new AsyncLocalStorage<AbortSignal>();
+
+export function withGatewayLifetime<T>(signal: AbortSignal, run: () => T): T {
+  return sessionSignal.run(signal, run);
+}
+
 const requiredAuth = new AsyncLocalStorage<AuthContext>();
 const authObservation = new AsyncLocalStorage<Set<AuthContext>>();
 
@@ -197,7 +203,10 @@ export async function verifyGatewayAuth(): Promise<void> {
 }
 
 export async function gatewayAuth() {
+  const lifetime = sessionSignal.getStore();
+  lifetime?.throwIfAborted();
   const auth = await loadAuth();
+  lifetime?.throwIfAborted();
   const expected = requiredAuth.getStore();
   if (expected && expected !== auth.context) throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
   return auth;
@@ -205,7 +214,11 @@ export async function gatewayAuth() {
 
 /** `signal` do chamador cancela junto com o timeout próprio da chamada. */
 export async function callGateway(method: string, params: JsonObject, signal?: AbortSignal): Promise<unknown> {
+  const lifetime = sessionSignal.getStore();
+  signal = lifetime && signal ? AbortSignal.any([lifetime, signal]) : lifetime ?? signal;
+  signal?.throwIfAborted();
   const { endpoint, bearer, context } = await gatewayAuth();
+  signal?.throwIfAborted();
   authObservation.getStore()?.add(context);
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -225,6 +238,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       signal: controller.signal,
     });
+    signal?.throwIfAborted();
     if (!response.ok) throw statusError(response.status);
     const length = response.headers.get("content-length");
     if (length !== null && (!/^\d+$/u.test(length) || Number(length) > MAX_RESPONSE)) {
@@ -237,6 +251,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
     try {
       while (true) {
         const next = await reader.read();
+        signal?.throwIfAborted();
         if (next.done) break;
         total += next.value.byteLength;
         if (total > MAX_RESPONSE) throw new Error("gateway response is too large");
@@ -270,6 +285,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
     } else gatewayStatus.lastOkAt = Date.now();
     return result;
   } catch (error) {
+    signal?.throwIfAborted();
     gatewayStatus.lastErrorAt = Date.now();
     const local = error instanceof GatewayCallError ? error : new GatewayCallError(coreErrorMessage(undefined));
     gatewayStatus.lastError = local.message;
