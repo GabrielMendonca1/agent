@@ -30,6 +30,7 @@ function snapshot(path) {
   }
   walk(path); return result;
 }
+let db;
 try {
   const idA = 'a'.repeat(64), idB = 'b'.repeat(64);
   const a = join(store, 'runtime/releases', idA, 'agent/skills/standard');
@@ -57,7 +58,7 @@ try {
   json(join(dest, 'settings.json'), { defaultModel: 'agent-model', extensions: ['receipt'], skills: ['receipt'] });
   put(join(source, 'superagent/state'), 'not migrated');
   put(join(home, '.local/bin/pi'), '#!/bin/bash\nexec ~/.local/share/pi-overlay/current/bin/pi "$@"\n');
-  put(join(home, '.local/bin/agent'), `#!/bin/bash\nif [[ $1 == --version ]]; then\n  [[ -z \${AGENT_STORE+x} && $PI_CODING_AGENT_DIR == '${dest}' ]] || exit 9\n  [[ :$PATH: != *':${join(store, 'node/current/bin')}:'* && :$PATH: != *':${dirname(process.execPath)}:'* ]] || exit 10\nfi\nprintf "%s" "$PI_CODING_AGENT_DIR"\n`);
+  put(join(home, '.local/bin/agent'), `#!/bin/bash\nif [[ $1 == --version ]]; then\n  [[ -z \${AGENT_STORE+x} && $PI_CODING_AGENT_DIR == '${dest}' ]] || exit 9\n  [[ :$PATH: != *':${join(store, 'node/current/bin')}:'* && :$PATH: == *':${dirname(process.execPath)}:'* ]] || exit 10\nfi\nprintf "%s" "$PI_CODING_AGENT_DIR"\n`);
   const managedNodeDir = join(store, 'node/current/bin');
   env.PATH = [managedNodeDir, dirname(process.execPath), env.PATH].join(':');
   chmodSync(join(home, '.local/bin/agent'), 0o755);
@@ -67,12 +68,12 @@ try {
   symlinkSync('/unrelated', join(links, 'custom'));
   const durable = join(source, 'durable-sessions/12345678-1234-4234-8234-123456789abc');
   mkdirSync(durable, { recursive: true });
-  const db = new DatabaseSync(join(durable, 'session.sqlite'));
-  db.exec('CREATE TABLE entries (id INTEGER, record TEXT)');
-  db.prepare('INSERT INTO entries VALUES (?, ?)').run(1, JSON.stringify({ id: 1, conversationId: 1, kind: 'pi.user', model: [{ role: 'user', content: 'hello', timestamp: 1704067200000 }] })); db.close();
+  db = new DatabaseSync(join(durable, 'session.sqlite'));
+  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE entries (id INTEGER, record TEXT)');
+  db.prepare('INSERT INTO entries VALUES (?, ?)').run(1, JSON.stringify({ id: 1, conversationId: 1, kind: 'pi.user', model: [{ role: 'user', content: 'hello', timestamp: 1704067200000 }] }));
   json(join(durable, 'meta.json'), { cwd: '/fixture/repo', created: 1704067200000 });
   const archive = join(dest, 'mark-archive/durable-sessions', durable.split('/').pop());
-  put(join(archive, 'meta.json'), 'existing archive');
+  put(join(archive, 'session.sqlite-wal'), 'existing WAL');
   const worktree = join(source, 'mark/worktrees/repo'); mkdirSync(worktree, { recursive: true });
   assert.equal(spawnSync('git', ['init', '-q', worktree], { env }).status, 0);
   put(join(worktree, 'dirty'), 'work');
@@ -92,9 +93,12 @@ try {
   assert.ok(dry.copied.some(entry => entry.path === savedSession));
   assert.deepEqual(readFileSync(savedSession), readFileSync(session));
   assert.equal(statSync(savedSession).mtimeMs, statSync(session).mtimeMs);
-  assert.equal(readFileSync(join(archive, 'meta.json'), 'utf8'), 'existing archive');
-  assert.deepEqual(readFileSync(join(archive, 'meta.mark-1.json')), readFileSync(join(durable, 'meta.json')));
-  assert.deepEqual(readFileSync(join(archive, 'session.sqlite')), readFileSync(join(durable, 'session.sqlite')));
+  assert.deepEqual(readdirSync(archive), ['session.sqlite-wal']);
+  assert.equal(readFileSync(join(archive, 'session.sqlite-wal'), 'utf8'), 'existing WAL');
+  const savedArchive = `${archive}.mark-1`;
+  const bundle = ['meta.json', 'session.sqlite', 'session.sqlite-shm', 'session.sqlite-wal'];
+  assert.deepEqual(readdirSync(savedArchive).sort(), bundle);
+  for (const name of bundle) assert.deepEqual(readFileSync(join(savedArchive, name)), readFileSync(join(durable, name)));
   assert.equal(dry.launchers[0].probe, null);
   for (const name of credentialFiles.filter(name => !['accounts.json', 'mcp.json', 'models-store.json'].includes(name))) {
     for (const report of [dry, migrated]) assert.ok(report.copied.some(e => e.path === join(dest, name)), name);
@@ -150,7 +154,7 @@ try {
   const failedProbe = migrateCli(1);
   assert.ok(failedProbe.error);
   assert.equal(failedProbe.launchers[0].status, 'rolled-back');
-  assert.equal(failedProbe.launchers[0].probe, 'failed');
+  assert.equal(failedProbe.launchers[0].probe, 'passed');
   assert.equal(failedProbe.launchers[0].backup, null);
   assert.equal(readlinkSync(pi), relativeMarkPi);
   put(agent, goodAgent);
@@ -238,15 +242,15 @@ try {
     junctions.push(type);
     symlinkSync(target, path);
   }, probeLauncher: path => {
-    assert.match(readFileSync(path, 'utf8'), /forwarding wrapper v3/);
+    const restored = readFileSync(path, 'utf8') === markText;
     assert.equal(realpathSync(winSkill), realpathSync(join(winStore, 'skills/demo')));
-    probes.push(path);
-    return { status: path === psPath ? 1 : 0 };
+    probes.push([path, restored]);
+    return { status: path === psPath && !restored ? 1 : 0 };
   } });
-  assert.deepEqual(probes, [cmdPath, psPath]);
+  assert.deepEqual(probes, [[cmdPath, false], [psPath, false], [psPath, true]]);
   assert.deepEqual(junctions, ['junction']);
   assert.match(failedWinProbe.error, /probe failed/);
-  assert.deepEqual(failedWinProbe.launchers.map(e => [e.status, e.probe]), [['converted', 'passed'], ['rolled-back', 'failed']]);
+  assert.deepEqual(failedWinProbe.launchers.map(e => [e.status, e.probe]), [['converted', 'passed'], ['rolled-back', 'passed']]);
   assert.equal(readFileSync(psPath, 'utf8'), markText);
   assert.equal(realpathSync(winSkill), realpathSync(join(winStore, 'skills/demo')));
   const winReport = migrateFromMark({ ...options, probeLauncher: () => ({ status: 0 }) });
@@ -295,4 +299,4 @@ try {
   assert.deepEqual(external.launchers.map(e => e.status), ['not-converted', 'converted']);
   assert.equal(readFileSync(cmdPath, 'utf8'), markText);
   console.log('ok Mark migration: isolated HOME, dry-run, copy, durable import, repeat, privacy, backups, skill realpath');
-} finally { rmSync(root, { recursive: true, force: true }); }
+} finally { db?.close(); rmSync(root, { recursive: true, force: true }); }

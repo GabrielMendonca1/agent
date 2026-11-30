@@ -17,11 +17,13 @@ function probeForwarder(path, { platform, home, store }) {
   }
   const pathKey = path => platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
   const physical = path => { try { return realpathSync(path); } catch { return path; } };
-  const nodeRoots = [store, join(home, '.local/share/agent')].flatMap(root => {
-    const node = join(root, 'node');
-    return [pathKey(node), pathKey(physical(node))];
-  });
+  const agentStore = join(home, '.local/share/agent');
+  const node = join(agentStore, 'node');
+  const nodeRoots = [pathKey(node), pathKey(physical(node))];
+  const storeRoots = [agentStore, store, join(home, '.local/share/pi-overlay')]
+    .flatMap(root => [pathKey(root), pathKey(physical(root))]);
   const updaterDirs = [dirname(process.execPath), dirname(physical(process.execPath))].map(pathKey);
+  if (!updaterDirs.some(dir => storeRoots.some(root => within(root, dir)))) updaterDirs.length = 0;
   env.PATH = (env.PATH ?? '').split(delimiter).filter(dir => dir &&
     [dir, physical(dir)].map(pathKey).every(key => !updaterDirs.includes(key) &&
       !nodeRoots.some(root => within(root, key)))).join(delimiter);
@@ -121,6 +123,78 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
       }
     }
     walk(src, dst);
+  }
+  function sessionSnapshot(root) {
+    const entries = [];
+    function walk(name) {
+      const path = join(root, name);
+      const st = lstatSync(path, { bigint: true });
+      if (!st.isDirectory() && !st.isFile()) throw new Error(`Not a regular durable session entry: ${path}`);
+      entries.push({ name, directory: st.isDirectory(), size: String(st.size), mtime: String(st.mtimeNs) });
+      if (st.isDirectory()) for (const child of readdirSync(path).sort()) walk(join(name, child));
+    }
+    walk('');
+    return entries;
+  }
+  function archiveDurableSessions(src, dst) {
+    safeParents(dst);
+    if (info(dst) && !info(dst).isDirectory()) throw new Error(`Not a session destination directory: ${dst}`);
+    if (!info(src)?.isDirectory()) throw new Error(`Not a session directory: ${src}`);
+    const names = readdirSync(src).sort();
+    const key = name => platform === 'win32' ? name.toLowerCase() : name;
+    const reserved = new Set(names.map(key));
+    for (const name of names) {
+      const from = join(src, name), before = sessionSnapshot(from);
+      if (!before[0].directory) throw new Error(`Not a session directory: ${from}`);
+      const ensureUnchanged = () => {
+        if (JSON.stringify(before) !== JSON.stringify(sessionSnapshot(from))) {
+          throw new Error(`Durable session changed during archival: ${from}`);
+        }
+      };
+      const sameBundle = to => {
+        if (!info(to)?.isDirectory()) return false;
+        let entries;
+        try { entries = sessionSnapshot(to); } catch { return false; }
+        return entries.length === before.length && entries.every(({ name, directory, size }, i) => {
+          const original = before[i];
+          return name === original.name && directory === original.directory && (directory ||
+            (size === original.size && digest(join(from, name)) === digest(join(to, name))));
+        });
+      };
+      let to = join(dst, name), n = 1;
+      while (info(to) && !sameBundle(to)) {
+        let candidate;
+        do { candidate = `${name}.mark-${n++}`; } while (reserved.has(key(candidate)));
+        to = join(dst, candidate);
+      }
+      reserved.add(key(relative(dst, to)));
+      if (info(to)) {
+        ensureUnchanged();
+        record('alreadyExisted', to, 'identical durable session archive');
+        continue;
+      }
+      if (!dryRun) {
+        mkdirSync(dst, { recursive: true, mode: 0o700 });
+        const staging = mkdtempSync(join(dst, '.mark-migration-'));
+        try {
+          for (const entry of before.slice(1)) {
+            const input = join(from, entry.name), output = join(staging, entry.name);
+            if (entry.directory) mkdirSync(output, { mode: 0o700 });
+            else {
+              const st = lstatSync(input);
+              if (!st.isFile()) throw new Error(`Durable session changed during archival: ${from}`);
+              copyFileSync(input, output, constants.COPYFILE_EXCL);
+              chmodSync(output, 0o600);
+              utimesSync(output, st.atime, st.mtime);
+            }
+          }
+          ensureUnchanged();
+          if (info(to)) throw new Error(`Durable session archive destination appeared during copy: ${to}`);
+          renameSync(staging, to);
+        } finally { rmSync(staging, { recursive: true, force: true }); }
+      } else ensureUnchanged();
+      record('copied', to, 'archive complete durable session');
+    }
   }
   function backup(path) {
     const st = info(path);
@@ -255,7 +329,7 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
     }
     const durable = join(source, 'durable-sessions');
     if (info(durable)) {
-      copySessionTree(durable, join(destination, 'mark-archive/durable-sessions'));
+      archiveDurableSessions(durable, join(destination, 'mark-archive/durable-sessions'));
       const args = [fileURLToPath(new URL('../import-durable-sessions.mjs', import.meta.url)), '--source', durable, '--destination', join(destination, 'sessions')];
       if (dryRun) args.push('--dry-run');
       const result = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
@@ -309,6 +383,11 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
     report.launchers.push(entry);
     return { name, forwarding, entry };
   });
+  const probe = path => {
+    try { return probeLauncher(path, { platform, home, store }); }
+    catch (error) { return { error }; }
+  };
+  const probePassed = result => result.status === 0 && !result.error && !result.signal;
   const fail = error => error.code || (error instanceof SyntaxError ? 'Invalid settings JSON' : error.message);
   try {
     migrateProfile();
@@ -349,18 +428,21 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
         }
       }
       if (!dryRun) {
-        let result;
-        try { result = probeLauncher(entry.path, { platform, home, store }); }
-        catch (error) { result = { error }; }
-        const passed = result.status === 0 && !result.error && !result.signal;
+        const result = probe(entry.path);
+        const passed = probePassed(result);
         entry.probe = passed ? 'passed' : 'failed';
         if (!passed) {
           const detail = result.policyBlocked ? 'PowerShell execution policy' : result.error?.code || (result.error ? 'could not run probe' : result.signal || `exit ${result.status}`);
           entry.reason = `Launcher --version probe failed (${detail})`;
           if (installed) {
             try {
-              if (entry.backup) renameLauncher(entry.backup, entry.path);
-              else unlinkSync(entry.path);
+              if (entry.backup) {
+                renameLauncher(entry.backup, entry.path);
+                entry.probe = probePassed(probe(entry.path)) ? 'passed' : 'failed';
+              } else {
+                unlinkSync(entry.path);
+                entry.probe = null;
+              }
               entry.status = 'rolled-back';
               entry.backup = null;
             } catch (error) {
@@ -368,7 +450,7 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
               entry.reason += `; rollback failed (${fail(error)})`;
             }
           } else entry.status = 'blocked';
-          const cmdPassed = candidates.some(item => item.name === 'pi.cmd' && item.entry.probe === 'passed');
+          const cmdPassed = candidates.some(item => item.name === 'pi.cmd' && ['converted', 'already-forwarding'].includes(item.entry.status) && item.entry.probe === 'passed');
           if (!(name === 'pi.ps1' && result.policyBlocked && cmdPassed && entry.status !== 'rollback-failed')) report.error ??= entry.reason;
           record('manual', entry.path, entry.reason);
           continue;
@@ -388,6 +470,6 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
       }
     }
   }
-  if (!dryRun && !report.launchers.some(entry => entry.probe === 'passed')) report.error ??= 'No Agent forwarding launcher passed --version';
+  if (!dryRun && !report.launchers.some(entry => ['converted', 'already-forwarding'].includes(entry.status) && entry.probe === 'passed')) report.error ??= 'No Agent forwarding launcher passed --version';
   return report;
 }
