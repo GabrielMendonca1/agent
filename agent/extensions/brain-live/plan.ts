@@ -10,7 +10,7 @@
  * ↑ (ou esc) no plano volta para o input.
  */
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Key, Text, matchesKey, truncateToWidth, wrapTextWithAnsi, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
@@ -49,7 +49,8 @@ const PlanParams = Type.Object({
 });
 
 let steps: Step[] = [];
-let goalPlan: { id: string; steps: Step[] } | undefined;
+type GoalPlan = { id: string; steps: Step[] };
+let goalPlan: GoalPlan | undefined;
 let expanded = false;
 
 const ICON: Record<Status, string> = {
@@ -83,41 +84,97 @@ function cleanSteps(value: unknown): Step[] {
 
 const CHECKBOX_STATUS: Record<string, Status> = { x: "done", " ": "pending", "~": "in_progress", "-": "skipped" };
 
-function readGoalPlan(cwd: string): typeof goalPlan {
-	const goals = join(cwd, ".pi", "goals");
-	let dirs;
-	try {
-		dirs = readdirSync(goals, { withFileTypes: true });
-	} catch {
-		return undefined;
-	}
+const MAX_STATE_BYTES = 64 * 1024;
+const LIST_INTERVAL_MS = 3_000;
+const REFRESH_DELAY_MS = 200;
 
-	let latest: { id: string; lines: string[]; mtime: number } | undefined;
-	for (const dir of dirs) {
-		if (!dir.isDirectory() && !dir.isSymbolicLink()) continue;
-		const path = join(goals, dir.name, "state.md");
-		try {
-			const stat = statSync(path);
-			if (!stat.isFile() || (latest && stat.mtimeMs <= latest.mtime)) continue;
-			const lines = readFileSync(path, "utf8").split(/\r?\n/);
-			const header = /^# goal (\S+) — (?:running|blocked)\s*$/.exec(lines[0]);
-			if (header) latest = { id: header[1], lines, mtime: stat.mtimeMs };
-		} catch {
-			// A checkpoint can disappear between listing and reading; skip it.
+type Checkpoint = { mtime: number; size: number; active: boolean; plan?: GoalPlan };
+
+async function readCheckpoint(path: string, mtime: number, size: number): Promise<Checkpoint> {
+	const file = await open(path, "r");
+	const buffer = Buffer.alloc(Math.min(size, MAX_STATE_BYTES));
+	let length = 0;
+	try {
+		while (length < buffer.length) {
+			const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);
+			if (bytesRead === 0) break;
+			length += bytesRead;
 		}
+	} finally {
+		await file.close();
 	}
-	if (!latest) return undefined;
-	const start = latest.lines.findIndex(line => /^## Steps\s*$/.test(line));
-	if (start === -1) return undefined; // Older checkpoints use the session plan.
+	// Ignore a partial line at the size boundary.
+	if (length === MAX_STATE_BYTES && size > length) length = buffer.lastIndexOf(0x0a) + 1;
+	const lines = buffer.toString("utf8", 0, length).split(/\r?\n/);
+	const header = /^# goal (\S+) — (?:running|blocked)\s*$/.exec(lines[0]);
+	const checkpoint: Checkpoint = { mtime, size, active: !!header };
+	if (!header) return checkpoint;
+	const start = lines.findIndex(line => /^## Steps\s*$/.test(line));
+	if (start === -1) return checkpoint; // Older checkpoints use the session plan.
 
 	const items: Step[] = [];
-	for (let i = start + 1; i < latest.lines.length && items.length < MAX_STEPS; i++) {
-		const line = latest.lines[i];
+	for (let i = start + 1; i < lines.length && items.length < MAX_STEPS; i++) {
+		const line = lines[i];
 		if (/^#{1,2}\s/.test(line)) break;
 		const checkbox = /^- \[([xX ~-])\]\s+(\S.*)$/.exec(line);
 		if (checkbox) items.push({ status: CHECKBOX_STATUS[checkbox[1].toLowerCase()], text: checkbox[2] });
 	}
-	return { id: latest.id, steps: cleanSteps(items) };
+	checkpoint.plan = { id: header[1], steps: cleanSteps(items) };
+	return checkpoint;
+}
+
+function createGoalReader(cwd: string) {
+	const directory = join(cwd, ".pi", "goals");
+	const checkpoints = new Map<string, Checkpoint | undefined>();
+	let listedStamp: string | undefined;
+	let nextListAt = 0;
+
+	return async (retry: (delay: number) => void): Promise<GoalPlan | undefined> => {
+		try {
+			const info = await stat(directory);
+			if (!info.isDirectory()) return undefined;
+			const stamp = `${info.ino}:${info.mtimeMs}:${info.ctimeMs}`;
+			if (stamp !== listedStamp) {
+				const now = Date.now();
+				if (now < nextListAt) {
+					// Finish discovery even if no further tool or turn ends.
+					retry(nextListAt - now);
+				} else {
+					nextListAt = now + LIST_INTERVAL_MS;
+					const entries = await readdir(directory, { withFileTypes: true });
+					const paths = new Set(entries.filter(dir => dir.isDirectory() || dir.isSymbolicLink())
+						.map(dir => join(directory, dir.name, "state.md")));
+					for (const path of checkpoints.keys()) if (!paths.has(path)) checkpoints.delete(path);
+					for (const path of paths) if (!checkpoints.has(path)) checkpoints.set(path, undefined);
+					listedStamp = stamp;
+				}
+			}
+		} catch {
+			listedStamp = undefined;
+			checkpoints.clear();
+			return undefined;
+		}
+
+		let latest: Checkpoint | undefined;
+		for (const [path, cached] of checkpoints) {
+			try {
+				const info = await stat(path);
+				if (!info.isFile()) {
+					checkpoints.set(path, undefined);
+					continue;
+				}
+				if (latest && info.mtimeMs <= latest.mtime) continue;
+				const checkpoint = cached?.mtime === info.mtimeMs && cached.size === info.size
+					? cached : await readCheckpoint(path, info.mtimeMs, info.size);
+				checkpoints.set(path, checkpoint);
+				if (checkpoint.active) latest = checkpoint;
+			} catch {
+				// A checkpoint can disappear between listing and reading; skip it.
+				checkpoints.set(path, undefined);
+			}
+		}
+		return latest?.plan;
+	};
 }
 
 function visibleSteps(): Step[] {
@@ -259,19 +316,54 @@ function restore(ctx: ExtensionContext): void {
 	steps = cleanSteps(latest);
 }
 
-function readGoalForTui(ctx: ExtensionContext): typeof goalPlan {
-	if (!ctx.hasUI || ctx.mode !== "tui" || !ctx.cwd) return undefined;
-	return readGoalPlan(ctx.cwd);
-}
-
-function refreshGoal(_event: unknown, ctx: ExtensionContext): void {
-	const next = readGoalForTui(ctx);
-	if (JSON.stringify(next) === JSON.stringify(goalPlan)) return;
-	goalPlan = next;
-	render(ctx);
-}
-
 export default function (pi: ExtensionAPI) {
+	let reader: ReturnType<typeof createGoalReader> | undefined;
+	let inFlight: Promise<void> | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let dueAt = Infinity;
+
+	function cancelRefresh() {
+		reader = undefined;
+		clearTimeout(timer);
+		timer = undefined;
+		dueAt = Infinity;
+	}
+
+	function armRefresh(ctx: ExtensionContext) {
+		if (!reader || inFlight || dueAt === Infinity) return;
+		clearTimeout(timer);
+		timer = setTimeout(() => {
+			timer = undefined;
+			if (inFlight) return; // Its completion will re-arm the pending refresh.
+			dueAt = Infinity;
+			void refresh(ctx);
+		}, Math.max(0, dueAt - Date.now()));
+		timer.unref();
+	}
+
+	function scheduleRefresh(ctx: ExtensionContext, delay: number) {
+		if (!reader) return;
+		const deadline = Date.now() + delay;
+		if (deadline >= dueAt) return;
+		dueAt = deadline;
+		armRefresh(ctx);
+	}
+
+	function refresh(ctx: ExtensionContext, initial = false): Promise<void> {
+		const read = reader!; // Only called with a reader and no scan in flight.
+		inFlight = read(delay => {
+			if (reader === read) scheduleRefresh(ctx, delay);
+		}).then(next => {
+			if (reader !== read || (!initial && JSON.stringify(next) === JSON.stringify(goalPlan))) return;
+			goalPlan = next;
+			render(ctx);
+		}).finally(() => {
+			inFlight = undefined;
+			armRefresh(ctx);
+		});
+		return inFlight;
+	}
+
 	// Persistent project tasks live in their own tool, found through tool_search (decision f, docs/harness-spec.md).
 	pi.registerTool({ ...createTaskTool(), exposure: "deferred" });
 	pi.events.on(PLAN_FOCUS_EVENT, (request: PlanFocusRequest) => {
@@ -287,14 +379,23 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		cancelRefresh();
 		expanded = false;
 		restore(ctx);
-		goalPlan = readGoalForTui(ctx);
-		render(ctx);
+		if (!ctx.hasUI || ctx.mode !== "tui" || !ctx.cwd) {
+			goalPlan = undefined;
+			render(ctx);
+			return;
+		}
+		const read = reader = createGoalReader(ctx.cwd);
+		if (inFlight) await inFlight;
+		if (reader === read) await refresh(ctx, true);
 	});
-	// Checkpoints are rewritten by tools. Refresh after writes, not on every frame.
-	pi.on("tool_execution_end", refreshGoal);
-	pi.on("turn_end", refreshGoal);
+	pi.on("session_shutdown", cancelRefresh);
+	// Coalesce nearby tool and turn ends without delaying the tool lifecycle.
+	const onProgress = (_event: unknown, ctx: ExtensionContext) => scheduleRefresh(ctx, REFRESH_DELAY_MS);
+	pi.on("tool_execution_end", onProgress);
+	pi.on("turn_end", onProgress);
 
 	pi.registerTool({
 		name: "plan",

@@ -162,7 +162,7 @@ Os blocos de mensagem, pedido e resposta de `peers` e `megamind` também estão 
 
 O peers não injeta mais a lista ou a atividade das sessões no system prompt. Use `peers_list` sob demanda; a entrega de mensagens, pedidos e respostas não depende dessa consulta. Templates personalizados podem remover os antigos marcadores `{{PI_PEERS}}` e `{{PI_PEERS_ENTRIES}}`, que não são mais preenchidos. O check `peers-status` verifica que o prompt não muda mesmo com pares ativos.
 
-**Plano durante um goal:** o widget da TUI mostra a seção `## Steps` de `.pi/goals/<id>/state.md` no diretório da sessão e relê o arquivo no fim de cada execução de tool e de cada turno. Se vários goals estiverem `running` ou `blocked`, vale o checkpoint ativo modificado mais recentemente. Sem goal ativo, ou se esse checkpoint não tiver `## Steps`, o widget usa o plano da sessão. Durante o goal, atualize só `state.md`, sem chamar `plan`.
+**Plano durante um goal:** o widget da TUI mostra a seção `## Steps` de `.pi/goals/<id>/state.md` no diretório da sessão e agrupa as atualizações disparadas no fim da execução de tools e de turnos. Se vários goals estiverem `running` ou `blocked`, vale o checkpoint ativo modificado mais recentemente. Sem goal ativo, ou se esse checkpoint não tiver `## Steps`, o widget usa o plano da sessão. Durante o goal, atualize só `state.md`, sem chamar `plan`.
 
 **Antes do item 3**
 - `plan` é uma tool só com dois domínios (`plan.ts:236-258`):
