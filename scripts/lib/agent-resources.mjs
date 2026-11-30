@@ -58,6 +58,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { EXTENSIONS_DIR, MEGAMIND_DIR } from "./extensions.mjs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
 
@@ -911,14 +912,15 @@ function resourcePaths(entries, target) {
 		.map((entry) => pathIdentity(resolveSettingsEntry(entry, target))));
 }
 
-// Legacy installs copied release resources into store/agent or flattened the extension
-// group into store/extensions. Only the old release can establish ownership.
+// Legacy setup copied release resources into store/agent. The flat installer registered
+// only its explicit target, not a flattened copy of the release's extension tree.
 function legacyResourcePaths(receipt, key, target) {
 	const paths = new Set();
 	const root = receipt.agentRoot;
 	if (!target.store || typeof root !== "string" || !isAbsolute(root)) return paths;
 	const resources = key === "extensions" ? agentExtensionCandidates(root).flatMap(({ path, entries }) => [path, ...entries]) : [];
 	if (key === "extensions") {
+		paths.add(pathIdentity(join(target.store, EXTENSIONS_DIR, MEGAMIND_DIR)));
 		for (const item of receipt.report?.extensions ?? []) {
 			if (typeof item?.agentPath === "string" && item.action !== "retired" && pathWithin(root, item.agentPath)) resources.push(item.agentPath);
 		}
@@ -936,11 +938,6 @@ function legacyResourcePaths(receipt, key, target) {
 		const suffix = relative(root, resource);
 		if (!suffix) continue;
 		paths.add(pathIdentity(join(target.store, "agent", suffix)));
-		const [subdir, group, ...rest] = suffix.split(sep);
-		if (key === "extensions" && subdir === EXTENSIONS_SUBDIR && group) {
-			paths.add(pathIdentity(join(target.store, EXTENSIONS_SUBDIR, group, ...rest)));
-			if (rest.length) paths.add(pathIdentity(join(target.store, EXTENSIONS_SUBDIR, ...rest)));
-		}
 	}
 	return paths;
 }
