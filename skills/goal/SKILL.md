@@ -54,13 +54,20 @@ These stay undone under any charter: force-push or rewriting shared history; del
 
 Rewritten every step; enough for a cold resume. Resume reuses the stored charter, rechecks worktree, pending effects and remaining budgets, and repeats no uncertain external effect.
 
+During a goal, the `## Steps` section in `state.md` is the plan shown below the TUI editor. Update it at each checkpoint; do not call the `plan` tool. Use at most 20 steps, one checkbox per line, with at most one in progress. Keep completed and skipped steps in the list.
+
 ```text
 # goal <id> — <running|blocked|done|stopped>
 Charter: <full approved text>
 Last verify: <pass/fail + metric> @ <ISO time>
 Budgets used: <n/N iters> | <elapsed/limit> | <stall n/limit> | <tokens/cost or unmetered>
-Done so far: <bullets>   Next step: <one action>
 Adiado: <item + reason, or none>
+
+## Steps
+- [x] <completed step>
+- [~] <step in progress>
+- [ ] <pending step>
+- [-] <skipped step>
 ```
 
 ## 6. Finish
