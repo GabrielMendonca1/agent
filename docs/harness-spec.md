@@ -149,7 +149,7 @@ Ordem de execução proposta: **0 → 1 → 2 → 3 → 4**. A suíte de evals e
 
 ## 3. Ontologia das tools + idioma do prompt
 
-**Status:** implementado no `main` (merge `5066629`). `plan` aceita só `steps`; `todo` é registrada em `plan.ts` com `exposure: "deferred"` e fica fora do schema declarado. O texto lido pelo modelo está em inglês: descriptions e parâmetros de `ask_user`, `peers_*`, `web_*` e `megamind_*`, a política (com "Reply to the user in their language."), `agent_notes`, as categorias de skills, o slot de peers, os avisos do loop guard, os prompts de `/notes` e `/rules init` e o `description:` dos papéis. O check `tool-language` guarda tudo isso. Bytes medidos por commit com `scripts/test-agent-headless.mjs` (mesmo Pi do store, mesmo provedor falso, `claude-sonnet-4-5`):
+**Status:** implementado no `main` (merge `5066629`). `plan` aceita só `steps`; `todo` é registrada em `plan.ts` com `exposure: "deferred"` e fica fora do schema declarado. O texto lido pelo modelo está em inglês: descriptions e parâmetros de `ask_user`, `peers_*`, `web_*` e `megamind_*`, a política (com "Reply to the user in their language."), `agent_notes`, as categorias de skills, os avisos do loop guard, os prompts de `/notes` e `/rules init` e o `description:` dos papéis. O check `tool-language` guarda tudo isso. Bytes medidos por commit com `scripts/test-agent-headless.mjs` (mesmo Pi do store, mesmo provedor falso, `claude-sonnet-4-5`):
 
 | | base `209a8bc` | item 3 |
 |---|---|---|
@@ -159,6 +159,8 @@ Ordem de execução proposta: **0 → 1 → 2 → 3 → 4**. A suíte de evals e
 | schemas das tools, headless | 12326 B | 12301 B |
 
 Os blocos de mensagem, pedido e resposta de `peers` e `megamind` também estão em inglês, com a orientação de autoridade, o rodapé, a linha de anexos, o aviso de sobreposição de arquivos e as dicas de coordenação. As cercas (`[peers …]`, `[arca-megamind …]`), os ids e a linha `megamind:` não mudam. O peers renderiza pelos `details`, e o parser do Megamind lê os cabeçalhos novos e os antigos em português, então transcritos antigos mostram o mesmo cabeçalho em português na TUI. A orientação ao modelo, que a TUI mostra só expandida, fica em inglês. O `headless` prova no runtime real que o `tool_search` encontra `todo` com uma consulta em linguagem natural e que a chamada executa.
+
+O peers não injeta mais a lista ou a atividade das sessões no system prompt. Use `peers_list` sob demanda; a entrega de mensagens, pedidos e respostas não depende dessa consulta. Templates personalizados podem remover os antigos marcadores `{{PI_PEERS}}` e `{{PI_PEERS_ENTRIES}}`, que não são mais preenchidos. O check `peers-status` verifica que o prompt não muda mesmo com pares ativos.
 
 **Antes do item 3**
 - `plan` é uma tool só com dois domínios (`plan.ts:236-258`):

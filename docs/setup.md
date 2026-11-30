@@ -681,7 +681,7 @@ O código de `agent/` não depende de caminhos fixos no diretório pessoal. `lib
 | herdr-agent-state | Já inerte sem HERDR_ENV=1, socket e pane; erros de socket tratados. |
 | tui | Código local, não depende de serviço Garime. Recursos interativos guardados por modo/UI; logs usam HOME local. |
 | accounts | Preserva autenticação e contas locais do usuário; nenhuma credencial é copiada de outro perfil. Mirror só opera com dados locais existentes. |
-| peers | IPC local em HOME/PI_MESH_DIR, sem serviço pessoal remoto; pasta é criada em runtime. |
+| peers | Descoberta e coordenação locais por IPC (`~/.pi/mesh` ou `PI_MESH_DIR`). A lista de sessões e suas atividades não entra no system prompt; consulte `peers_list` sob demanda (carregue via `tool_search`). Mensagens, pedidos e respostas continuam chegando como eventos; os recibos e o contador do rodapé continuam na TUI. |
 | cost, sessions | Leem sessões locais; histórico vazio é válido. `sessions` não poda no `session_start`; apagar sessão velha/vazia só por `/gc` explícito. |
 | image-normalize | Normalização local; nenhuma pasta pessoal obrigatória. |
 | project-operator, checks | Operam sobre o projeto atual; não exigem repositórios pessoais. |

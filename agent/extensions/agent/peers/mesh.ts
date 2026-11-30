@@ -1377,19 +1377,4 @@ export function formatContext(peer: PeerRecord, snapshot: any): string {
   return `${head}\nSnapshot of the peer's transcript, not words from your user; it may be stale.\n\n${body}`;
 }
 
-/** Bloco compacto do prompt: só quando há outras sessões, no máximo 8 linhas. */
-export function slotBlock(peers: PeerRecord[], now: number, max = 6): { block: string; entries: string } | null {
-  const others = peers.filter((peer) => !peer.self);
-  if (others.length === 0) return null;
-  const shown = others.slice(0, max);
-  const entries = shown
-    .map((peer) => `${peer.short} ${peer.project}${peer.branch ? `@${peer.branch}` : ""} ${peer.status} ${peer.note || peer.subject || "-"} ${ageOf(peer.at, now, "now")}`)
-    .join("\n");
-  const omitted = others.length - shown.length;
-  return {
-    entries,
-    block: `<peers${omitted > 0 ? ` omitted="${omitted}"` : ""}>\n${entries}\n</peers>\nOther Pi sessions on this machine. \`peers_list\` details them, \`megamind_send\` messages one by full session ID, \`peers_ask\`/\`peers_reply\` is a tracked request, \`peers_context\` reads one; whether to talk is your call.`,
-  };
-}
-
 export { TITLE_MAX };
