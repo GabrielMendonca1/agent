@@ -1,4 +1,4 @@
-import { IntakeJournal, deliveryKey } from "./intake.ts";
+import { IntakeJournal, deliveryKey, intakeRoot } from "./intake.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveCore, type CoreItem, type CorePerson, type MegamindCore } from "./core.ts";
 import { TOOL } from "./contract.ts";
-import { cacheDir, checkedToolCall, currentAuthContext, withGatewayAuth, withGatewayCompany } from "./gateway.ts";
+import { checkedToolCall, currentAuthContext, withGatewayAuth, withGatewayCompany } from "./gateway.ts";
 import { companyOf, megamindProfile, otherEnrollments, type MegamindCompanyId } from "./profile.ts";
 export class CompanyRoutingError extends Error {}
 
@@ -150,7 +150,7 @@ export class CompanyRouting {
       const auth = core.authContext;
       if (!auth) return [];
       return withGatewayAuth(auth, async () => {
-        const journal = new IntakeJournal(cacheDir(), auth, id);
+        const journal = new IntakeJournal(intakeRoot(), auth, id);
         const pending = await journal.recover(inserted, signal);
         if (pending.length) return pending;
         const batch = await core.readInbox?.(id, "", 20, signal);

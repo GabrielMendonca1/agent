@@ -1,9 +1,9 @@
 import { scanOutbound, SecretDetected } from "./egress.ts";
-import { deliveryKey, IntakeJournal } from "./intake.ts";
+import { deliveryKey, IntakeJournal, intakeRoot } from "./intake.ts";
 import { randomUUID } from "node:crypto";
 import { blockTool, combineOrigins, DATA, forwarded, OWNER, type Origin } from "./trust.ts";
 import { CompanyRouting } from "./company-routing.ts";
-import { selfBirth } from "./process-identity.ts";
+import { birthFields, selfBirth } from "./process-identity.ts";
 import { buildTranscript } from "./transcript.ts";
 import { coreErrorMessage } from "./error-message.ts";
 import { attachmentDir, downloadFiles, inboxDir, MAX_TOTAL_BYTES, sessionTempDir, type InboxImage } from "./attachments.ts";
@@ -667,7 +667,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       if (reconnectingAuth || (before && before !== discoveryAuth)) throw new GatewayCallError("Megamind is reconnecting.");
       if (v7Inbox && engine.features?.has("inbox_eligible_only") && engine.authContext) {
         const auth = engine.authContext;
-        const journal = new IntakeJournal(cacheDir(), auth, session_id);
+        const journal = new IntakeJournal(intakeRoot(), auth, session_id);
         return readScoped(() => withGatewayAuth(auth, async () => {
           const inserted = insertedKeys(priorityContext, auth.company);
           const recover = () => journal.recover(inserted, lifetime);
@@ -1042,7 +1042,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           if (!canUpdateProof()) throw new GatewayCallError("Megamind session changed.");
           const sent = { ...base, ...(repo.repo_key ? { repo_key: repo.repo_key } : {}),
             ...(engine.features?.has("collab_v7") ? { ...(activeTask !== undefined ? { active_task: activeTask } : {}), ...(options.follow ? { follow: options.follow } : {}) } : {}), ...(openId ? { open_command_id: openId } : {}),
-            ...(birth ? { pid: process.pid, pid_birth: birth } : {}),
+            ...birthFields(birth),
             ...(inboxPresenceSupported && last_input_at ? { last_input_at } : {}),
             ...(inboxPresenceSupported && inbox_pin !== undefined ? { inbox_pin } : {}),
           };

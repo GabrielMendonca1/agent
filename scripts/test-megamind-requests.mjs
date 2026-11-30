@@ -26,6 +26,74 @@ try {
   writeFileSync(join(root, 'token'), 'fictional-device-credential', { mode: 0o600 });
   writeFileSync(join(root, 'config.json'), JSON.stringify({ endpoint: 'https://mainframe.example/api/arca/mcp', token_file: join(root, 'token') }));
   process.env.ARCA_MEGAMIND_CONFIG = join(root, 'config.json');
+  {
+    const { blockTool } = await jiti.import(join(repo, 'extensions/megamind/trust.ts'));
+    const { normalizeRepoKey, registeredWorktree } = await jiti.import(join(repo, 'extensions/megamind/repos.ts'));
+    const { readSelfBirth, birthFields } = await jiti.import(join(repo, 'extensions/megamind/process-identity.ts'));
+    const { intakeRoot, IntakeJournal } = await jiti.import(join(repo, 'extensions/megamind/intake.ts'));
+    const cwd = String.raw`C:\work\repo`;
+    const exists = path => !/missing/i.test(path);
+    const runtime = { platform: 'win32', exists, directory: exists, realpath: path =>
+      path.toLowerCase() === String.raw`c:\work\repo\pivot` ? String.raw`D:\outside\child` : path };
+    const gate = command => blockTool({ kind: 'member' }, 'bash', { command }, cwd, cwd, runtime);
+    for (const command of [String.raw`Remove-Item -Recurse -LiteralPath C:\outside`, String.raw`rm -Recurse C:\outside`,
+      String.raw`cmd /c del /s /q C:\outside\x`, String.raw`cmd /c del /q "C:\outside path\x"`, String.raw`cmd /c "rd /s /q C:\outside"`,
+      String.raw`pwsh -Command 'Remove-Item -Recurse \outside'`, String.raw`bash -c 'rm -rf /c/outside'`,
+      String.raw`rm -Recurse \\server\share\outside`, String.raw`Remove-Item pivot\..\x`]) {
+      assert.match(gate(command), /outside the project worktree/, command);
+    }
+    for (const command of [String.raw`Remove-Item -Recurse -LiteralPath c:\WORK\REPO\tmp`,
+      String.raw`cmd /c del /s /q c:\WORK\REPO\tmp`, String.raw`bash -c 'rm -rf /c/work/repo/tmp'`, 'unknown-shell -c "deploy staging"']) assert.equal(gate(command), undefined, command);
+    const unc = String.raw`\\server\share\repo`;
+    assert.equal(blockTool({ kind: 'member' }, 'bash', { command: String.raw`rd /s \\SERVER\SHARE\REPO\temp` }, unc, unc, runtime), undefined);
+    assert.match(blockTool({ kind: 'member' }, 'bash', { command: String.raw`rd /s \\SERVER\other\repo` }, unc, unc, runtime), /outside/);
+    const expected = normalizeRepoKey(String.raw`C:\Team\Repo.git`);
+    assert.equal(expected, 'c/team/repo');
+    assert.equal(normalizeRepoKey('file:///c:/team/repo.git'), expected);
+    assert.equal(normalizeRepoKey(String.raw`\\Server\Share\Repo.git`), 'server/share/repo');
+    const git = async (path, args) => args[0] === 'rev-parse' ? path : 'file:///C:/Team/Repo.git';
+    const env = { MEGAMIND_WORKTREES: JSON.stringify({ arca: [cwd, cwd.toLowerCase(), unc] }) };
+    assert.equal(await registeredWorktree('arca', expected, undefined, undefined, { platform: 'win32', env, git: async (path, args) => path === unc ? null : git(path, args) }), cwd);
+    ok('win32 gate and worktree fixtures cover drive casing, junctions, UNC and local remote keys', () => {});
+    const run = async (_bin, args) => { assert.match(args.at(-1), /Get-Process -Id 42.*ToUniversalTime/); return { stdout: '638712864000000000\r\n' }; };
+    const birth = await readSelfBirth('win32', 42, run);
+    assert.deepEqual(birthFields(birth, 42), { pid: 42, pid_birth: '2025-01-01T00:00:00.000Z' });
+    assert.deepEqual(birthFields(await readSelfBirth('win32', 42, async () => { throw Error(); }), 42), {});
+    ok('win32 process birth normalizes ticks and omits the PID pair on failure', () => {});
+    const home = String.raw`C:\Users\fixture`;
+    assert.equal(intakeRoot('win32', { LOCALAPPDATA: `${home}\\AppData\\Local` }, home), `${home}\\AppData\\Local\\Agent\\megamind`);
+    assert.equal(intakeRoot('win32', { AGENT_ARTIFACT_ROOT: String.raw`D:\adopted\runtime\releases\abc` }, home), String.raw`D:\adopted\megamind`);
+    assert.equal(intakeRoot('win32', { AGENT_STORE: String.raw`D:\custom-store` }, home), String.raw`D:\custom-store\megamind`);
+    const auth = { company: 'arca', endpoint: 'https://fixture', credentialHash: 'fixture' };
+    const { rename, readdir } = await import('node:fs/promises');
+    let attempts = 0;
+    const journal = new IntakeJournal(join(root, 'win32-intake'), auth, 'win-session', { platform: 'win32', rename: async (from, to) => {
+      if (++attempts === 2) {
+        assert.equal(JSON.parse(readFileSync(to, 'utf8')).items[0].id, 'before');
+        throw Object.assign(Error('sharing violation'), { code: 'EPERM' });
+      }
+      return rename(from, to);
+    } });
+    await journal.stage('win-session', 'same-cursor', [{ id: 'before', kind: 'message', version: 1 }]);
+    await journal.stage('win-session', 'same-cursor', [{ id: 'after', kind: 'message', version: 1 }]);
+    const files = await readdir(journal.directory);
+    assert.equal(files.length, 1);
+    assert.equal(JSON.parse(readFileSync(join(journal.directory, files[0]), 'utf8')).items[0].id, 'after');
+    assert.equal(attempts, 3);
+    try {
+      globalThis.fetch = async (_url, init) => {
+        const { params } = JSON.parse(init.body);
+        assert.equal(params.name, 'acknowledge');
+        assert.deepEqual(params.arguments, { session_id: 'win-session', cursor: 'same-cursor' });
+        return Response.json({ result: { intake: [{ id: 'after', kind: 'message', version: 1, state: 'committed' }] } });
+      };
+      const recovered = new IntakeJournal(join(root, 'win32-intake'), auth, 'win-session', { platform: 'win32' });
+      assert.deepEqual((await recovered.recover(new Set())).map(item => item.id), ['after']);
+      assert.deepEqual(await recovered.recover(new Set(['message:after:1'])), []);
+      assert.deepEqual(await readdir(journal.directory), []);
+    } finally { globalThis.fetch = savedFetch; }
+    ok('win32 journal replaces atomically after a sharing violation and recovers the staged intake', () => {});
+  }
   const calls = [];
   globalThis.fetch = async (_url, init) => {
     const rpc = JSON.parse(init.body);

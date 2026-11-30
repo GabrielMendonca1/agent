@@ -3,7 +3,7 @@
 // sem ExtensionAPI. Nunca roda fetch/pull — apenas lê o que já está no disco.
 // Windows: o git vem do PATH (execFile, sem shell) e os caminhos são normalizados.
 import { execFile } from "node:child_process";
-import { isAbsolute, resolve } from "node:path";
+import { posix, win32 } from "node:path";
 import { LIMITS } from "./contract.ts";
 
 // `host/owner/name`: exatamente dois segmentos de path depois do host.
@@ -20,6 +20,15 @@ export function normalizeRepoKey(remoteUrl: string): string | null {
   if (!raw || raw.length > 400) return null;
   let host: string;
   let path: string;
+  const local = (value: string) => {
+    const full = value.replaceAll("\\", "/");
+    const drive = /^\/?([a-z]):\/(.+)$/iu.exec(full);
+    const unc = /^\/\/([^/]+)\/(.+)$/u.exec(full);
+    if (!drive && !unc) return null;
+    const [, machine, tail] = (drive ?? unc)!;
+    return asRepoKey(`${machine}/${tail}`);
+  };
+  if (/^[a-z]:[/\\]|^[/\\]{2}/iu.test(raw)) return local(raw);
   const scp = /^(?:[^@/\s]+@)?([^@/:\s]+):(?!\/)(.+)$/u.exec(raw);
   if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(raw)) {
     let url: URL;
@@ -28,7 +37,10 @@ export function normalizeRepoKey(remoteUrl: string): string | null {
     } catch {
       return null;
     }
-    if (url.protocol === "file:") return null;
+    if (url.protocol === "file:") {
+      try { return local(`${url.hostname ? `//${url.hostname}` : ""}${decodeURIComponent(url.pathname)}`); }
+      catch { return null; }
+    }
     host = url.hostname;
     path = url.pathname;
   } else if (scp) {
@@ -57,7 +69,7 @@ export function gitArgs(args: readonly string[]): string[] {
 }
 
 /** `signal` do chamador: o deadline da rodada corta o git em curso. */
-export type GitOptions = { signal?: AbortSignal };
+export type GitOptions = { signal?: AbortSignal; platform?: NodeJS.Platform; git?: typeof git };
 
 function git(cwd: string, args: string[], options: GitOptions = {}): Promise<string | null> {
   return new Promise((done) => {
@@ -80,16 +92,16 @@ function git(cwd: string, args: string[], options: GitOptions = {}): Promise<str
 
 /** Raiz do clone que contém `path` (subdiretório conta), ou null. */
 export async function repoRoot(path: string, options: GitOptions = {}): Promise<string | null> {
-  const out = await git(path, ["rev-parse", "--show-toplevel"], options);
+  const out = await (options.git ?? git)(path, ["rev-parse", "--show-toplevel"], options);
   const top = out?.trim().split(/\r?\n/u)[0];
   // O git devolve `C:/x` no Windows: sem normalizar, o caminho não bate com o
   // que o resto do processo enxerga.
-  return top ? resolve(top) : null;
+  return top ? ((options.platform ?? process.platform) === "win32" ? win32 : posix).normalize(top) : null;
 }
 
 /** `repo_key` do clone, lendo só o remote `origin`. Null quando não é reportável. */
 export async function repoKeyOf(path: string, options: GitOptions = {}): Promise<string | null> {
-  const remote = await git(path, ["remote", "get-url", "origin"], options);
+  const remote = await (options.git ?? git)(path, ["remote", "get-url", "origin"], options);
   if (remote === null) return null;
   return normalizeRepoKey(remote.trim().split(/\r?\n/u)[0] ?? "");
 }
@@ -165,18 +177,24 @@ export async function changedPaths(path: string, options: GitOptions = {}): Prom
 
 /** Local-owner registry for panes that must work in another checkout. Never
  * accept a path from a model, delivery or remote catalog as a registration. */
-export async function registeredWorktree(tenant: string, key: string, current?: string, signal?: AbortSignal): Promise<string | undefined> {
-  if (current && await repoKeyOf(current, { signal }) === key) return current;
+export async function registeredWorktree(tenant: string, key: string, current?: string, signal?: AbortSignal, runtime: GitOptions & { env?: NodeJS.ProcessEnv } = {}): Promise<string | undefined> {
+  const options = { ...runtime, signal };
+  const windows = (runtime.platform ?? process.platform) === "win32";
+  const paths = windows ? win32 : posix;
+  if (current && await repoKeyOf(current, options) === key) return current;
   let config: unknown;
-  try { config = JSON.parse(process.env.MEGAMIND_WORKTREES ?? "{}"); } catch { return undefined; }
+  try { config = JSON.parse((runtime.env ?? process.env).MEGAMIND_WORKTREES ?? "{}"); } catch { return undefined; }
   if (!config || typeof config !== "object" || !Object.hasOwn(config, tenant)) return undefined;
   const roots = Reflect.get(config, tenant);
   if (!Array.isArray(roots) || roots.length > 20) return undefined;
-  const matched = new Set<string>();
+  const matched = new Map<string, string>();
   for (const path of roots) {
-    if (typeof path !== "string" || !isAbsolute(path)) continue;
-    const root = await repoRoot(path, { signal });
-    if (root && await repoKeyOf(root, { signal }) === key) matched.add(root);
+    if (typeof path !== "string" || !paths.isAbsolute(path)) continue;
+    const root = await repoRoot(path, options);
+    if (root && await repoKeyOf(root, options) === key) {
+      const identity = windows ? root.toLowerCase() : root;
+      if (!matched.has(identity)) matched.set(identity, root);
+    }
   }
   return matched.size === 1 ? matched.values().next().value : undefined;
 }

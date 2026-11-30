@@ -6,24 +6,26 @@ const exec = promisify(execFile);
 let birth: Promise<string | undefined> | undefined;
 
 // MCP presence requires a wall-clock RFC3339 process birth, not a local peers token.
-async function readSelfBirth(): Promise<string | undefined> {
-  const pid = process.pid;
+export async function readSelfBirth(platform = process.platform, pid = process.pid, run = exec): Promise<string | undefined> {
   const options = { timeout: 3000, windowsHide: true, env: { ...process.env, LC_ALL: "C" } };
-  if (process.platform === "linux") {
-    const [stat, system, clock] = await Promise.all([readFile(`/proc/${pid}/stat`, "utf8"), readFile("/proc/stat", "utf8"), exec("getconf", ["CLK_TCK"], options)]);
+  if (platform === "linux") {
+    const [stat, system, clock] = await Promise.all([readFile(`/proc/${pid}/stat`, "utf8"), readFile("/proc/stat", "utf8"), run("getconf", ["CLK_TCK"], options)]);
     const boot = Number(/^btime ([0-9]+)$/mu.exec(system)?.[1]);
     const ticks = Number(stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/u)[19]);
     const hz = Number(clock.stdout.trim());
     return new Date((boot + ticks / hz) * 1000).toISOString();
   }
-  if (process.platform === "darwin") {
-    return new Date((await exec("/bin/ps", ["-p", String(pid), "-o", "lstart="], options)).stdout.trim()).toISOString();
+  if (platform === "darwin") {
+    return new Date((await run("/bin/ps", ["-p", String(pid), "-o", "lstart="], options)).stdout.trim()).toISOString();
   }
-  if (process.platform === "win32") {
-    const { stdout } = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().Ticks`], options);
-    const ticks = stdout.trim();
-    return /^\d+$/u.test(ticks) ? new Date(Number((BigInt(ticks) - 621355968000000000n) / 10000n)).toISOString() : undefined;
+  if (platform === "win32") {
+    try {
+      const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks`], options);
+      const ticks = stdout.trim();
+      return /^\d{18,19}$/u.test(ticks) && BigInt(ticks) >= 621355968000000000n
+        ? new Date(Number((BigInt(ticks) - 621355968000000000n) / 10000n)).toISOString() : undefined;
+    } catch { return undefined; }
   }
   return undefined;
 }
@@ -35,3 +37,5 @@ export function selfBirth(): Promise<string | undefined> {
   });
   return birth;
 }
+
+export const birthFields = (birth: string | undefined, pid = process.pid) => birth ? { pid, pid_birth: birth } : {};

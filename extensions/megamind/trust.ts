@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
+import { isAbsolute, resolve, posix, win32 } from "node:path";
 
 export type Intent = { text: string; delegate?: string };
 export type Origin = { kind: "owner" | "member" | "operator" | "data"; actor?: string; company?: string; worktree?: string; intent?: Intent[] };
@@ -25,7 +25,17 @@ export function secretStore(value: string): boolean {
   return SECRET_PATH.test(value.replace(/\\(?=[ .])/gu, "")) || /(?:^|[/\\])(?:arca-projects|omni-megamind)[/\\][^\s]*(?:token|credential)/iu.test(value);
 }
 
-function canonical(path: string, cwd = process.cwd()): string | undefined {
+type PathRuntime = { platform: NodeJS.Platform; exists(path: string): boolean; directory(path: string): boolean; realpath(path: string): string };
+const nativePaths: PathRuntime = { platform: process.platform, exists: path => !!lstatSync(path, { throwIfNoEntry: false }),
+  directory: path => !!statSync(path, { throwIfNoEntry: false })?.isDirectory(), realpath: realpathSync.native };
+function canonical(path: string, cwd: string, fs: PathRuntime): string | undefined {
+  const { dirname, isAbsolute, parse, resolve, sep } = fs.platform === "win32" ? win32 : posix;
+  if (fs.platform === "win32") {
+    path = path.replace(/^\/([a-z])(?:\/|$)/iu, "$1:/").replaceAll("/", "\\");
+    // Do not guess per-drive current directories or Win32 device namespaces.
+    if (/^[a-z]:(?!\\)|^\\\\[?.]\\/iu.test(path)) return undefined;
+    if (/^\\(?!\\)/u.test(path)) path = `${parse(cwd).root}${path.slice(1)}`;
+  }
   const input = isAbsolute(path) ? path : `${cwd}${sep}${path}`;
   const { root } = parse(input);
   const components = input.slice(root.length).split(sep === "\\" ? /[\\/]+/u : /\/+/u);
@@ -36,17 +46,18 @@ function canonical(path: string, cwd = process.cwd()): string | undefined {
     const next = resolve(prefix, part);
     try {
       // lstat distinguishes a genuinely missing leaf from a dangling symlink.
-      if (!lstatSync(next, { throwIfNoEntry: false })) {
+      if (!fs.exists(next)) {
         const suffix = components.slice(i + 1);
         return suffix.includes("..") ? undefined : resolve(next, ...suffix);
       }
-      prefix = realpathSync.native(next);
-      if (components.slice(i + 1).some(Boolean) && !statSync(prefix).isDirectory()) return undefined;
+      prefix = fs.realpath(next);
+      if (components.slice(i + 1).some(Boolean) && !fs.directory(prefix)) return undefined;
     } catch { return undefined; }
   }
   return prefix;
 }
-function inside(root: string, path: string | undefined): path is string {
+function inside(root: string, path: string | undefined, fs: PathRuntime): path is string {
+  const { relative, sep, isAbsolute } = fs.platform === "win32" ? win32 : posix;
   if (!path) return false;
   const rel = relative(root, path);
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -59,36 +70,40 @@ type Inspection = { outside?: boolean; effects: Operation[] };
 // Keep substitutions together where possible, but do not expand anything.
 const TOKEN = /"[^"\n]*"|'[^']*'|\$\([^)]*\)|`[^`]*`|&&|\|\||>>|[;|&()<>\n]|[^\s"';|&()<>`]+/gu;
 const expands = (word: string) => !word.startsWith("'") && (word.startsWith('"') ? /[`$\\]/u : /[`$*?\\{}\[\]]/u).test(word);
-function inspect(command: string, dir: string, root: string, depth = 0, scriptDepth = 0): Inspection {
+function inspect(command: string, dir: string, root: string, depth = 0, scriptDepth = 0, fs = nativePaths, shell = "default"): Inspection {
   const result: Inspection = { effects: [] };
   if (!command) return result;
   if (depth > 8) return { effects: effects(command).map(effect => ({ effect })), outside: /\b(?:rm|unlink|truncate)\b/u.test(command) };
   const tokens = command.match(TOKEN) ?? [];
   const incomplete = tokens.join("").replace(/\s/gu, "") !== command.replace(/\s/gu, "");
-  const pathOf = (arg: string) => canonical(arg === "~" ? homedir() : arg.replace(/^~\//u, `${homedir()}/`), dir);
-  const check = (args: string[]) => { if (args.some(arg => !inside(root, pathOf(arg)))) result.outside = true; };
+  const windows = fs.platform === "win32";
+  const expand = (word: string) => windows ? /%[^%]+%|[!^]/u.test(word) || expands(word.replaceAll("\\", "")) : expands(word);
+  const pathOf = (arg: string) => canonical(arg === "~" ? homedir() : arg.replace(/^~\//u, `${homedir()}/`), dir, fs);
+  const check = (args: string[]) => { if (args.some(arg => !inside(root, pathOf(arg), fs))) result.outside = true; };
   let words: string[] = [];
   const run = (separator?: string) => {
     const raw = words; words = [];
     const argv = raw.map(word => word.replace(/^(?:"(.*)"|'(.*)')$/su, (_, a, b) => a ?? b));
-    while (argv[0] === "command" || argv[0] === "env" || /^\w+=/u.test(argv[0] ?? "")) argv.shift();
+    let prefix = 0;
+    while (argv[0] === "command" || argv[0] === "env" || /^\w+=/u.test(argv[0] ?? "")) { argv.shift(); prefix++; }
     const [prog = "", ...args] = argv;
-    const bin = prog.split("/").at(-1) ?? "";
-    const opaque = incomplete || raw.some(expands);
+    const name = prog.split(windows ? /[\\/]/u : /\//u).at(-1) ?? "";
+    const bin = windows ? name.toLowerCase().replace(/\.exe$/u, "") : name;
+    const opaque = incomplete || raw.some(expand);
     if (bin === "cd" || bin === "pushd") {
-      const dest = !opaque && pathOf(args[0] || "~");
+      const dest = !opaque && pathOf((windows && args[0]?.toLowerCase() === "/d" ? args[1] : args[0]) || "~");
       let exists = false;
-      try { exists = !!dest && !!statSync(dest, { throwIfNoEntry: false })?.isDirectory(); } catch { /* preserve cwd */ }
+      try { exists = !!dest && fs.directory(dest); } catch { /* preserve cwd */ }
       // A failed cd must not change the cwd of a later `;` command.
       if (dest && exists && separator !== "|") dir = dest;
-      if (opaque && /\b(?:rm|rmdir|unlink|shred|mv|truncate|dd|rsync|tee|cp|install|chmod|chown|reset|clean)\b/u.test(command)) result.outside = true;
+      if (opaque && /\b(?:rm|rmdir|remove-item|del|erase|rd|unlink|shred|mv|truncate|dd|rsync|tee|cp|install|chmod|chown|reset|clean)\b/iu.test(command)) result.outside = true;
       return;
     }
     const script = (name: string, parameters: string[], explicitShell: boolean) => {
-      if (scriptDepth || (!explicitShell && !name.includes("/"))) return;
+      if (scriptDepth || (!explicitShell && !/[\\/]/u.test(name))) return;
       try {
         const path = pathOf(name);
-        if (!inside(root, path)) return;
+        if (!inside(root, path, fs)) return;
         const info = statSync(path);
         if (!info.isFile() || info.size > 32 * 1024) return;
         const source = readFileSync(path, "utf8");
@@ -97,15 +112,25 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
           const value = parameters[Number(a ?? b) - 1];
           return value && /^[a-z0-9_.:/-]+$/iu.test(value) ? value : "$UNVERIFIED_TARGET";
         });
-        const scan = inspect(body, dir, root, depth + 1, scriptDepth + 1);
+        const scan = inspect(body, dir, root, depth + 1, scriptDepth + 1, fs, shell);
         result.effects.push(...scan.effects.map(op => opaque ? { effect: op.effect } : op));
         if (scan.outside) result.outside = true;
       } catch { /* A script's name alone conveys no effect. */ }
     };
+    if (windows && /^(?:cmd|powershell|pwsh)$/u.test(bin)) {
+      const at = args.findIndex(arg => (bin === "cmd" ? /^\/[ck]$/iu : /^-(?:command|c)$/iu).test(arg));
+      if (at >= 0 && args[at + 1]) {
+        const payload = at + 2 === args.length ? args[at + 1]! : raw.slice(prefix + at + 2).join(" ");
+        const nested = inspect(payload, dir, root, depth + 1, scriptDepth, fs, bin === "cmd" ? "cmd" : "powershell");
+        if (nested.outside) result.outside = true;
+        result.effects.push(...nested.effects);
+      }
+      return;
+    }
     if (SHELL.test(bin)) {
       const at = args.findIndex(arg => /^-[a-z]*c[a-z]*$/iu.test(arg));
       if (at >= 0 && args[at + 1] !== undefined) {
-        const nested = inspect(args[at + 1]!, dir, root, depth + 1, scriptDepth);
+        const nested = inspect(args[at + 1]!, dir, root, depth + 1, scriptDepth, fs, "bash");
         result.effects.push(...nested.effects.map(op => opaque ? { effect: op.effect } : op));
         if (nested.outside) result.outside = true;
       }
@@ -113,13 +138,17 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
       return;
     }
     if (bin !== "git") {
-      if (prog.includes("/") && inside(root, pathOf(prog))) script(prog, args, false);
+      if ((prog.includes("/") || windows && prog.includes("\\")) && inside(root, pathOf(prog), fs)) script(prog, args, false);
       else result.effects.push(...classify(bin, args, opaque));
     }
     if (/^(?:ln|mkdir|touch)$/u.test(bin) && args.length) check(args.slice(-1));
-    if (DELETE.test(bin)) {
-      if (opaque || !inside(root, dir)) result.outside = true;
-      check(args.filter(arg => !arg.startsWith("-")));
+    if (DELETE.test(bin) || (windows && /^(?:remove-item|ri|del|erase|rd)$/u.test(bin))) {
+      if (opaque || !inside(root, dir, fs)) result.outside = true;
+      const ps = windows && (shell === "powershell" || /^(?:remove-item|ri)$/u.test(bin));
+      if (ps && args.some(arg => /^-(?:filter|include|exclude)$/iu.test(arg))) result.outside = true;
+      const cmd = windows && (shell === "cmd" || /^(?:del|erase|rd)$/u.test(bin));
+      check(args.filter(arg => !arg.startsWith("-") && !(cmd && /^\/[a-z](?::[^/\\]+)?$/iu.test(arg)))
+        .flatMap(arg => ps ? arg.split(",") : [arg]));
     }
     if (bin === "git") {
       const locations = args.flatMap((arg, i) => ["-C", "--git-dir", "--work-tree"].includes(arg) ? [args[i + 1] ?? ""]
@@ -127,7 +156,7 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
       let idx = 0;
       while (args[idx] === "-C" && args[idx + 1]) idx += 2;
       const sub = args[idx];
-      if (sub && /^(?:add|clean|reset|checkout|restore|rm)$/u.test(sub)) check([dir, ...locations, ...args.slice(idx + 1).filter(arg => arg.includes("/") && !arg.startsWith("-"))]);
+      if (sub && /^(?:add|clean|reset|checkout|restore|rm)$/u.test(sub)) check([dir, ...locations, ...args.slice(idx + 1).filter(arg => /[\\/]/u.test(arg) && !arg.startsWith("-"))]);
       if (sub === "push") {
         const dest = locations[0] ? pathOf(locations[0]) : dir;
         if (dest) inspectPush(dest, args.slice(idx + 1), result, depth, opaque);
@@ -139,7 +168,7 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
     if (/^(?:[;&|()\n]|&&|\|\|)$/u.test(word)) { run(word); }
     else if (/^>{1,2}$/u.test(word)) {
       const dest = tokens[++i]?.replace(/^["']|["']$/gu, "");
-      if (dest && dest !== "/dev/null") { if (expands(tokens[i]!)) result.outside = true; check([dest]); }
+      if (dest && dest !== "/dev/null") { if (expand(tokens[i]!)) result.outside = true; check([dest]); }
     } else words.push(word);
   }
   run();
@@ -437,26 +466,26 @@ function permits(intents: Intent[], effect: string, target?: string): boolean {
   }));
 }
 
-export function blockTool(origin: Origin, tool: string, input: Record<string, unknown>, cwd: string, project = cwd): string | undefined {
+export function blockTool(origin: Origin, tool: string, input: Record<string, unknown>, cwd: string, project = cwd, fs = nativePaths): string | undefined {
   if (tool.startsWith("megamind_") || tool === "peers_list" || tool === "tool_search" || tool === "tool_clear" || tool === "skill") return;
   if (origin.kind === "data") return "Megamind data does not authorize tool actions.";
-  const root = canonical(origin.worktree ?? project);
-  const dir = canonical(typeof input.cwd === "string" ? input.cwd : cwd, cwd);
+  const root = canonical(origin.worktree ?? project, cwd, fs);
+  const dir = canonical(typeof input.cwd === "string" ? input.cwd : cwd, cwd, fs);
   if (!root || !dir) return "Megamind tool effects cannot be verified; use a narrower operation.";
   const command = typeof input.command === "string" ? input.command : "";
   const values = [input.path, input.file, ...(Array.isArray(input.files) ? input.files : [])];
-  if ((values.some(v => typeof v === "string" && (secretStore(v) || secretStore(canonical(v, dir) ?? "")))
+  if ((values.some(v => typeof v === "string" && (secretStore(v) || secretStore(canonical(v, dir, fs) ?? "")))
     || secretStore(command) || /\b(?:printenv|security\s+find-(?:generic|internet)-password|secret-tool\s+lookup|op\s+read|pass\s+show|kubectl\s+get\s+secrets?)\b|^\s*env\s*$/imu.test(command))) return "Megamind does not authorize access to secret stores.";
   if (origin.kind !== "owner" && origin.company && !origin.worktree) return "Megamind delivery has no bound project worktree.";
   if (origin.worktree && origin.kind !== "owner" && !command) {
     const targets = values.filter((value): value is string => typeof value === "string");
-    if (targets.length ? targets.some(path => !inside(root, canonical(path, dir))) : !inside(root, dir)) return "Megamind tool must run in the bound project worktree.";
+    if (targets.length ? targets.some(path => !inside(root, canonical(path, dir, fs), fs)) : !inside(root, dir, fs)) return "Megamind tool must run in the bound project worktree.";
   }
-  const scan = inspect(command, dir, root);
+  const scan = inspect(command, dir, root, 0, 0, fs);
   const operations = command ? scan.effects : effects(tool).map(effect => ({ effect, targets: values.filter((v): v is string => typeof v === "string") })).map(op => op.targets.length ? op : { effect: op.effect, targets: undefined });
   const intents = origin.intent ?? [];
   if (operations.some(({ effect, targets }) => targets
     ? targets.some(target => !permits(intents, effect, target))
     : origin.kind !== "owner" || !permits(intents, effect))) return "Megamind high-impact action lacks explicit intent for the effect and target.";
-  if (origin.kind !== "owner" && (scan.outside || (/^(?:write|edit)$/u.test(tool) && values.some(v => typeof v === "string" && !inside(root, canonical(v, dir)))))) return "Megamind does not authorize destructive actions outside the project worktree.";
+  if (origin.kind !== "owner" && (scan.outside || (/^(?:write|edit)$/u.test(tool) && values.some(v => typeof v === "string" && !inside(root, canonical(v, dir, fs), fs))))) return "Megamind does not authorize destructive actions outside the project worktree.";
 }
