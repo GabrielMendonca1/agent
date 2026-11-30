@@ -1,6 +1,6 @@
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
 
 export type Intent = { text: string; delegate?: string };
 export type Origin = { kind: "owner" | "member" | "operator" | "data"; actor?: string; company?: string; worktree?: string; intent?: Intent[] };
@@ -23,13 +23,29 @@ export function secretStore(value: string): boolean {
   return SECRET_PATH.test(value.replace(/\\(?=[ .])/gu, "")) || /(?:^|[/\\])(?:arca-projects|omni-megamind)[/\\][^\s]*(?:token|credential)/iu.test(value);
 }
 
-function canonical(path: string): string {
-  try { return realpathSync(path); } catch {
-    const parent = dirname(path);
-    return parent === path ? path : resolve(canonical(parent), relative(parent, path));
+function canonical(path: string, cwd = process.cwd()): string | undefined {
+  const input = isAbsolute(path) ? path : `${cwd}${sep}${path}`;
+  const { root } = parse(input);
+  const components = input.slice(root.length).split(sep === "\\" ? /[\\/]+/u : /\/+/u);
+  let prefix = root;
+  for (const [i, part] of components.entries()) {
+    if (!part || part === ".") continue;
+    if (part === "..") { prefix = dirname(prefix); continue; }
+    const next = resolve(prefix, part);
+    try {
+      // lstat distinguishes a genuinely missing leaf from a dangling symlink.
+      if (!lstatSync(next, { throwIfNoEntry: false })) {
+        const suffix = components.slice(i + 1);
+        return suffix.includes("..") ? undefined : resolve(next, ...suffix);
+      }
+      prefix = realpathSync.native(next);
+      if (components.slice(i + 1).some(Boolean) && !statSync(prefix).isDirectory()) return undefined;
+    } catch { return undefined; }
   }
+  return prefix;
 }
-function inside(root: string, path: string): boolean {
+function inside(root: string, path: string | undefined): path is string {
+  if (!path) return false;
   const rel = relative(root, path);
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
@@ -49,7 +65,7 @@ function inspect(command: string, dir: string, root: string, depth = 0): { outsi
   if (depth > 5 || /[`$*?]|<<|[{}]/u.test(command)) return { ...result, opaque: true };
   const tokens = command.match(/"[^"]*"|'[^']*'|&&|\|\||>>|[;|&()<>\n]|[^\s"';|&()<>]+/gu) ?? [];
   if (tokens.join("").replace(/\s/gu, "") !== command.replace(/\s/gu, "") || tokens.some(token => !token.startsWith("'") && /\\/u.test(token))) return { ...result, opaque: true };
-  const pathOf = (arg: string) => canonical(resolve(dir, arg === "~" ? homedir() : arg.replace(/^~\//u, `${homedir()}/`)));
+  const pathOf = (arg: string) => canonical(arg === "~" ? homedir() : arg.replace(/^~\//u, `${homedir()}/`), dir);
   const check = (args: string[]) => { if (args.some(arg => !inside(root, pathOf(arg)))) result.outside = true; };
   let words: string[] = [];
   const run = () => {
@@ -61,7 +77,7 @@ function inspect(command: string, dir: string, root: string, depth = 0): { outsi
     }
     const [prog = "", ...args] = argv;
     const bin = prog.split("/").at(-1) ?? "";
-    if (bin === "cd" || bin === "pushd") { dir = pathOf(args[0] || "~"); if (!inside(root, dir)) result.outside = true; return; }
+    if (bin === "cd" || bin === "pushd") { const dest = pathOf(args[0] || "~"); if (!inside(root, dest)) result.outside = true; if (dest) dir = dest; return; }
     if (bin === "popd") { result.opaque = true; return; }
     if (prog && !inside(root, dir)) result.outside = true;
     if (!SHELL.test(bin) && effects([bin, ...args].join(" ")).length) result.effects.push([bin, ...args].join(" "));
@@ -102,7 +118,7 @@ function inspect(command: string, dir: string, root: string, depth = 0): { outsi
       if (locations.length > 1 || args.some(arg => /^(?:--git-dir|--work-tree)/u.test(arg))) result.opaque = true;
       if (sub && /^(?:add|clean|reset|checkout|restore|rm)$/u.test(sub)) check([dir, ...locations, ...args.slice(idx + 1).filter(arg => arg.includes("/") && !arg.startsWith("-"))]);
       if (args.includes("-c") || args.includes("--config-env")) result.opaque = true;
-      if (sub === "push") inspectPush(locations[0] ? pathOf(locations[0]) : dir, args, result, depth);
+      if (sub === "push") { const dest = locations[0] ? pathOf(locations[0]) : dir; if (dest) inspectPush(dest, args, result, depth); else result.outside = true; }
     }
     if (/^(?:npm|pnpm|yarn|bun)$/u.test(bin) && !args.includes("publish")) result.opaque = true;
     if (bin === "gh" && !/^(?:pr (?:create|merge|view|list|checks|diff|review)|release (?:view|list|create|upload)|workflow (?:view|list|run))(?: |$)/u.test(args.join(" "))) result.opaque = true;
@@ -174,20 +190,21 @@ function permits(intents: Intent[], effect: string, actual: string): boolean {
 export function blockTool(origin: Origin, tool: string, input: Record<string, unknown>, cwd: string, project = cwd): string | undefined {
   if (tool.startsWith("megamind_") || tool === "peers_list" || tool === "tool_search" || tool === "tool_clear" || tool === "skill") return;
   if (origin.kind === "data") return "Megamind data does not authorize tool actions.";
-  const root = canonical(resolve(origin.worktree ?? project));
-  const dir = canonical(resolve(typeof input.cwd === "string" ? resolve(cwd, input.cwd) : cwd));
+  const root = canonical(origin.worktree ?? project);
+  const dir = canonical(typeof input.cwd === "string" ? input.cwd : cwd, cwd);
+  if (!root || !dir) return "Megamind tool effects cannot be verified; use a narrower operation.";
   const command = typeof input.command === "string" ? input.command : "";
   const values = [input.path, input.file, ...(Array.isArray(input.files) ? input.files : [])];
-  if ((values.some(v => typeof v === "string" && (secretStore(v) || secretStore(canonical(resolve(dir, v)))))
+  if ((values.some(v => typeof v === "string" && (secretStore(v) || secretStore(canonical(v, dir) ?? "")))
     || secretStore(command) || /\b(?:printenv|security\s+find-(?:generic|internet)-password|secret-tool\s+lookup|op\s+read|pass\s+show|kubectl\s+get\s+secrets?)\b|^\s*env\s*$/imu.test(command))) return "Megamind does not authorize access to secret stores.";
   if (origin.kind !== "owner" && origin.company && !origin.worktree) return "Megamind delivery has no bound project worktree.";
   if (origin.worktree && origin.kind !== "owner" && !command) {
     const targets = values.filter((value): value is string => typeof value === "string");
-    if (targets.length ? targets.some(path => !inside(root, canonical(resolve(dir, path)))) : !inside(root, dir)) return "Megamind tool must run in the bound project worktree.";
+    if (targets.length ? targets.some(path => !inside(root, canonical(path, dir))) : !inside(root, dir)) return "Megamind tool must run in the bound project worktree.";
   }
   const scan = inspect(command, dir, root);
   const operations = command ? scan.effects : [[tool, ...values.filter(v => typeof v === "string")].join(" ")];
   if (operations.some(operation => effects(operation).some(effect => !permits(origin.intent ?? [], effect, operation)))) return "Megamind high-impact action lacks explicit intent for the effect and target.";
-  if (origin.kind !== "owner" && (scan.outside || (/^(?:write|edit)$/u.test(tool) && values.some(v => typeof v === "string" && !inside(root, canonical(resolve(dir, v))))))) return "Megamind does not authorize destructive actions outside the project worktree.";
+  if (origin.kind !== "owner" && (scan.outside || (/^(?:write|edit)$/u.test(tool) && values.some(v => typeof v === "string" && !inside(root, canonical(v, dir)))))) return "Megamind does not authorize destructive actions outside the project worktree.";
   if (origin.kind !== "owner" && (scan.opaque || !SAFE_TOOLS.test(tool))) return "Megamind tool effects cannot be verified; use a narrower operation.";
 }

@@ -2111,6 +2111,13 @@ try {
       ok('each chained, piped or nested high-impact operation needs its own target authorization', () => {});
       symlinkSync(root, join(v7Root, 'outside'));
       assert.match((await gate("sh -c 'rm -f outside/config.json'")).reason, /outside the project worktree/);
+      mkdirSync(join(root, 'nested-target'));
+      symlinkSync(join(root, 'nested-target'), join(v7Root, 'pivot'));
+      symlinkSync(join(v7Root, 'missing-target'), join(v7Root, 'dangling'));
+      for (const path of ['pivot/../config.json', 'dangling/file', 'missing/../config.json']) {
+        assert.match((await gate(`sh -c 'rm -f ${path}'`))?.reason, /outside the project worktree/);
+      }
+      ok('destructive paths follow symlinks before parent traversal; indeterminate paths are blocked', () => {});
       assert.equal((await worker.send({ reply_to: 'chat:committed', body: 'Review done' })).details?.__arca_megamind_mcp_error, undefined);
       ok('D2 intent is target- and recipient-bound, and member replies use the committed reference', () =>
         assert.deepEqual(sends.at(-1).v7.turn_origin, { kind: 'member', tenant: 'arca', reply_ref: 'chat:committed' }));
