@@ -1454,8 +1454,8 @@ try {
       if (params.name === 'send') { sends.push(args); return rpc({ id: 'wire', ...(delivery ? { delivery: { state: delivery } } : {}) }); }
       if (params.name === 'reply') replies.push(args);
       if (params.name === 'who') return rpc({ people: [
-        { handle: 'ana', sessions: [{ session_id: session, project_id: 'unscoped' }, { session_id: target, project_id: 'another-project', status: 'idle' }] },
-        { handle: 'partner', sessions: [{ session_id: remote, project_id: 'another-project', status: 'idle' }] },
+        { handle: 'ana', sessions: [{ session_id: session, project_id: 'unscoped' }, { session_id: target, label: 'Owner worker', project_id: 'another-project', status: 'idle' }] },
+        { handle: 'partner', sessions: [{ session_id: remote, label: 'gabriel', project_id: 'another-project', status: 'idle' }] },
       ] });
       if (params.name !== 'read') return rpc({ items: [] });
       assert.deepEqual(Object.keys(args).sort(), ['cursor', 'kinds', 'limit', 'session_id']);
@@ -1511,7 +1511,7 @@ try {
         assert.match(ownerBlock, /Routing: actor-addressed request/);
         assert.match(ownerBlock, /same actor.*megamind_who/);
         assert.match(ownerBlock, /Never forward to another partner.*explicit authorization/);
-        assert.match(ownerBlock, /megamind_send.*original id.*destination to complete.*original id.*in_progress.*forwarded to <session label>/);
+        assert.match(ownerBlock, /megamind_send with forward_of.*original request id.*destination to complete.*original id.*in_progress.*forwarded to <session label>/);
         const directBlock = text.split('\n\n').find(block => block.includes('REQUEST request2 '));
         assert.match(directBlock, /Routing: session-addressed or unverified.*Do not forward/);
         assert.deepEqual(sends, [], 'delivery does not forward on its own');
@@ -1680,9 +1680,34 @@ try {
       assert.equal(cursorSent, false);
       assert.equal(reads, 1);
       history.push({ ...follow.message, type: 'custom_message' });
+      await emit('turn_end');
+      await waitFor(polled.promise, 'confirmed inbox did not release its cursor');
+      const sendsBefore = sends.length;
+      for (const [to, forward_of, error] of [
+        [remote, 'request1', 'destination is not one of your own sessions'],
+        ['gabriel', 'request1', 'destination must be a full session UUID'],
+        [target, 'request2', 'request is not an eligible actor-addressed inbox request'],
+        [target, 'unknown', 'request is not an eligible actor-addressed inbox request'],
+      ]) {
+        const result = await call('megamind_send', { to, forward_of, body: 'do not send this' });
+        assert.equal(result.content[0].text, `forward_rejected: ${error}`);
+      }
+      assert.equal(sends.length, sendsBefore);
+      assert.deepEqual(replies, []);
+      const forwarded = await call('megamind_send', { to: target, forward_of: 'request1', body: 'do not send this' });
+      ok('forward_of checks the destination actor and inbox addressing before sending', () => {
+        assert.match(forwarded.content[0].text, /in_progress/);
+        assert.equal(sends.length, sendsBefore + 1);
+        assert.equal(sends.at(-1).to, target);
+        assert.match(sends.at(-1).body, /complete using megamind_reply with id request1/i);
+        assert.match(sends.at(-1).body, /Review[\s\S]*request/);
+        assert.doesNotMatch(sends.at(-1).body, /do not send this/);
+        assert.deepEqual(replies.map(r => [r.id, r.status, r.result]), [
+          ['request1', 'accepted', undefined], ['request1', 'in_progress', 'forwarded to Owner worker'],
+        ]);
+      });
       time += 16 * 60_000;
       ticks.at(-1)();
-      await waitFor(polled.promise, '60 second poll fallback did not read idle inbox');
       ok('one idle turn delivers the extension-owned batch; the receipt waits for history', () => {
         assert.equal(messages.length, 1);
         assert.ok(cursorSent);

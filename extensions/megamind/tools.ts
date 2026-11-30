@@ -25,6 +25,8 @@ import { megamindName, megamindProfile, otherEnrollments, type MegamindProfile }
 import type { RenderTheme } from "./render.ts";
 import {
   formatInboxItem,
+  isActorRequest,
+  safeBody,
   looksSecret,
   oneLine,
   outgoing,
@@ -69,6 +71,7 @@ export type ToolDeps = {
   readInbox: () => Promise<CoreItem[]>;
   scopeRead?: (read: () => Promise<CoreItem[]>) => Promise<CoreItem[]>;
   itemAuthority?: ResolveItemAuthority;
+  inboxRequest?: (id: string) => CoreItem | undefined;
   /** Pedidos de colega em atendimento: `id -> título` (mesmo Map do index). */
   openRequests: Map<string, string>;
   reconcileRequests: (current: Presence) => Promise<void>;
@@ -411,19 +414,72 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     },
   });
 
+  const forwarded = new WeakSet<CoreItem>();
+  const forwarding = new Set<CoreItem>();
+  const rejectForward = (reason: string) => toolError(`forward_rejected: ${reason}`);
+
+  async function forwardRequest(current: Presence | undefined, args: JsonObject, signal?: AbortSignal) {
+    const to = text(args.to)?.trim().toLowerCase();
+    if (!to || !SESSION_UUID.test(to)) return rejectForward("destination must be a full session UUID");
+    if (!current) return rejectForward("session is not registered");
+    const id = text(args.forward_of)?.trim() ?? "";
+    const item = deps.inboxRequest?.(id);
+    const requestError = "request is not an eligible actor-addressed inbox request";
+    if (!item || !isActorRequest(item) || !/^[a-z0-9]{1,64}$/u.test(id) || item.id !== id || !item.body?.trim()
+      || item.body_placeholder || !["sent", "accepted"].includes(item.ask?.status ?? "")
+      || (item.expires_at && !(Date.parse(item.expires_at) > deps.now()))) return rejectForward(requestError);
+    if (args.files !== undefined) return rejectForward("files are not allowed when forwarding");
+    if (forwarded.has(item) || forwarding.has(item)) return rejectForward("request was already forwarded or is being forwarded");
+    forwarding.add(item);
+    try {
+      const engine = await deps.core();
+      const people = await engine.who(undefined, signal);
+      const selfHandle = deps.selfHandle()?.toLowerCase();
+      const self = people.filter(person => person.handle.toLowerCase() === selfHandle
+        && person.sessions.some(session => session.session_id.toLowerCase() === current.session_id.toLowerCase()));
+      const matches = people.flatMap(person => person.sessions.filter(session => session.session_id.toLowerCase() === to).map(session => ({ person, session })));
+      const destination = matches.length === 1 && self.length === 1 && matches[0]?.person === self[0] && to !== current.session_id.toLowerCase()
+        ? matches[0].session : undefined;
+      if (!destination) return rejectForward("destination is not one of your own sessions");
+      const authority = await deps.itemAuthority?.([item]);
+      if (deps.presence() !== current || deps.inboxRequest?.(id) !== item || !authority?.(item, "body")) return rejectForward(requestError);
+      const data = JSON.stringify({ original_id: id, title: safeBody(item.ask?.title ?? ""), body: safeBody(item.body) });
+      const body = `Forwarded request data: ${data}\nComplete using megamind_reply with id ${id}.`;
+      if (Buffer.byteLength(body, "utf8") > LIMITS.body || looksSecret(body)) return rejectForward("request exceeds send limits or contains a secret");
+      // A verified handoff stays on this authenticated hub, even for a local session.
+      const sent = await sendOnServer(engine, current.session_id, to, body, signal);
+      forwarded.add(item);
+      try {
+        // The Mainframe does not allow sent -> in_progress directly.
+        if (item.ask?.status === "sent") await engine.reply(current.session_id, { id, status: "accepted" }, signal);
+        const label = safeInline(destination.label, 120) || to;
+        await engine.reply(current.session_id, { id, status: "in_progress", result: `forwarded to ${label}` }, signal);
+      } catch {
+        return toolError("Request was forwarded, but its progress update failed. Check the original request before retrying.");
+      }
+      return toolResult({ content: [{ type: "text", text: `${sent.text} Original request ${id} is in_progress.` }], details: { to, forward_of: id, ...(sent.id ? { id: sent.id } : {}) } });
+    } catch {
+      return rejectForward("could not verify or send the handoff");
+    } finally {
+      forwarding.delete(item);
+    }
+  }
+
   registerTool({
     name: "megamind_send",
     label: "Megamind Send",
     description: "Send text and files to a session, partner or group. " + authorityDescription,
     parameters: Type.Object({
       to: Type.String({ description: `session id, its prefix (>=6 chars), session name (e.g. "pi wgs-sistema@Mean"), a partner's "@handle" or "${group}" (the group); see megamind_who` }),
-      body: Type.String({ description: "complete notice or answer; no secrets or bulk code (files go in `files`)" }),
+      body: Type.Optional(Type.String({ description: "complete notice or answer; ignored with forward_of (files go in `files`)" })),
+      forward_of: Type.Optional(Type.String({ description: "original actor-addressed inbox request id; requires the full UUID of a session of your own user" })),
       files: Type.Optional(Type.Array(Type.String(), { description: `local paths (up to ${MAX_FILES}, 25 MiB each); session, "@handle" or group` })),
     }),
     ...compact("megamind_send"),
     async execute(_id, params, signal, _onUpdate, ctx) {
       const current = deps.presence();
       const args: JsonObject = object(params) ? params : {};
+      if (Object.hasOwn(args, "forward_of")) return forwardRequest(current, args, signal);
       const to = oneLine(args.to).trim();
       const body = outgoing(redactBearer(text(args.body) ?? ""), LIMITS.body);
       const paths = Array.isArray(args.files) ? args.files.filter((value): value is string => typeof value === "string") : [];

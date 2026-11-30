@@ -50,6 +50,7 @@ import { fetchCatalog, resolveProjectId } from "./catalog.ts";
 import {
   Inbox,
   formatInboxItem,
+  isActorRequest,
   MESSAGE_TYPE,
   looksSecret,
   optional,
@@ -238,6 +239,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   /** Sessões que o `who` mostrou na última rodada: é de lá que vem `same_device`. */
   let peerSessions = new Map<string, CoreSession & { owner?: string }>();
   /** Pedidos de colega em atendimento nesta sessão: `id -> título`. */
+  const inboxRequests = new Map<string, CoreItem>();
   const openRequests = new Map<string, string>();
   /** Leitura de inbox adiada pelo intervalo mínimo (dica de SSE não se perde). */
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -348,6 +350,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       acknowledges = false;
       inbox.reset(); // Do not send old cursors or pending acknowledgments to the new hub.
       inboxTemp = undefined;
+      inboxRequests.clear();
       openRequests.clear();
       currentPriority = undefined;
       setPriorityStatus(undefined);
@@ -427,6 +430,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     bootstrapAttempt = 0;
     lastResolveAt = 0;
     lastResolveOk = false;
+    inboxRequests.clear();
     openRequests.clear();
     priorityContext = undefined;
     currentPriority = undefined;
@@ -533,9 +537,16 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** Mantém a lista de pedidos entregues em atendimento. */
   function trackDelivered(item: CoreItem): void {
-    if (item.kind === "ask") openRequests.set(item.id, item.ask?.title ?? "");
+    if (item.kind === "ask") {
+      openRequests.set(item.id, item.ask?.title ?? "");
+      if (isActorRequest(item) && item.from_via === "oauth") {
+        inboxRequests.set(item.id, item);
+        if (inboxRequests.size > 500) inboxRequests.delete(inboxRequests.keys().next().value!);
+      }
+    }
     if (item.kind === "reply" && item.ask?.status && !OPEN_STATUS.includes(item.ask.status)) {
       openRequests.delete(item.id);
+      inboxRequests.delete(item.id);
     }
   }
 
@@ -568,6 +579,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const mine = !entry.handled_by_session || entry.handled_by_session === current.session_id;
       if (!mine || !entry.status || !OPEN_STATUS.includes(entry.status)) {
         openRequests.delete(id);
+        inboxRequests.delete(id);
       }
     }
     if (reload) {
@@ -1222,6 +1234,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       readInbox,
       scopeRead: readScoped,
       itemAuthority,
+      inboxRequest: id => inboxRequests.get(id),
       openRequests,
       reconcileRequests: (current) => reconcileRequests(current),
       selfHandle: () => selfHandle,
