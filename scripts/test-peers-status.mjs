@@ -49,7 +49,7 @@ try {
     };
     for (const h of handlers.get('session_start') ?? []) await h({ reason: 'startup' }, ctx);
     assert.ok([...tools.values()].some(tool => tool.name === 'peers_list'));
-    assert.ok([...tools.values()].filter(tool => tool.name.startsWith('peers_')).every(tool => tool.exposure === 'hidden'));
+    assert.ok([...tools.values()].filter(tool => tool.name.startsWith('peers_')).every(tool => tool.exposure === 'deferred'));
     const stop = async () => { for (const h of handlers.get('session_shutdown') ?? []) await h({ reason: 'quit' }, ctx); };
     const call = async (name, args) => (await tools.get(name).execute('x', args)).content[0].text;
     const s = { writes, legacy, ctx, handlers, tools, messages, stop, call, id, short: id.slice(-6) };

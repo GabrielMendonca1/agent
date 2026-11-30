@@ -162,6 +162,8 @@ Os blocos de mensagem, pedido e resposta de `peers` e `megamind` também estão 
 
 O peers não injeta mais a lista ou a atividade das sessões no system prompt. Use `peers_list` sob demanda; a entrega de mensagens, pedidos e respostas não depende dessa consulta. Templates personalizados podem remover os antigos marcadores `{{PI_PEERS}}` e `{{PI_PEERS_ENTRIES}}`, que não são mais preenchidos. O check `peers-status` verifica que o prompt não muda mesmo com pares ativos.
 
+Alcance no codemode: `peers_*` são `deferred` (o `tool_search` e o `searchTools` dos scripts as encontram; o portão do Megamind continua valendo nas chamadas aninhadas). `jobs` é `direct` e fica em `alwaysDeclared`: o script recebe o `jobId`, e o término de um job ainda rodando continua acordando o modelo. `codemode-mode.ts` acrescenta ao catálogo duas linhas: as tools chamáveis que o `inlineBudget` cortou (por exemplo `subagent`, `megamind_send`) e as tools deferred do Agent (lista fixa, para que tools MCP tardias não mudem o texto). As duas dependem só das tools registradas e da exposição, como o catálogo, e a descrição do `codemode` fica igual entre turnos.
+
 **Plano durante um goal:** o widget da TUI mostra a seção `## Steps` de `.pi/goals/<id>/state.md` no diretório da sessão e agrupa as atualizações disparadas no fim da execução de tools e de turnos. Se vários goals estiverem `running` ou `blocked`, vale o checkpoint ativo modificado mais recentemente. Sem goal ativo, ou se esse checkpoint não tiver `## Steps`, o widget usa o plano da sessão. Durante o goal, atualize só `state.md`, sem chamar `plan`.
 
 **Antes do item 3**
