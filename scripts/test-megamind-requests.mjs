@@ -2349,9 +2349,17 @@ try {
       });
       await worker.stop();
       worker = undefined;
-      const previous = process.env.MEGAMIND_CONFIG;
+      // Isolate both home variables: Node uses USERPROFILE on Windows and HOME on Unix.
+      const previous = Object.fromEntries(['MEGAMIND_CONFIG', 'HOME', 'USERPROFILE'].map(key => [key, process.env[key]]));
       try {
         process.env.MEGAMIND_CONFIG = 'personal';
+        const home = join(root, 'v7-personal-home');
+        process.env.HOME = process.env.USERPROFILE = home;
+        // Explicit primary config is not a personal enrollment. Provision the
+        // tenant in the fixture home rather than relying on the runner's home.
+        const arcaDir = join(home, '.config', 'arca-projects');
+        mkdirSync(arcaDir, { recursive: true });
+        writeFileSync(join(arcaDir, 'config.json'), readFileSync(join(root, 'config.json')));
         const beforePersonal = lastHello;
         worker = await launch();
         assert.equal(lastHello, beforePersonal, 'no presence at personal startup');
@@ -2359,7 +2367,7 @@ try {
         await worker.handlers.get('before_agent_start')({ messageType: 'user' }, ctx);
         const posted = await worker.send({ company: 'arca', to: '@ana', body: 'Hello' });
         assert.match(posted.content[0].text, /queued/);
-        ok('personal v7 first send registers only a hidden session without a worktree or pane label', () => {
+        ok('personal v7 first send uses its isolated home enrollment and registers only a hidden session', () => {
           assert.equal(lastHello.hidden, true);
           assert.equal(lastHello.agent_protocol, 'v7');
           assert.notEqual(lastHello.session_id, session);
@@ -2378,8 +2386,10 @@ try {
       } finally {
         await worker?.stop();
         worker = undefined;
-        if (previous === undefined) delete process.env.MEGAMIND_CONFIG;
-        else process.env.MEGAMIND_CONFIG = previous;
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
       }
     } finally {
       await worker?.stop();
