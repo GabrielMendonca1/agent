@@ -371,6 +371,17 @@ export function installAgents({ source, agentDir, log = console.log }) {
 	return { installed, skipped: false };
 }
 
+/** Caminhos que o setup legado pode registrar, antes de aplicar as preferências do perfil. */
+export function legacySetupExtensions(agentRoot) {
+	// Web viaja no bundle, mas só carrega por -e explícito.
+	const candidates = [
+		...extensionsIn(join(agentRoot, EXTENSIONS_SUBDIR, AGENT_TREE)).filter((extension) => extension.name !== "web"),
+		...extensionsIn(join(agentRoot, EXTENSIONS_SUBDIR, BRAIN_LIVE_TREE)),
+	];
+	const seen = new Set();
+	return candidates.filter(({ name }) => !seen.has(name) && seen.add(name));
+}
+
 /**
  * Copia `agent/` para `<store>/agent`, registra extensões e temas em `settings.json` sem duplicar o
  * que o usuário já carrega, instala os papéis de subagente, preenche os defaults que faltam e
@@ -406,12 +417,6 @@ export function syncAgentSetup({ sourceRoot, store, agentDir, homeDir, log = con
 	replaceTree(source, target);
 	const ownRoot = `${target}${sep}`;
 
-	// Extensões: candidatas das duas árvores, menos as que o usuário já carrega ou desligou.
-	// Web viaja no bundle, mas só carrega por -e explícito.
-	const candidates = [
-		...extensionsIn(join(target, EXTENSIONS_SUBDIR, AGENT_TREE)).filter((extension) => extension.name !== "web"),
-		...extensionsIn(join(target, EXTENSIONS_SUBDIR, BRAIN_LIVE_TREE)),
-	];
 	const originalExtensions = asList(settings.extensions);
 	const settingsExtensions = originalExtensions.filter((entry) =>
 		typeof entry !== "string" || !resolve(entry).startsWith(ownRoot));
@@ -424,10 +429,7 @@ export function syncAgentSetup({ sourceRoot, store, agentDir, homeDir, log = con
 	const present = new Set(settingsExtensions.filter((entry) => typeof entry === "string").map((entry) => resolve(entry)));
 	const extensions = [];
 	const skippedExtensions = [];
-	const seen = new Set();
-	for (const candidate of candidates) {
-		if (seen.has(candidate.name)) continue;
-		seen.add(candidate.name);
+	for (const candidate of legacySetupExtensions(target)) {
 		if ([candidate.name, ...legacyNamesOf(candidate.name)].some((name) => taken.has(name))) skippedExtensions.push(candidate.name);
 		else if (!present.has(resolve(candidate.path))) extensions.push(candidate);
 	}

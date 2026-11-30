@@ -20,6 +20,7 @@ import { basename, join, resolve } from "node:path";
 
 export const EXTENSIONS_DIR = "extensions";
 export const MEGAMIND_DIR = "megamind";
+export const registeredMegamindPath = (store) => resolve(store, EXTENSIONS_DIR, MEGAMIND_DIR);
 /** Basenames que contam como "este Megamind" numa entrada de desligamento. */
 const megamindNames = new Set([MEGAMIND_DIR, "arca-megamind"]);
 const ignored = new Set([".DS_Store", "node_modules"]);
@@ -62,7 +63,7 @@ export function syncAgentExtensions({
 	warn = console.warn,
 }) {
 	const source = join(sourceRoot, EXTENSIONS_DIR, MEGAMIND_DIR);
-	const target = resolve(join(store, EXTENSIONS_DIR, MEGAMIND_DIR));
+	const target = registeredMegamindPath(store);
 	const settingsFile = join(agentDir, "settings.json");
 	if (isMegamindDisabled(settingsFile, warn)) {
 		log("Megamind do Agent desligado por \"-megamind\" no settings do Pi; nada instalado");

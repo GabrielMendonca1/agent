@@ -58,9 +58,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { EXTENSIONS_DIR, MEGAMIND_DIR } from "./extensions.mjs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
-import { AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
+import { registeredMegamindPath } from "./extensions.mjs";
+import { registeredSkillsPath } from "./skills.mjs";
+import { AGENT_DIR, AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, legacySetupExtensions, themesIn } from "./agent-setup.mjs";
 
 export const PLAN_VERSION = 1;
 export const RECEIPT_VERSION = 1;
@@ -486,7 +487,7 @@ export function planAgentResources({ agentRoot, agentDir, homeDir, preserveSetti
 	}
 
 	// Skills: só a raiz do artefato, com colisões relatadas (precedência difere por host).
-	const skillsRoot = join(root, "skills");
+	const skillsRoot = registeredSkillsPath(root);
 	const skillsRegister = [];
 	const skillCollisions = [];
 	if (existsSync(skillsRoot)) {
@@ -912,32 +913,21 @@ function resourcePaths(entries, target) {
 		.map((entry) => pathIdentity(resolveSettingsEntry(entry, target))));
 }
 
-// Legacy setup copied release resources into store/agent. The flat installer registered
-// only its explicit target, not a flattened copy of the release's extension tree.
-function legacyResourcePaths(receipt, key, target) {
+// Without a proven delta, use only the registration paths shared with the installers.
+// Shipped-but-unregistered files (including entrypoints of registered directories) are not owned.
+function legacyResourcePaths(receipt, key, { store }) {
 	const paths = new Set();
 	const root = receipt.agentRoot;
-	if (!target.store || typeof root !== "string" || !isAbsolute(root)) return paths;
-	const resources = key === "extensions" ? agentExtensionCandidates(root).flatMap(({ path, entries }) => [path, ...entries]) : [];
+	if (typeof root !== "string" || !isAbsolute(root)) return paths;
 	if (key === "extensions") {
-		paths.add(pathIdentity(join(target.store, EXTENSIONS_DIR, MEGAMIND_DIR)));
-		for (const item of receipt.report?.extensions ?? []) {
-			if (typeof item?.agentPath === "string" && item.action !== "retired" && pathWithin(root, item.agentPath)) resources.push(item.agentPath);
+		for (const { path } of legacySetupExtensions(root)) {
+			paths.add(pathIdentity(path));
+			if (store) paths.add(pathIdentity(join(store, AGENT_DIR, relative(root, path))));
 		}
+		if (store) paths.add(pathIdentity(registeredMegamindPath(store)));
 	} else if (key === "skills") {
-		const skillsRoot = join(root, "skills");
-		const skills = skillsIn(skillsRoot);
-		if (existsSync(skillsRoot)) resources.push(skillsRoot);
-		for (const { path } of skills) {
-			resources.push(path);
-			if (basename(path) === "SKILL.md") resources.push(dirname(path));
-		}
-	}
-	for (const resource of resources) {
-		if (!pathWithin(root, resource)) continue;
-		const suffix = relative(root, resource);
-		if (!suffix) continue;
-		paths.add(pathIdentity(join(target.store, "agent", suffix)));
+		paths.add(pathIdentity(registeredSkillsPath(root)));
+		if (store) paths.add(pathIdentity(registeredSkillsPath(store)));
 	}
 	return paths;
 }
@@ -947,7 +937,6 @@ function removeManagedArrayEntries(current, additions, baseline, receipt, key, t
 	const beforePaths = resourcePaths(baseline, target);
 	const exact = new Set(additions ?? []);
 	const known = additions ? resourcePaths(additions, target) : legacyResourcePaths(receipt, key, target);
-	const oldRoot = receipt.agentRoot;
 	return current.filter((value) => {
 		if (before.has(value)) return true;
 		if (typeof value !== "string" || DISABLED.test(value)) return !exact.has(value);
@@ -955,7 +944,7 @@ function removeManagedArrayEntries(current, additions, baseline, receipt, key, t
 		const identity = pathIdentity(path);
 		if (beforePaths.has(identity)) return true;
 		if (additions) return !exact.has(value) && (process.platform !== "win32" || !known.has(identity));
-		return !known.has(identity) && !(typeof oldRoot === "string" && isAbsolute(oldRoot) && pathWithin(oldRoot, path));
+		return !known.has(identity);
 	});
 }
 
