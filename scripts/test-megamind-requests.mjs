@@ -2153,6 +2153,10 @@ try {
       await input({ source: 'rpc', text: 'Follow-up as typed', streamingBehavior: 'followUp' }, ctx);
       await worker.send({ to: '@ana', body: 'Review', include_user_request: true });
       const count = sends.length;
+      for (const header of ['Cookie: sid=fixture-value', 'Set-Cookie: sid=fixture-value; Secure']) {
+        assert.match((await worker.send({ to: '@ana', body: `Headers:\n${header}` })).content[0].text, /secret_detected/);
+      }
+      ok('cookie headers embedded in outbound text never reach the hub', () => assert.equal(sends.length, count));
       assert.match((await worker.send({ to: '@ana', body: 'Review', prompt_parts: [{ type: 'text', text: 'not human input' }] })).content[0].text, /invalid_request/);
       assert.match((await worker.send({ to: '@ana', parts: [{ type: 'data', value: { password: 'fixture-do-not-send' } }] })).content[0].text, /secret_detected/);
       ok('v7 prompt Parts are verbatim, exclude extension input, and cannot be supplied by the model', () => {

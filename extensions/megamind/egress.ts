@@ -43,6 +43,10 @@ export function scanOutbound(value: unknown, configured: readonly string[] = [])
       const bad = (s: string) => looksSecret(s) || /\bBearer\s+(?!\[?redacted\]?\b)[^\s"']{4,}/iu.test(s)
         || configured.some(secret => secret.length >= 4 && s.includes(secret));
       if (bad(part)) throw new SecretDetected();
+      for (const [, value = ""] of part.matchAll(/\b(?:set-cookie|cookie):[^\S\r\n]*([^\r\n]*)/giu)) {
+        const header = value.trim();
+        if (header && !MASKED.test(header)) throw new SecretDetected();
+      }
       for (const match of part.matchAll(/https?:\/\/[^\s<>"'`]+/giu)) {
         try {
           const url = new URL(match[0]);
