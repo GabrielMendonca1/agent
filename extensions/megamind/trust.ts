@@ -44,7 +44,7 @@ const SAFE_TOOLS = /^(?:read|grep|find|ls|write|edit|bash|megamind_\w+|peers_lis
 // Deliberately reject shell constructs whose effects cannot be inspected. Never
 // execute a command (including expansion) to decide whether it may run.
 function inspect(command: string, dir: string, root: string, depth = 0): { outside?: boolean; opaque?: boolean; effects: string[] } {
-  const result: ReturnType<typeof inspect> = { effects: [command] };
+  const result: ReturnType<typeof inspect> = { effects: [] };
   if (!command) return result;
   if (depth > 5 || /[`$*?]|<<|[{}]/u.test(command)) return { ...result, opaque: true };
   const tokens = command.match(/"[^"]*"|'[^']*'|&&|\|\||>>|[;|&()<>\n]|[^\s"';|&()<>]+/gu) ?? [];
@@ -64,6 +64,7 @@ function inspect(command: string, dir: string, root: string, depth = 0): { outsi
     if (bin === "cd" || bin === "pushd") { dir = pathOf(args[0] || "~"); if (!inside(root, dir)) result.outside = true; return; }
     if (bin === "popd") { result.opaque = true; return; }
     if (prog && !inside(root, dir)) result.outside = true;
+    if (!SHELL.test(bin) && effects([bin, ...args].join(" ")).length) result.effects.push([bin, ...args].join(" "));
     if (SHELL.test(bin)) {
       const at = args.findIndex(arg => /^-[a-z]*c[a-z]*$/iu.test(arg));
       if (at >= 0 && args[at + 1] !== undefined) {
@@ -134,7 +135,7 @@ function inspectPush(dir: string, args: string[], result: ReturnType<typeof insp
         const scan = inspect(code, dir, root, depth + 1);
         if (scan.opaque) result.opaque = true;
         if (scan.outside) result.outside = true;
-        result.effects.push(code);
+        result.effects.push(...scan.effects);
       }
     }
     const workflows = resolve(root, ".github/workflows");
@@ -185,8 +186,8 @@ export function blockTool(origin: Origin, tool: string, input: Record<string, un
     if (targets.length ? targets.some(path => !inside(root, canonical(resolve(dir, path)))) : !inside(root, dir)) return "Megamind tool must run in the bound project worktree.";
   }
   const scan = inspect(command, dir, root);
-  const actual = [tool, command, ...scan.effects, ...values.filter(v => typeof v === "string")].join("\n");
-  if (effects(actual).some(effect => !permits(origin.intent ?? [], effect, actual))) return "Megamind high-impact action lacks explicit intent for the effect and target.";
+  const operations = command ? scan.effects : [[tool, ...values.filter(v => typeof v === "string")].join(" ")];
+  if (operations.some(operation => effects(operation).some(effect => !permits(origin.intent ?? [], effect, operation)))) return "Megamind high-impact action lacks explicit intent for the effect and target.";
   if (origin.kind !== "owner" && (scan.outside || (/^(?:write|edit)$/u.test(tool) && values.some(v => typeof v === "string" && !inside(root, canonical(resolve(dir, v))))))) return "Megamind does not authorize destructive actions outside the project worktree.";
   if (origin.kind !== "owner" && (scan.opaque || !SAFE_TOOLS.test(tool))) return "Megamind tool effects cannot be verified; use a narrower operation.";
 }

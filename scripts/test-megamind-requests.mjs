@@ -2104,6 +2104,11 @@ try {
       writeFileSync(join(v7Root, 'deploy'), '#!/bin/sh\nprintf "%s" "$1" > fixture-stage\n', { mode: 0o700 });
       assert.equal(await gate('./deploy staging'), undefined);
       assert.match((await gate('./deploy production')).reason, /explicit intent/);
+      for (const command of ['./deploy staging && ./deploy production', './deploy staging; kubectl apply -f production',
+        './deploy staging | ./deploy production', "./deploy staging && bash -c './deploy production'"]) {
+        assert.match((await gate(command))?.reason, /explicit intent/);
+      }
+      ok('each chained, piped or nested high-impact operation needs its own target authorization', () => {});
       symlinkSync(root, join(v7Root, 'outside'));
       assert.match((await gate("sh -c 'rm -f outside/config.json'")).reason, /outside the project worktree/);
       assert.equal((await worker.send({ reply_to: 'chat:committed', body: 'Review done' })).details?.__arca_megamind_mcp_error, undefined);
