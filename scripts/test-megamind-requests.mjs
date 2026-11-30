@@ -2074,6 +2074,12 @@ try {
     };
     let worker;
     try {
+      const valid = nextItems;
+      nextItems = [valid[0], { ...valid[1], id: '' }];
+      ready = Promise.withResolvers();
+      await assert.rejects(new CoreV6({ features, inboxCursor: true }).readInbox(session, '', 20), /malformed Megamind fenced inbox batch/);
+      ok('a partially invalid fenced read never hands a consumable cursor to the journal', () => assert.deepEqual(acks, []));
+      nextItems = valid;
       worker = await launch();
       await waitFor(acked.promise, 'v7 Agent did not acknowledge its staged read');
       await worker.stop();

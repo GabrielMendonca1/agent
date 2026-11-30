@@ -523,16 +523,22 @@ export class CoreV6 implements MegamindCore {
     const items: CoreItem[] = [];
     const malformed: string[] = [];
     let discarded = 0;
+    const controls = parseControls(record, this.features);
     for (const raw of record.items) {
       const kind = object(raw) ? text(raw.kind) : undefined;
-      if (kind === "control") continue;
+      if (kind === "control") {
+        if (v7 && object(raw) && !controls.some(control => control.id === raw.id && control.command_id === raw.command_id)) discarded++;
+        continue;
+      }
       if (!kind || !ITEM_KINDS.includes(kind)) { discarded++; continue; } // inclui decision legada
       const item = parseItem(raw);
       // O recibo é do lote inteiro: avise e pule itens inválidos para não travar a caixa.
-      if (!item) malformed.push(`${kind} (id ${object(raw) && Object.hasOwn(raw, "id") ? "present" : "missing"})`);
+      const fenced = object(raw) && (Object.hasOwn(raw, "version") || Object.hasOwn(raw, "generation"));
+      if (!item || (v7 && fenced && (!(item.version && item.version > 0) || !(item.generation && item.generation > 0)))) malformed.push(`${kind} (id ${object(raw) && Object.hasOwn(raw, "id") ? "present" : "missing"})`);
       else items.push(item);
     }
-    return { items, cursor: record.cursor, discarded, malformed, controls: parseControls(record, this.features) };
+    if (v7 && (discarded || malformed.length)) throw new CoreError("malformed Megamind fenced inbox batch");
+    return { items, cursor: record.cursor, discarded, malformed, controls };
   }
 
   async reply(session_id: string, args: ReplyArgs, signal?: AbortSignal): Promise<{ handoff?: string }> {
