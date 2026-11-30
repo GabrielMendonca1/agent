@@ -1501,7 +1501,13 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 	// Par novo ⇒ registros novos. Sem o recibo do par antigo não há como DESFAZER os registros dele,
 	// e aplicar o novo em cima deixaria as extensões das duas releases carregando ao mesmo tempo.
 	const switching = artifact.artifactId !== config.artifactId;
-	if (switching && config.resourceReceipt) {
+	// The default store can have a receipt from an older installer that inherited another profile.
+	// Keep that profile and its receipt untouched; register afresh in the selected profile.
+	const registered = isDefaultStore(store) && config.resourceReceipt
+		? readJsonFile(config.resourceReceipt)?.agentDir
+		: undefined;
+	const foreignReceipt = typeof registered === "string" && resolvedPath(registered) !== resolvedPath(agentDir);
+	if (switching && config.resourceReceipt && !foreignReceipt) {
 		requireAgentProfile(store, agentDir);
 		checkReceiptProfile(config.resourceReceipt, agentDir);
 	}
@@ -1526,13 +1532,13 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 		const home = historicalConfig?.juiceHome || config.juiceHome;
 		if (!home || !isAbsolute(home) || home.split(/[\\/]/).includes("..") || !existsSync(home) || !statSync(home).isDirectory()) fail("Legacy rollback requires its original existing juiceHome directory; nothing activated");
 	}
-	// An isolated runtime installed without a profile has no previous registrations to swap.
-	const plan = !isDefaultStore(store) && agentDir && !config.resourceReceipt
+	// A foreign receipt or a profile-free install has no registrations to swap in this profile.
+	const plan = foreignReceipt || (!isDefaultStore(store) && agentDir && !config.resourceReceipt)
 		? planAgentResourcesOrFail(resources, { agentRoot: artifactAgentRoot(artifact), agentDir, homeDir })
 		: undefined;
 	return {
-		runtime, resources, config, historicalConfig, artifact, previousArtifact, piRoot, agentDir, homeDir, label, plan,
-		switching: switching && Boolean(config.resourceReceipt),
+		runtime, resources, config, historicalConfig, artifact, previousArtifact, piRoot, agentDir, homeDir, label, plan, foreignReceipt,
+		switching: switching && Boolean(config.resourceReceipt) && !foreignReceipt,
 	};
 }
 
@@ -1544,7 +1550,9 @@ function commitAgentPair(store, pair) {
 	let receiptPath = pair.config.resourceReceipt;
 	let switched;
 	if (pair.plan) {
-		const backupDir = agentResourceBackupDir(store, pair.oldConfig);
+		const backupDir = pair.foreignReceipt
+			? mkdtempSync(join(store, agentStoreDir, "resources-backup-profile-"))
+			: agentResourceBackupDir(store, pair.oldConfig);
 		try { receiptPath = pair.resources.applyAgentResources({ plan: pair.plan, backupDir }).receiptPath; }
 		catch (error) {
 			const receipt = join(backupDir, pair.resources.RECEIPT_NAME);

@@ -219,16 +219,25 @@ async function remote() {
   env.AGENT_VERSION = tag;
 }
 
-function needsProfileIsolation(args) {
-  const defaultStore = join(homedir(), '.local', 'share', 'agent');
+function prepareInstallArgs(args) {
+  const home = homedir();
+  const defaultStore = join(home, '.local', 'share', 'agent');
   let store = resolve(process.env.AGENT_STORE || defaultStore);
-  let profile = Boolean(process.env.AGENT_PROFILE);
+  let profileIndex;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--store') store = resolve(args[++i] ?? fail('--store requires a value'));
-    else if (args[i] === '--profile') { profile = true; i++; }
-    else if (args[i] === '--tag') i++;
+    else if (args[i] === '--profile') {
+      if (!args[++i] || args[i].startsWith('--')) fail('--profile requires a directory');
+      profileIndex = i;
+    } else if (args[i] === '--tag') i++;
   }
-  return profile || (process.platform === 'win32' ? store.toLowerCase() !== defaultStore.toLowerCase() : store !== defaultStore);
+  const profile = profileIndex === undefined ? env.AGENT_PROFILE : args[profileIndex];
+  if (profile) {
+    const absolute = profile === '~' ? home : profile.startsWith('~/') ? join(home, profile.slice(2)) : resolve(profile);
+    if (profileIndex === undefined) env.AGENT_PROFILE = absolute;
+    else args[profileIndex] = absolute;
+  }
+  return Boolean(profile) || (process.platform === 'win32' ? store.toLowerCase() !== defaultStore.toLowerCase() : store !== defaultStore);
 }
 
 async function install() {
@@ -237,7 +246,7 @@ async function install() {
     copyFileSync(join(local, moduleName), modulePath);
     checkHash(readFileSync(join(local, sumsName)), moduleName, readFileSync(modulePath));
   } else await remote();
-  if (needsProfileIsolation(args) && !/^export const INSTALLER_PROFILE_ISOLATION = 1;\r?$/m.test(readFileSync(modulePath, 'utf8'))) {
+  if (prepareInstallArgs(args) && !/^export const INSTALLER_PROFILE_ISOLATION = 1;\r?$/m.test(readFileSync(modulePath, 'utf8'))) {
     fail('This release does not support installer profile isolation; select a newer release for --store or --profile.');
   }
   delete env.PI_CODING_AGENT_DIR;

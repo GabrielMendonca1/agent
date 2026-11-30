@@ -9,6 +9,7 @@ $oldNodeOptions = $env:NODE_OPTIONS
 $oldStore = $env:AGENT_STORE
 $oldRepo = $env:AGENT_REPO
 $oldPiProfile = $env:PI_CODING_AGENT_DIR
+$oldAgentProfile = $env:AGENT_PROFILE
 $tmp = $null
 $stage = $null
 $lock = $null
@@ -32,6 +33,7 @@ try {
     $defaultStore = Join-Path $profileHome '.local/share/agent'
     $store = if ($env:AGENT_STORE) { $env:AGENT_STORE } else { $defaultStore }
     $profileDir = $env:AGENT_PROFILE
+    $profileIndex = $null
     $adoptLauncher = $false
     for ($i = 0; $i -lt $argv.Count; $i++) {
         if ($argv[$i] -ceq '--tag') {
@@ -39,12 +41,22 @@ try {
         } elseif ($argv[$i] -ceq '--profile') {
             if ((++$i) -ge $argv.Count -or !$argv[$i] -or $argv[$i].StartsWith('--')) { throw '--profile requires a directory' }
             $profileDir = [string]$argv[$i]
+            $profileIndex = $i
         } elseif ($argv[$i] -ceq '--adopt-launcher') {
             $adoptLauncher = $true
         } elseif ($argv[$i] -ceq '--store') {
             if ((++$i) -ge $argv.Count) { throw '--store requires a value' }
             $store = if ($argv[$i]) { [string]$argv[$i] } else { '.' }
         }
+    }
+    if ($profileDir) {
+        if ($profileDir -eq '~') { $profileDir = $profileHome }
+        elseif ($profileDir.StartsWith('~/') -or $profileDir.StartsWith('~\')) {
+            $profileDir = Join-Path $profileHome $profileDir.Substring(2)
+        }
+        $profileDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($profileDir)
+        if ($null -ne $profileIndex) { $argv[$profileIndex] = $profileDir }
+        else { $env:AGENT_PROFILE = $profileDir }
     }
     $store = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($store)
     $isDefaultStore = [string]::Equals($store.TrimEnd('\', '/'), $defaultStore, [StringComparison]::OrdinalIgnoreCase)
@@ -297,7 +309,7 @@ install().catch(error => { console.error(error instanceof SyntaxError ? 'Invalid
         $env:PATH = $oldPath
         # Like the updater warm start, do not run verification against an inherited profile.
         $env:PI_CODING_AGENT_DIR = if ($profileDir) {
-            $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($profileDir)
+            $profileDir
         } elseif ($isDefaultStore) { Join-Path $profileHome '.agent' } else { Join-Path $tmp 'smoke-profile' }
         & $launcher --version
         if ($LASTEXITCODE -ne 0) { throw "$launcher --version failed (exit $LASTEXITCODE)." }
@@ -317,6 +329,7 @@ install().catch(error => { console.error(error instanceof SyntaxError ? 'Invalid
     $env:AGENT_STORE = $oldStore
     $env:AGENT_REPO = $oldRepo
     $env:PI_CODING_AGENT_DIR = $oldPiProfile
+    $env:AGENT_PROFILE = $oldAgentProfile
     if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     if ($tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
