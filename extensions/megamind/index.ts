@@ -1038,7 +1038,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           if (!canUpdateProof() || engine.authContext !== discoveryAuth) throw new GatewayCallError("Megamind session or enrollment changed.");
           const { last_input_at, inbox_pin, ...base } = args;
           const openId = engine.features?.has("device_commands") ? process.env.MEGAMIND_OPEN_COMMAND_ID?.trim() : undefined;
-          const birth = engine.features?.has("inbox_presence") ? await selfBirth() : undefined;
+          const birth = engine.features?.has("device_commands") ? await selfBirth() : undefined;
           if (!canUpdateProof()) throw new GatewayCallError("Megamind session changed.");
           const sent = { ...base, ...(repo.repo_key ? { repo_key: repo.repo_key } : {}),
             ...(engine.features?.has("collab_v7") ? { ...(activeTask !== undefined ? { active_task: activeTask } : {}), ...(options.follow ? { follow: options.follow } : {}) } : {}), ...(openId ? { open_command_id: openId } : {}),
