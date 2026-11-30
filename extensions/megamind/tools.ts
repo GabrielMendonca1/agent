@@ -461,7 +461,9 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       }
       const notSent = () => toolError("Forward was not sent; handle the request here or tell your user.");
       if (deps.presence() !== current || !deps.forwardSupported(engine) || signal?.aborted) return notSent();
-      // The wire only accepts UUIDs as request_id. Encode the stable handoff key as a UUIDv8.
+      // Server replay uses (from_session, request_id); encode the stable handoff key as a UUIDv8.
+      // The sender persists a per-request guard for successful or unknown sends.
+      // The forward-of:<id> body marker is advisory, never a delivery filter.
       const hash = createHash("sha256").update(`forward:${id}:${to}`).digest("hex");
       const request_id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
       try { deps.forwardGuard.set(guard, true); } catch { return notSent(); }
