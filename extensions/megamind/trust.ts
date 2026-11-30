@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { parse as parseYaml } from "yaml";
+import { createRequire } from "node:module";
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
@@ -138,6 +138,19 @@ function inspect(command: string, dir: string, root: string, depth = 0): { outsi
   return result;
 }
 
+// Standalone installs have their own dependency; the Agent artifact shares Pi's.
+function parseWorkflow(contents: string): unknown {
+  const require = createRequire(import.meta.url);
+  let yaml: typeof import("yaml");
+  try { yaml = require("yaml"); }
+  catch {
+    const piRoot = process.env.AGENT_PI_ROOT || process.env.AGENT_JUICE_PI_ROOT;
+    const entry = piRoot ? resolve(piRoot, "package.json") : resolve(process.argv[1] ?? "");
+    yaml = createRequire(realpathSync(entry))("yaml");
+  }
+  return yaml.parse(contents, { maxAliasCount: 0 });
+}
+
 function inspectPush(dir: string, args: string[], result: ReturnType<typeof inspect>, depth: number): void {
   // Check the local hook and only workflows that can run for the pushed refs.
   if (args.includes("--dry-run")) return;
@@ -164,9 +177,9 @@ function inspectPush(dir: string, args: string[], result: ReturnType<typeof insp
       const path = resolve(workflows, name);
       if (!inside(root, canonical(path)) || statSync(path).size > 256 * 1024) { result.opaque = true; continue; }
       const contents = readFileSync(path, "utf8");
-      const workflow = parseYaml(contents, { maxAliasCount: 0 });
-      if (workflow && matchesPush(workflow.on, refs)) {
-        const jobs = workflow.jobs;
+      const workflow = parseWorkflow(contents);
+      if (workflow && typeof workflow === "object" && matchesPush(Reflect.get(workflow, "on"), refs)) {
+        const jobs = Reflect.get(workflow, "jobs");
         if (jobs && typeof jobs === "object") for (const [job, spec] of Object.entries(jobs)) {
           const operation = `${job} ${JSON.stringify(spec)}`;
           if (effects(operation).length) result.effects.push(operation);
