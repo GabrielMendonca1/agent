@@ -36,7 +36,7 @@ try {
  mkdirSync(join(source,'extensions/megamind'),{recursive:true});writeFileSync(join(source,'extensions/megamind/index.ts'),'// fixture Megamind\n');
  mkdirSync(join(source,'skills/megamind'),{recursive:true});writeFileSync(join(source,'skills/megamind/SKILL.md'),'---\nname: megamind\ndescription: fixture\n---\nfixture');
  const env={PATH:process.env.PATH,HOME:join(root,'home'),USERPROFILE:join(root,'home'),
-  PI_CODING_AGENT_DIR:join(root,'home/.agent'),AGENT_STORE:join(root,'store'),TMPDIR:join(root,'tmp'),
+  PI_CODING_AGENT_DIR:join(root,'home/.agent'),AGENT_PROFILE:join(root,'home/.agent'),AGENT_STORE:join(root,'store'),TMPDIR:join(root,'tmp'),
   AGENT_WARM_START:'0',AGENT_RUST_AUTO_INSTALL:'0',GIT_CONFIG_NOSYSTEM:'1',
   HTTP_PROXY:'http://127.0.0.1:0',HTTPS_PROXY:'http://127.0.0.1:0',NO_PROXY:'127.0.0.1',NODE_USE_ENV_PROXY:'1'};
  mkdirSync(env.HOME);mkdirSync(env.TMPDIR);
@@ -103,7 +103,7 @@ try {
   const moduleName='agent-distribution.mjs';
   const fixture=Buffer.from(`import { writeFileSync } from 'node:fs';
     writeFileSync(process.env.FIXTURE_ARGS, JSON.stringify(process.argv.slice(2)));`);
-  const capability='export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;';
+  const capability='export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;\nexport const INSTALLER_PROFILE_ISOLATION = 1;';
   const writeModule=body=>{
    writeFileSync(join(psDist,moduleName),body);
    writeFileSync(join(psDist,'SHA256SUMS'),`${hash(body)}  ${moduleName}\n`);
@@ -364,7 +364,7 @@ try {
   });
   try {
    const origin=`http://127.0.0.1:${server.address().port}`,baseUrl=`${origin}/release`;
-   const remote={...env,PATH:bin,HOME:home,USERPROFILE:home,PI_CODING_AGENT_DIR:profile,AGENT_STORE:remoteStore,
+   const remote={...env,PATH:bin,HOME:home,USERPROFILE:home,PI_CODING_AGENT_DIR:profile,AGENT_PROFILE:profile,AGENT_STORE:remoteStore,
     AGENT_RELEASE_BASE_URL:baseUrl,AGENT_RELEASE_PUBLIC_KEY:publicKey.export({type:'spki',format:'pem'}),
     AGENT_NODE_BASE_URL:`${origin}/node`,AGENT_NODE_SHA256:hash(nodeBytes)};
    const call=async (command,args,failure,extra={})=>{

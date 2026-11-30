@@ -8,6 +8,7 @@ $oldPath = $env:PATH
 $oldNodeOptions = $env:NODE_OPTIONS
 $oldStore = $env:AGENT_STORE
 $oldRepo = $env:AGENT_REPO
+$oldPiProfile = $env:PI_CODING_AGENT_DIR
 $tmp = $null
 $stage = $null
 $lock = $null
@@ -30,10 +31,14 @@ try {
     $profileHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
     $defaultStore = Join-Path $profileHome '.local/share/agent'
     $store = if ($env:AGENT_STORE) { $env:AGENT_STORE } else { $defaultStore }
+    $profileDir = $env:AGENT_PROFILE
     $adoptLauncher = $false
     for ($i = 0; $i -lt $argv.Count; $i++) {
         if ($argv[$i] -ceq '--tag') {
             if ((++$i) -ge $argv.Count) { throw '--tag requires a value' }
+        } elseif ($argv[$i] -ceq '--profile') {
+            if ((++$i) -ge $argv.Count -or !$argv[$i] -or $argv[$i].StartsWith('--')) { throw '--profile requires a directory' }
+            $profileDir = [string]$argv[$i]
         } elseif ($argv[$i] -ceq '--adopt-launcher') {
             $adoptLauncher = $true
         } elseif ($argv[$i] -ceq '--store') {
@@ -118,7 +123,8 @@ try {
 // Keep release verification in sync with install.sh. Do not execute release
 // code until it is verified and supports protected Windows launcher adoption.
 const { readFileSync, copyFileSync, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { join, resolve } = require('node:path');
+const { homedir } = require('node:os');
 const { createHash, createPublicKey, verify } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
@@ -246,6 +252,18 @@ async function remote() {
   env.AGENT_VERSION = tag;
 }
 
+function needsProfileIsolation(args) {
+  const defaultStore = join(homedir(), '.local', 'share', 'agent');
+  let store = resolve(process.env.AGENT_STORE || defaultStore);
+  let profile = Boolean(process.env.AGENT_PROFILE);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--store') store = resolve(args[++i] ?? fail('--store requires a value'));
+    else if (args[i] === '--profile') { profile = true; i++; }
+    else if (args[i] === '--tag') i++;
+  }
+  return profile || (process.platform === 'win32' ? store.toLowerCase() !== defaultStore.toLowerCase() : store !== defaultStore);
+}
+
 async function install() {
   if (local) {
     // Offline is a trusted local channel and retains compatibility with unsigned artifacts.
@@ -256,6 +274,10 @@ async function install() {
     fail('This release bootstrap does not support protected Windows launcher adoption; select a newer release.');
   }
   env.AGENT_REQUIRE_SAFE_WINDOWS_LAUNCHER = '1';
+  if (needsProfileIsolation(args) && !/^export const INSTALLER_PROFILE_ISOLATION = 1;\r?$/m.test(readFileSync(modulePath, 'utf8'))) {
+    fail('This release does not support installer profile isolation; select a newer release for --store or --profile.');
+  }
+  delete env.PI_CODING_AGENT_DIR;
   const child = spawnSync(process.execPath, [modulePath, 'install', ...args], { stdio: 'inherit' });
   if (child.error) throw child.error;
   process.exitCode = child.status ?? 1;
@@ -273,6 +295,10 @@ install().catch(error => { console.error(error instanceof SyntaxError ? 'Invalid
         # Verify the launcher's store selection without inheriting AGENT_STORE or staging PATH.
         Remove-Item Env:AGENT_STORE, Env:AGENT_REPO -ErrorAction SilentlyContinue
         $env:PATH = $oldPath
+        # Like the updater warm start, do not run verification against an inherited profile.
+        $env:PI_CODING_AGENT_DIR = if ($profileDir) {
+            $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($profileDir)
+        } elseif ($isDefaultStore) { Join-Path $profileHome '.agent' } else { Join-Path $tmp 'smoke-profile' }
         & $launcher --version
         if ($LASTEXITCODE -ne 0) { throw "$launcher --version failed (exit $LASTEXITCODE)." }
     }
@@ -290,6 +316,7 @@ install().catch(error => { console.error(error instanceof SyntaxError ? 'Invalid
     $env:NODE_OPTIONS = $oldNodeOptions
     $env:AGENT_STORE = $oldStore
     $env:AGENT_REPO = $oldRepo
+    $env:PI_CODING_AGENT_DIR = $oldPiProfile
     if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     if ($tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }

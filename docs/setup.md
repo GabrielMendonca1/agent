@@ -65,7 +65,11 @@ Os launchers são `%USERPROFILE%\.local\bin\agent.cmd` e `agent.ps1`; perfil pad
 
 Use `AGENT_VERSION=<tag>` para fixar uma release (sem ela, `latest`). `AGENT_RELEASE_REPO=owner/repo` escolhe outro repositório GitHub; `AGENT_RELEASE_BASE_URL` escolhe uma origem própria; `AGENT_RELEASE_TOKEN` (ou `GITHUB_TOKEN`) autentica o acesso. A confiança vem da assinatura Ed25519 de `SHA256SUMS`, não do canal: um mirror só instala o que estiver assinado pela chave embutida. Nenhum download usa HTTP fora de loopback, e nenhuma auth do Mark é copiada. Busca web e Megamind podem exigir configuração própria; não são autenticação do chat.
 
-Padrões: store `~/.local/share/agent`, comando `~/.local/bin/agent`, perfil `~/.agent`. `AGENT_STORE` e `PI_CODING_AGENT_DIR` explícitos prevalecem. Para copiar o perfil Mark existente sem apagar a origem, use `agent migrate-from-mark` (detalhes abaixo). O bootstrap não altera shell rc. Adicione `~/.local/bin` ao PATH. Um store alternativo só adota `~/.local/bin/agent` com `--adopt-launcher` explícito.
+Padrões: store `~/.local/share/agent`, comando `~/.local/bin/agent`, perfil `~/.agent`. O instalador e o updater direto (`agent overlay-update`) aceitam `--store <dir>` e `--profile <dir>`, que prevalecem sobre `AGENT_STORE` e `AGENT_PROFILE`. Para `agent update`, use as variáveis de ambiente. Instalações e atualizações ignoram `PI_CODING_AGENT_DIR`, que continua valendo ao executar o Agent.
+
+Um store alternativo não registra recursos sem um perfil explícito, mesmo com `--adopt-launcher`. Para atualizar ou remover registros que esse store já fez, indique o mesmo perfil. Use uma release com suporte a essas opções para instalar em um store alternativo ou selecionar um perfil explícito.
+
+Para copiar o perfil Mark existente sem apagar a origem, use `agent migrate-from-mark` (detalhes abaixo). O bootstrap não altera shell rc. Adicione `~/.local/bin` ao PATH. Um store alternativo só adota `~/.local/bin/agent` com `--adopt-launcher` explícito.
 
 ```sh
 agent update                 # canal configurado, sem build; erro de acesso preserva a instalação
@@ -242,7 +246,7 @@ node scripts/test-prepare-promote.mjs
 
 # Instalação manual exclusivamente temporária do pacote real:
 H=$(mktemp -d)
-HOME="$H" USERPROFILE="$H" PI_CODING_AGENT_DIR="$H/.agent" \
+HOME="$H" USERPROFILE="$H" AGENT_PROFILE="$H/.agent" \
   AGENT_STORE="$H/store" AGENT_RELEASE_DIR="$PWD/dist" AGENT_WARM_START=0 \
   bash dist/install.sh --adopt-launcher
 HOME="$H" PI_CODING_AGENT_DIR="$H/.agent" AGENT_STORE="$H/store" \

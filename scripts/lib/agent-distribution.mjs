@@ -11,6 +11,8 @@ import { pipeline } from 'node:stream/promises';
 import { gzipSync, gunzipSync } from 'node:zlib';
 // Checked by install.ps1 after verifying this module's checksum.
 export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;
+// Checked by the native installers after verifying this module.
+export const INSTALLER_PROFILE_ISOLATION = 1;
 export const schema = 1;
 export const nodeMin = '22.19.0';
 // Provision the official SPKI PEM before publication. Empty means remote access fails closed.
@@ -290,6 +292,17 @@ export async function downloadArtifact(destination, tag = '') {
  verifyArchiveHash(archive);
  return { archive, tag, repo, assetId: asset.assetId, ...(baseUrl ? { baseUrl } : {}) };
 }
+function needsProfileIsolation(args) {
+  const defaultStore = join(homedir(), '.local', 'share', 'agent');
+  let store = resolve(process.env.AGENT_STORE || defaultStore);
+  let profile = Boolean(process.env.AGENT_PROFILE);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--store') store = resolve(args[++i] ?? fail('--store requires a value'));
+    else if (args[i] === '--profile') { profile = true; i++; }
+    else if (args[i] === '--tag') i++;
+  }
+  return profile || (process.platform === 'win32' ? store.toLowerCase() !== defaultStore.toLowerCase() : store !== defaultStore);
+}
 export function bootstrap(archive, args = [], expectedAssetId) {
  requireNode(); verifyArchiveHash(archive);
  const temporary=mkdtempSync(join(tmpdir(),'agent-bootstrap-'));
@@ -302,7 +315,12 @@ export function bootstrap(archive, args = [], expectedAssetId) {
       !/^export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;\r?$/m.test(readFileSync(updater, 'utf8'))) {
    fail('this release updater does not support protected Windows launcher adoption; select a newer release');
   }
-  const result=spawnSync(process.execPath,[updater,'--install-artifact',root,...args],{stdio:'inherit'});
+  if (needsProfileIsolation(args) && !/^export const INSTALLER_PROFILE_ISOLATION = 1;\r?$/m.test(readFileSync(updater, 'utf8'))) {
+   fail('This release does not support installer profile isolation; select a newer release for --store or --profile.');
+  }
+  const env = { ...process.env };
+  delete env.PI_CODING_AGENT_DIR;
+  const result=spawnSync(process.execPath,[updater,'--install-artifact',root,...args],{stdio:'inherit',env});
   if (result.error) throw result.error;
   return result.status ?? 1;
  } finally { rmSync(temporary,{recursive:true,force:true}); }
@@ -318,7 +336,6 @@ export function install(args = []) {
   if (args[i] === '--tag') { tag = args[++i]; if (!tag) fail('--tag requires a value'); }
   else forwarded.push(args[i]);
  }
- process.env.PI_CODING_AGENT_DIR ||= join(process.env.USERPROFILE || homedir(), '.agent');
  if (process.env.AGENT_RELEASE_DIR) {
   const dir = resolve(process.env.AGENT_RELEASE_DIR);
   const archives = readdirSync(dir).filter(n => n.startsWith('agent-') && n.endsWith(`-${process.platform}-${process.arch}.tar.gz`));

@@ -189,6 +189,7 @@ function parseArgs(argv) {
 		with: [],
 		without: [],
 		store: process.env.AGENT_STORE ? resolve(process.env.AGENT_STORE) : defaultStore,
+		profile: process.env.AGENT_PROFILE ? resolve(process.env.AGENT_PROFILE) : undefined,
 	};
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
@@ -220,8 +221,13 @@ function parseArgs(argv) {
 		else if (arg === "--with") parsed.with.push(args[++index] ?? fail("--with requires a layer name"));
 		else if (arg === "--without") parsed.without.push(args[++index] ?? fail("--without requires a layer name"));
 		else if (arg === "--ref") parsed.ref = args[++index] ?? fail("--ref requires a value");
+		else if (arg === "--profile") {
+			const dir = args[++index];
+			if (!dir || dir.startsWith("--")) fail("--profile requires a directory");
+			parsed.profile = resolve(dir);
+		}
 		else if (arg === "--store") parsed.store = resolve(args[++index] ?? fail("--store requires a value"));
-		else fail(`Unknown overlay update option: ${arg}. Usage: agent-update [--prepare | --promote <releaseId> | --check | --rollback | --agent-enable | --agent-disable | --install-artifact <archive|latest|tag> | --status | --gc [--dry-run] [--keep <N>]] [--hydrate] [--ref <vX.Y.Z|latest>] [--with <layer>] [--without <layer>] [--rollback] [--force] [--no-prune] [--adopt-launcher] [--vendor-model-data] [--store <path>]`);
+		else fail(`Unknown overlay update option: ${arg}. Usage: agent-update [--prepare | --promote <releaseId> | --check | --rollback | --agent-enable | --agent-disable | --install-artifact <archive|latest|tag> | --status | --gc [--dry-run] [--keep <N>]] [--hydrate] [--ref <vX.Y.Z|latest>] [--with <layer>] [--without <layer>] [--rollback] [--force] [--no-prune] [--adopt-launcher] [--vendor-model-data] [--store <path>] [--profile <dir>]`);
 	}
 	const modes = [parsed.installArtifact !== undefined, parsed.prepare, parsed.promote !== undefined, parsed.check, parsed.rollback, parsed.agentEnable, parsed.agentDisable, parsed.status, parsed.gc].filter(Boolean);
 	if (modes.length > 1) {
@@ -252,9 +258,7 @@ function parseArgs(argv) {
 	}
 	// Preserve previously accepted check/rollback flags; restrictions above belong to the new modes.
 	if (parsed.promote !== undefined) validateReleaseId(parsed.promote);
-	parsed.adoptLauncher = parsed.adoptLauncher || (isWindows
-		? parsed.store.toLowerCase() === defaultStore.toLowerCase()
-		: parsed.store === defaultStore);
+	parsed.adoptLauncher ||= isDefaultStore(parsed.store);
 	parsed.with = parseLayerNames(parsed.with);
 	parsed.without = parseLayerNames(parsed.without);
 	// Pedir explicitamente uma camada removida é erro; a registrada no store só vira aviso (build()).
@@ -353,7 +357,7 @@ async function rollback(store, options) {
 	}
 	// O par do rollback é preparado e validado antes dos ponteiros, igual à ativação: voltar o Pi sem
 	// um artefato Agent válido para a release antiga deixaria o opt-in apontando para o par errado.
-	const agent = await rollbackAgentPair(store, previousTarget, { store, adoptLauncher: options.adoptLauncher });
+	const agent = await rollbackAgentPair(store, previousTarget, options);
 	atomicSymlink(previousTarget, current);
 	if (currentTarget) atomicSymlink(currentTarget, previous);
 	const metadata = releaseMetadata(previousTarget) ?? {};
@@ -982,6 +986,8 @@ function backupLauncher(store, path) {
  */
 // Checked by the verified distribution bootstrap before launching this updater.
 export const WINDOWS_LAUNCHER_CREATE_ONLY = 1;
+// Checked by the distribution bootstrap before delegating a custom install.
+export const INSTALLER_PROFILE_ISOLATION = 1;
 
 function inspectWindowsLauncher(path, body, wrapper) {
 	let stat;
@@ -1247,19 +1253,26 @@ function agentResourceBackupDir(store, config) {
 	return join(store, agentStoreDir, "resources-backup");
 }
 
-/** HOME/agent-dir em que os recursos do Agent são registrados, com a guarda de store isolado. */
-function agentHostDirs(options) {
+function isDefaultStore(store) {
+	return isWindows ? store.toLowerCase() === defaultStore.toLowerCase() : store === defaultStore;
+}
+
+/** Launcher adoption and profile registration are independent. */
+function agentHostDirs({ store, profile }) {
 	const homeDir = homedir();
-	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homeDir, ".agent");
-	// Um store que não é o do usuário não autoriza escrita no perfil real: ou o chamador isola o
-	// agent-dir (fixture, teste), ou ele está operando o store padrão de propósito.
-	if (!options.adoptLauncher && !process.env.PI_CODING_AGENT_DIR) {
-		fail(
-			`Refusing to register Agent resources from the non-default store ${options.store} into ${agentDir}: ` +
-				`set PI_CODING_AGENT_DIR (and HOME) to an isolated profile, or operate the default store ${defaultStore}.`,
-		);
+	return { homeDir, agentDir: profile ?? (isDefaultStore(store) ? join(homeDir, ".agent") : undefined) };
+}
+
+function requireAgentProfile(store, agentDir) {
+	if (!agentDir) fail(`The non-default store ${store} requires --profile <dir> or AGENT_PROFILE to change resource registrations.`);
+}
+
+function checkReceiptProfile(receiptPath, agentDir) {
+	if (!receiptPath || !existsSync(receiptPath)) return;
+	const registered = readJsonFile(receiptPath)?.agentDir;
+	if (typeof registered !== "string" || resolvedPath(registered) !== resolvedPath(agentDir)) {
+		fail(`The resource receipt ${receiptPath} does not belong to ${agentDir}. Use --profile or AGENT_PROFILE to select the registered profile.`);
 	}
-	return { homeDir, agentDir };
 }
 
 /**
@@ -1449,13 +1462,13 @@ function agentPairHistory(store) {
  */
 async function prepareAgentPair(store, releaseDir, label, options) {
 	const state = await readAgentState(store);
+	const { homeDir, agentDir } = agentHostDirs(options);
 	if (!state?.config?.enabled) {
 		if (!options?.installRuntime || state?.config) return undefined;
 		const runtime = await loadAgentRuntime(), resources = await loadAgentResourceHelper();
 		const piRoot = agentPiRoot(releaseDir, runtime);
 		const artifact = runtime.prepareAgentArtifact({ sourceRoot: repoRoot, store, piRoot });
-		const { homeDir, agentDir } = agentHostDirs(options);
-		const plan = planAgentResourcesOrFail(resources, { agentRoot: artifactAgentRoot(artifact), agentDir, homeDir });
+		const plan = agentDir && planAgentResourcesOrFail(resources, { agentRoot: artifactAgentRoot(artifact), agentDir, homeDir });
 		return { runtime, resources, artifact, piRoot, homeDir, agentDir, initial: true, oldConfig: state?.config, plan, config: {} };
 	}
 	const { runtime, config } = state;
@@ -1488,7 +1501,12 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 	// Par novo ⇒ registros novos. Sem o recibo do par antigo não há como DESFAZER os registros dele,
 	// e aplicar o novo em cima deixaria as extensões das duas releases carregando ao mesmo tempo.
 	const switching = artifact.artifactId !== config.artifactId;
-	if (switching && !(config.resourceReceipt && existsSync(config.resourceReceipt))) {
+	if (switching && config.resourceReceipt) {
+		requireAgentProfile(store, agentDir);
+		checkReceiptProfile(config.resourceReceipt, agentDir);
+	}
+	if (switching && (config.resourceReceipt || isDefaultStore(store)) &&
+		!(config.resourceReceipt && existsSync(config.resourceReceipt))) {
 		fail(
 			`Agent is enabled in ${store} with artifact ${config.artifactId} but its resource receipt ` +
 				`${config.resourceReceipt ?? "(none)"} is missing: the registrations of the old pair cannot be swapped for ` +
@@ -1496,7 +1514,6 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 				`continue: run --agent-disable and then --agent-enable. The active pi was not changed.`,
 		);
 	}
-	const { homeDir, agentDir } = agentHostDirs(options ?? { store, adoptLauncher: true });
 	// Save the pair we are leaving, including stores installed before this index existed.
 	// Do this before pointers/resources change; a failed activation leaves a valid association.
 	const historyPath = join(store, agentStoreDir, "pi-artifacts.json");
@@ -1509,7 +1526,14 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 		const home = historicalConfig?.juiceHome || config.juiceHome;
 		if (!home || !isAbsolute(home) || home.split(/[\\/]/).includes("..") || !existsSync(home) || !statSync(home).isDirectory()) fail("Legacy rollback requires its original existing juiceHome directory; nothing activated");
 	}
-	return { runtime, resources, config, historicalConfig, artifact, previousArtifact, piRoot, agentDir, homeDir, label, switching };
+	// An isolated runtime installed without a profile has no previous registrations to swap.
+	const plan = !isDefaultStore(store) && agentDir && !config.resourceReceipt
+		? planAgentResourcesOrFail(resources, { agentRoot: artifactAgentRoot(artifact), agentDir, homeDir })
+		: undefined;
+	return {
+		runtime, resources, config, historicalConfig, artifact, previousArtifact, piRoot, agentDir, homeDir, label, plan,
+		switching: switching && Boolean(config.resourceReceipt),
+	};
 }
 
 /**
@@ -1519,7 +1543,7 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 function commitAgentPair(store, pair) {
 	let receiptPath = pair.config.resourceReceipt;
 	let switched;
-	if (pair.initial) {
+	if (pair.plan) {
 		const backupDir = agentResourceBackupDir(store, pair.oldConfig);
 		try { receiptPath = pair.resources.applyAgentResources({ plan: pair.plan, backupDir }).receiptPath; }
 		catch (error) {
@@ -1586,10 +1610,11 @@ function commitAgentPair(store, pair) {
  */
 function restoreAgentPair(store, pair) {
 	if (!pair?.committed) return { note: "", unknown: false };
-	if (pair.initial) {
+	if (pair.initial || pair.initialReceipt) {
 		try {
-			rollbackAgentResourcesOrFail(pair.resources, pair.initialReceipt);
+			if (pair.initialReceipt) rollbackAgentResourcesOrFail(pair.resources, pair.initialReceipt);
 			if (pair.oldConfig) pair.runtime.writeAgentConfig({ store, config: pair.oldConfig });
+			else if (!pair.initial) pair.runtime.writeAgentConfig({ store, config: pair.config });
 			else rmSync(join(store, agentStoreDir, "config.json"), { force: true });
 			pair.committed = undefined;
 			return { note: "Initial runtime resources/config restored.", unknown: false };
@@ -1682,6 +1707,8 @@ async function agentEnable(options) {
 	const metadata = assertActivatable(store, releaseDir);
 	const { homeDir, agentDir } = agentHostDirs(options);
 	const existing = runtime.readAgentConfig(store);
+	requireAgentProfile(store, agentDir);
+	checkReceiptProfile(existing?.resourceReceipt, agentDir);
 	// Religar sobre um opt-in que já vale: o recibo descreve registros que PERTENCEM a ele. Desfazer
 	// o recibo numa falha desta execução tiraria do ar o Agent que estava funcionando.
 	const hadOptIn = existing?.enabled === true;
@@ -1698,7 +1725,7 @@ async function agentEnable(options) {
 			}).note;
 		}
 		if (!receiptPath) return `no receipt was produced, so nothing could be rolled back automatically; inspect ${agentResourceBackupDir(store, existing)}`;
-		if (hadOptIn) {
+		if (hadOptIn && existing.resourceReceipt) {
 			return (
 				`the resource receipt ${receiptPath} was KEPT: it also describes the registrations of the opt-in that was ` +
 				`already enabled (artifact ${existing.artifactId}), which stays in place`
@@ -1723,7 +1750,7 @@ async function agentEnable(options) {
 		// Opt-in vivo com OUTRO artefato: é troca de par, não primeira ativação. O plano é replanejado
 		// depois de desfazer os registros do par antigo (senão o novo entraria em cima do antigo), então
 		// aqui só o artefato antigo é validado — ele é o alvo da restauração se a troca falhar.
-		if (hadOptIn && existing.artifactId !== artifact.artifactId) {
+		if (hadOptIn && existing.artifactId !== artifact.artifactId && (existing.resourceReceipt || isDefaultStore(store))) {
 			if (!(existing.resourceReceipt && existsSync(existing.resourceReceipt))) {
 				throw new Error(
 					`the opt-in already enabled (artifact ${existing.artifactId}) has no resource receipt at ` +
@@ -1841,6 +1868,11 @@ async function agentDisable(options) {
 		console.log(`${productDisplayName}: Agent is not configured in ${store}; nothing to disable.`);
 		return;
 	}
+	const { agentDir } = agentHostDirs(options);
+	if (config.resourceReceipt) {
+		requireAgentProfile(store, agentDir);
+		checkReceiptProfile(config.resourceReceipt, agentDir);
+	}
 	const backup = captureAgentBackup(store, "disable", { config, resourcesDir: agentResourceBackupDir(store, config) });
 	const disabled = { ...config, enabled: false };
 	runtime.writeAgentConfig({ store, config: disabled });
@@ -1872,7 +1904,7 @@ async function agentDisable(options) {
 	} catch (error) {
 		error.message =
 			`${error.message}\nAgent is already DISABLED (pi launches the legacy path), but rolling back the resource ` +
-			`delta from ${config.resourceReceipt} failed: the registrations may still be in ${agentHostDirs(options).agentDir}. ` +
+			`delta from ${config.resourceReceipt} failed: the registrations may still be in ${agentDir}. ` +
 			`Retry with: node ${join(repoRoot, "scripts", "agent-update.mjs")} --store ${store} --agent-disable ` +
 			`(idempotent). Backup at ${backup.dir}.`;
 		throw error;
@@ -2103,11 +2135,13 @@ function assertActiveWritable(store) {
  * 3. gravação de `active.json`: se ela falhar, os ponteiros voltam, para não deixar `current` novo
  *    com metadata velha.
  */
-async function activateRelease(store, releaseDir, adoptLauncher, activationOptions = {}) {
+async function activateRelease(store, releaseDir, activationOptions) {
+	const { adoptLauncher } = activationOptions;
+	const { homeDir, agentDir } = agentHostDirs(activationOptions);
 	const metadata = assertActivatable(store, releaseDir);
 	// Par Pi+Agent preparado e validado ANTES de qualquer ponteiro: com o opt-in ligado, uma troca
 	// de release sem artefato correspondente deixaria `pi` sem runtime para carregar.
-	const agent = await prepareAgentPair(store, releaseDir, "Activation", { store, adoptLauncher, ...activationOptions });
+	const agent = await prepareAgentPair(store, releaseDir, "Activation", activationOptions);
 	const current = join(store, "current");
 	const previous = join(store, "previous");
 	const oldCurrent = linkTarget(current);
@@ -2148,10 +2182,9 @@ async function activateRelease(store, releaseDir, adoptLauncher, activationOptio
 		throw error;
 	}
 
-	// Só o store padrão é o Agent do usuário; um store de teste não toca o settings do Pi.
+	// Só registra no perfil padrão ou em um perfil selecionado explicitamente.
 	let syncFailure;
-	if (adoptLauncher && !(activationOptions.installRuntime && !agent)) {
-		const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".agent");
+	if (agentDir && !(activationOptions.installRuntime && !agent)) {
 		try {
 			// Com o Agent ligado, extensões, skills e temas são registrados pelo recibo de recursos, com
 			// backup/CAS e rollback. Os syncs legados escrevem `settings.extensions`/`settings.skills` sem
@@ -2167,13 +2200,13 @@ async function activateRelease(store, releaseDir, adoptLauncher, activationOptio
 				// <store>/extensions/megamind: sem atualizar os arquivos, o Megamind e as skills padrão ficam
 				// congelados na última ativação legada. Só o conteúdo de cópias existentes muda; settings não.
 				if (!(agent.artifact.manifest?.version >= 3)) {
-					syncAgentSkills({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir: homedir(), register: false });
+					syncAgentSkills({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir, register: false });
 					syncAgentExtensions({ sourceRoot: launcher.overlayRepo, store, agentDir, register: false });
 				}
 			} else {
-				syncAgentSkills({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir: homedir() });
+				syncAgentSkills({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir });
 				syncAgentExtensions({ sourceRoot: launcher.overlayRepo, store, agentDir });
-				syncAgentSetup({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir: homedir() });
+				syncAgentSetup({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir });
 			}
 		} catch (error) {
 			syncFailure = error;
@@ -2189,7 +2222,7 @@ async function activateRelease(store, releaseDir, adoptLauncher, activationOptio
 			agent: agentConfig ? agentActiveSummary(agentConfig) : undefined,
 			// O sync legado também instala `agent/` do checkout atual: numa release Pi reaproveitada, a origem
 			// da metadata dela é antiga e o aviso de "commits ahead" mentiria depois de atualizar.
-			...(agentConfig || (adoptLauncher && !syncFailure) ? agentSource(store, releaseDir) : {}),
+			...(agentConfig || (agentDir && !syncFailure) ? agentSource(store, releaseDir) : {}),
 			partialActivation: syncFailure ? true : undefined,
 			partialActivationReason: syncFailure ? (syncFailure.message ?? String(syncFailure)) : undefined,
 		});
@@ -2342,7 +2375,7 @@ async function promote(options) {
 	assertCurrentUnchanged(store, receipt.currentAtPrepare, { force: options.force });
 	requireVerified(releaseDir, metadata);
 	assertCurrentUnchanged(store, receipt.currentAtPrepare, { force: options.force });
-	await activateRelease(store, releaseDir, options.adoptLauncher);
+	await activateRelease(store, releaseDir, options);
 	writeStoreLayers(store, selection.optional);
 	// Do not prune here: a prepared binary may still be running external tests.
 	console.log(`${productDisplayName}: promoted prepared release ${id} without rebuilding (${metadata.treeDigest})`);
@@ -2404,7 +2437,7 @@ async function installArtifact(options) {
 		const temporary = `${identitiesFile}.tmp-${process.pid}`;
 		try { writeFileSync(temporary, `${JSON.stringify(identities, null, 2)}\n`); renameSync(temporary, identitiesFile); }
 		finally { rmSync(temporary, { force: true }); }
-		await activateRelease(options.store, release, options.adoptLauncher, { installRuntime: true, selection: selection.optional, createdWindowsLaunchers });
+		await activateRelease(options.store, release, { ...options, installRuntime: true, selection: selection.optional, createdWindowsLaunchers });
 	} catch (error) {
 		try { removeCreatedWindowsLaunchers(createdWindowsLaunchers); }
 		catch (restoreError) { error.message += `\nWindows launcher cleanup failed: ${restoreError.message}`; }
@@ -2426,7 +2459,8 @@ async function installArtifact(options) {
 		}
 		throw error;
 	}
-	console.log(`Agent: installed private artifact ${artifact.releaseId}; profile ${process.env.PI_CODING_AGENT_DIR || join(homedir(), ".agent")}`);
+	const { agentDir } = agentHostDirs(options);
+	console.log(`Agent: installed private artifact ${artifact.releaseId}; ${agentDir ? `profile ${agentDir}` : "no profile selected; registrations left alone"}`);
 }
 
 function readJsonFile(path) {
@@ -2820,12 +2854,13 @@ async function sanitizeUpdaterEnv(env = process.env) {
  * Só no store padrão (launcher adotado); `AGENT_WARM_START=0` desliga.
  */
 function warmStartCache(options) {
-	if (!options.adoptLauncher || process.env.AGENT_WARM_START === "0") return;
+	const { agentDir } = agentHostDirs(options);
+	if (!agentDir || !options.adoptLauncher || process.env.AGENT_WARM_START === "0") return;
 	const launcher = join(options.store, "bin", isWindows ? "pi-wrapper.cmd" : "pi-wrapper");
 	if (!existsSync(launcher)) return;
 	const started = Date.now();
 	const result = spawnSync(launcher, ["--offline", "--list-models"], {
-		cwd: homedir(), stdio: "ignore", timeout: 120_000, shell: isWindows, windowsHide: true,
+		cwd: homedir(), env: { ...process.env, PI_CODING_AGENT_DIR: agentDir }, stdio: "ignore", timeout: 120_000, shell: isWindows, windowsHide: true,
 	});
 	const seconds = ((Date.now() - started) / 1000).toFixed(1);
 	if (result.status === 0) console.log(`+ cache de abertura aquecido (${seconds}s)`);
@@ -2834,6 +2869,7 @@ function warmStartCache(options) {
 
 async function main() {
 	await sanitizeUpdaterEnv();
+	delete process.env.PI_CODING_AGENT_DIR;
 	const options = parseArgs(process.argv.slice(2));
 	// Somente leitura: não toma o lock, não exige geração do updater (só lê o que está no disco).
 	if (options.status) return overlayStatus(options.store);
@@ -2860,6 +2896,7 @@ async function main() {
 			const repo = downloaded?.repo ?? options.releaseRepo;
 			const baseUrl = downloaded ? downloaded.baseUrl : options.releaseBaseUrl;
 			const status = bootstrap(downloaded?.archive ?? resolve(options.installArtifact), ["--store", options.store,
+				...(options.profile ? ["--profile", options.profile] : []),
 				...(options.adoptLauncher ? ["--adopt-launcher"] : []), ...(tag ? ["--release-tag", tag, "--release-repo", repo] : []),
 				...(baseUrl ? ["--release-base-url", baseUrl] : []),
 			], downloaded?.assetId);
@@ -3153,7 +3190,7 @@ async function build(options, currentAtStart) {
 		// Entre o início da construção e agora se passaram muitos minutos. Se `current` mudou
 		// nesse intervalo, ativar aqui apagaria silenciosamente a release de outra pessoa.
 		if (!options.check) assertCurrentUnchanged(options.store, currentAtStart, { force: options.force });
-		const launcher = await activateRelease(options.store, releaseDir, options.adoptLauncher);
+		const launcher = await activateRelease(options.store, releaseDir, options);
 		activated = true;
 		// A seleção só é registrada depois de uma instalação real bem-sucedida: um gate que falhou
 		// não pode mudar o que o próximo `pi overlay-update` sem flags vai instalar.
