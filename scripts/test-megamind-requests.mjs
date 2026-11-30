@@ -2115,6 +2115,19 @@ try {
         assert.match((await gate(command))?.reason, /explicit intent/);
       }
       ok('each chained, piped or nested high-impact operation needs its own target authorization', () => {});
+      const workflows = join(v7Root, '.github', 'workflows');
+      mkdirSync(workflows, { recursive: true });
+      const workflow = join(workflows, 'deploy.yml');
+      writeFileSync(workflow, 'on:\n  push:\n    branches: [production]\n    tags: [v*]\njobs:\n  deploy:\n    environment: production\n');
+      for (const command of ["git commit -m 'deploy production; publish release'", 'git merge feature/release',
+        'git push origin main', 'git push origin HEAD:refs/heads/main']) assert.equal(await gate(command), undefined, command);
+      for (const command of ['git push origin HEAD:refs/heads/production', 'git push origin refs/tags/v1']) {
+        assert.match((await gate(command))?.reason, /explicit intent/);
+      }
+      writeFileSync(workflow, 'on: { push: { tags: [v*] } }\njobs: { deploy: { environment: production } }\n');
+      assert.equal(await gate('git push origin main'), undefined);
+      assert.match((await gate('git push origin tag v1'))?.reason, /explicit intent/);
+      ok('ordinary git is not D2; only workflows matching the pushed destination branch or tag count', () => {});
       symlinkSync(root, join(v7Root, 'outside'));
       assert.match((await gate("sh -c 'rm -f outside/config.json'")).reason, /outside the project worktree/);
       mkdirSync(join(root, 'nested-target'));
