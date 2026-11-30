@@ -1,4 +1,4 @@
-import { constants, chmodSync, copyFileSync, existsSync, lstatSync, linkSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { constants, chmodSync, copyFileSync, existsSync, lstatSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -7,11 +7,11 @@ import { fileURLToPath } from 'node:url';
 const info = p => { try { return lstatSync(p); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
 const within = (root, p) => p === root || p.startsWith(root + sep);
 
-export function migrateFromMark({ platform = process.platform, createSymlink = symlinkSync, dryRun = false, home = homedir(), store = process.env.AGENT_STORE || join(home, '.local/share/agent'), destination = process.env.PI_CODING_AGENT_DIR || join(home, '.agent') } = {}) {
+export function migrateFromMark({ platform = process.platform, createSymlink = symlinkSync, dryRun = false, includeCredentials = false, home = homedir(), store = process.env.AGENT_STORE || join(home, '.local/share/agent'), destination = process.env.PI_CODING_AGENT_DIR || join(home, '.agent') } = {}) {
   home = resolve(home); store = resolve(store); destination = resolve(destination);
   const source = join(home, '.pi/agent'), markStore = join(home, '.local/share/pi-overlay');
   if (within(source, destination) || within(destination, source)) throw new Error('Source and destination overlap');
-  const report = { dryRun, copied: [], alreadyExisted: [], skipped: [], manual: [] };
+  const report = { dryRun, includeCredentials, copied: [], alreadyExisted: [], skipped: [], manual: [], launchers: [] };
   const record = (kind, path, reason) => report[kind].push({ path, reason });
   // Never follow source or destination symlinks when copying profile data.
   function safeParents(path) {
@@ -35,22 +35,26 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
       record('copied', dst, 'copy missing file (private mode, preserved mtime)');
       if (!dryRun) {
         mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
-        const temp = `${dst}.migration-${process.pid}`;
-        copyFileSync(src, temp, constants.COPYFILE_EXCL);
-        try { chmodSync(temp, 0o600); utimesSync(temp, st.atime, st.mtime); linkSync(temp, dst); }
-        finally { unlinkSync(temp); }
+        // copyFileSync initially inherits the source mode; stage under a private directory.
+        const staging = mkdtempSync(join(dirname(dst), '.mark-migration-'));
+        const temp = join(staging, 'file');
+        try {
+          copyFileSync(src, temp, constants.COPYFILE_EXCL);
+          chmodSync(temp, 0o600);
+          utimesSync(temp, st.atime, st.mtime);
+          linkSync(temp, dst);
+        } finally { rmSync(staging, { recursive: true, force: true }); }
       }
     }
   }
-  // Never inspect or copy stored credentials or configs that can embed them.
+  // Opt in to copying credentials as opaque files; never load or report their values.
+  for (const name of ['auth.json', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations', 'secrets', 'models.json']) {
+    const path = join(source, name);
+    if (includeCredentials) copy(path, join(destination, name));
+    else if (info(path)) record('skipped', path, 'may contain credentials; requires --include-credentials');
+  }
   for (const [name, reason] of Object.entries({
-    'auth.json': 'stored provider credentials are not migrated',
-    'accounts.json': 'stored account credentials are not migrated',
-    'accounts-mirror.json': 'account mirror state is not migrated',
-    'accounts.rotations': 'account rotation journal can contain credentials',
-    secrets: 'stored secrets are not migrated',
     'mcp.json': 'MCP configuration can contain credentials; reconfigure manually',
-    'models.json': 'provider configuration can contain credentials; reconfigure manually',
     'models-store.json': 'cached model headers can contain credentials; refresh the catalog instead',
   })) {
     const path = join(source, name);
@@ -101,16 +105,28 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
       }
     }
   }
-  function backup(path) {
-    const base = info(path).isSymbolicLink() ? join(dirname(dirname(path)), "mark-migration-backups", basename(path)) : path;
+  function backup(path, adjacent = false) {
+    const st = info(path);
+    const base = st.isSymbolicLink() && !adjacent ? join(dirname(dirname(path)), 'mark-migration-backups', basename(path)) : path;
     let dst = `${base}.before-agent-migration`, n = 0;
     while (info(dst)) dst = `${base}.before-agent-migration-${++n}`;
     if (!dryRun) {
       mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
-      if (info(path).isSymbolicLink()) createSymlink(resolve(dirname(path), readlinkSync(path)), dst, platform === 'win32' ? 'junction' : undefined);
-      else { copyFileSync(path, dst, constants.COPYFILE_EXCL); chmodSync(dst, info(path).mode & 0o777); }
+      if (st.isSymbolicLink()) {
+        const target = readlinkSync(path);
+        createSymlink(adjacent ? target : resolve(dirname(path), target), dst, platform === 'win32' ? 'junction' : undefined);
+      } else { copyFileSync(path, dst, constants.COPYFILE_EXCL); chmodSync(dst, st.mode & 0o777); }
     }
     return dst;
+  }
+  function isMarkLauncherLink(path) {
+    try {
+      const target = realpathSync(path), root = realpathSync(markStore);
+      return target !== root && within(root, target) && info(target)?.isFile();
+    } catch (e) {
+      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(e.code)) return false;
+      throw e;
+    }
   }
   const shellQuote = s => "'" + s.replaceAll("'", "'\\''") + "'";
   const windowsProfile = destination === join(home, '.agent') ? '%USERPROFILE%\\.agent' : destination.replaceAll('%', '%%');
@@ -120,15 +136,32 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
   ] : [['pi', `#!/usr/bin/env bash\n# agent Mark migration forwarding wrapper\nexport PI_CODING_AGENT_DIR=${shellQuote(destination)}\nexec ${shellQuote(join(home, '.local/bin/agent'))} "$@"\n`]];
   for (const [name, forwarding] of wrappers) {
     const wrapper = join(home, '.local/bin', name);
-    if (info(wrapper)?.isFile()) {
-      const content = readFileSync(wrapper, 'utf8');
-      if (content === forwarding || (/(?:exec\s+.*agent|agent\.cmd)/.test(content) && !/pi-overlay|mark-ii/.test(content))) record('alreadyExisted', wrapper, 'already forwards to Agent');
-      else if (/pi-overlay|mark-ii/.test(content) && !existsSync(join(home, platform === 'win32' ? '.local/bin/agent.cmd' : '.local/bin/agent'))) record('manual', wrapper, 'Agent command missing; install Agent before replacing pi');
-      else if (/pi-overlay|mark-ii/.test(content)) {
-        const saved = backup(wrapper); record('copied', wrapper, `forward to Agent; backup: ${saved}`);
-        if (!dryRun) { const temp = `${wrapper}.migration-${process.pid}`; writeFileSync(temp, forwarding, { flag: 'wx', mode: 0o755 }); renameSync(temp, wrapper); }
-      } else record('skipped', wrapper, 'unrecognized wrapper; preserved');
-    } else record('skipped', wrapper, 'missing or not a regular wrapper; preserved');
+    const st = info(wrapper);
+    const content = st?.isFile() ? readFileSync(wrapper, 'utf8') : '';
+    const mark = /pi-overlay|mark-ii/.test(content) || (platform !== 'win32' && st?.isSymbolicLink() && isMarkLauncherLink(wrapper));
+    const launcher = (status, kind, reason) => {
+      report.launchers.push({ path: wrapper, status, reason });
+      record(kind, wrapper, reason);
+    };
+    if (content === forwarding || (!mark && /(?:exec\s+.*agent|agent\.cmd)/.test(content))) {
+      launcher('already-forwarding', 'alreadyExisted', 'already forwards to Agent');
+    } else if (!mark) {
+      launcher('skipped', 'skipped', 'missing or unrecognized launcher; preserved');
+    } else if (!existsSync(join(home, platform === 'win32' ? '.local/bin/agent.cmd' : '.local/bin/agent'))) {
+      launcher('blocked', 'manual', 'Agent command missing; install Agent before replacing pi');
+    } else {
+      const saved = backup(wrapper, true);
+      if (!dryRun) {
+        const staging = mkdtempSync(join(dirname(wrapper), '.mark-migration-'));
+        const temp = join(staging, name);
+        try {
+          writeFileSync(temp, forwarding, { flag: 'wx', mode: 0o755 });
+          renameSync(temp, wrapper);
+        } finally { rmSync(staging, { recursive: true, force: true }); }
+      }
+      report.launchers.push({ path: wrapper, status: dryRun ? 'planned' : 'converted', backup: saved });
+      record('copied', wrapper, `forward to Agent; backup: ${saved}`);
+    }
   }
   const skills = join(home, '.agents/skills');
   safeParents(dirname(skills));

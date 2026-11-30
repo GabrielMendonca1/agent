@@ -3,8 +3,12 @@ import { parseArgs } from 'node:util';
 import { migrateFromMark } from './lib/mark-migration.mjs';
 
 try {
-  const { values } = parseArgs({ options: { 'dry-run': { type: 'boolean' }, json: { type: 'boolean' } } });
-  const report = migrateFromMark({ dryRun: values['dry-run'] });
+  const { values } = parseArgs({ options: {
+    'dry-run': { type: 'boolean' },
+    'include-credentials': { type: 'boolean' },
+    json: { type: 'boolean' },
+  } });
+  const report = migrateFromMark({ dryRun: values['dry-run'], includeCredentials: values['include-credentials'] });
   if (values.json) console.log(JSON.stringify(report, null, 2));
   else {
     console.log(report.dryRun ? 'Mark → Agent (dry-run; no profile changes)' : 'Mark → Agent');

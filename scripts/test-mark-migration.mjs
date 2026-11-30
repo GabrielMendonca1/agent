@@ -86,6 +86,21 @@ try {
     assert.ok(!existsSync(join(dest, name)), `must not migrate ${name}`);
   }
   put(join(dest, 'accounts.json'), 'Agent account preserved');
+  const beforeOptIn = snapshot(home);
+  const optInDry = run('--include-credentials', '--dry-run');
+  assert.deepEqual(snapshot(home), beforeOptIn);
+  const optIn = run('--include-credentials');
+  for (const name of ['auth.json', 'accounts-mirror.json', 'accounts.rotations/one', 'secrets/key', 'models.json']) {
+    for (const report of [optInDry, optIn]) assert.ok(report.copied.some(e => e.path === join(dest, name)), name);
+    assert.equal(readFileSync(join(dest, name), 'utf8'), 'SECRET_VALUE');
+    assert.equal(statSync(join(dest, name)).mode & 0o777, 0o600);
+  }
+  assert.ok(optIn.alreadyExisted.some(e => e.path === join(dest, 'accounts.json')));
+  for (const name of ['mcp.json', 'models-store.json']) {
+    assert.ok(optIn.skipped.some(e => e.path === join(source, name)), name);
+    assert.ok(!existsSync(join(dest, name)), name);
+  }
+  assert.deepEqual(snapshot(source), origin, 'opt-in must preserve Mark credentials');
   assert.deepEqual(JSON.parse(readFileSync(join(dest, 'settings.json'))), { defaultModel: 'agent-model', extensions: ['receipt'], skills: ['receipt'], defaultProvider: 'mark-provider', theme: 'dark' });
   assert.equal(realpathSync(join(links, 'megamind')), realpathSync(join(a, 'megamind')));
   writeAgentConfig({ store, config: config(idB) });
@@ -101,6 +116,35 @@ try {
   for (const name of personalResources) assert.ok(repeated.alreadyExisted.some(e => e.path === join(dest, name)), name);
   assert.deepEqual(snapshot(home), after);
   assert.equal(readFileSync(join(dest, 'accounts.json'), 'utf8'), 'Agent account preserved');
+  // Mark on macOS installs pi as a symlink to the active overlay release.
+  const pi = join(home, '.local/bin/pi'), markPi = join(home, '.local/share/pi-overlay/releases/demo/bin/pi');
+  const relativeMarkPi = '../share/pi-overlay/current/bin/pi';
+  put(markPi, '#!/bin/bash\nprintf "Mark\\n"\n');
+  chmodSync(markPi, 0o755);
+  symlinkSync('releases/demo', join(home, '.local/share/pi-overlay/current'));
+  put(join(home, '.local/bin/agent'), '#!/bin/bash\nprintf "Agent %s %s\\n" "$1" "$PI_CODING_AGENT_DIR"\n');
+  rmSync(pi);
+  // A link lexically in pi-overlay but resolving outside it is not a Mark launcher.
+  symlinkSync(join(home, '.local/bin/agent'), join(dirname(markPi), 'unrelated'));
+  symlinkSync('../share/pi-overlay/current/bin/unrelated', pi);
+  const beforeUnrelated = snapshot(home);
+  assert.equal(run().launchers[0].status, 'skipped');
+  assert.deepEqual(snapshot(home), beforeUnrelated);
+  rmSync(pi);
+  symlinkSync(relativeMarkPi, pi);
+  const beforeSymlinkMigration = snapshot(home);
+  const plannedLauncher = run('--dry-run').launchers[0];
+  assert.equal(plannedLauncher.status, 'planned');
+  assert.deepEqual(snapshot(home), beforeSymlinkMigration);
+  const converted = run().launchers[0];
+  assert.deepEqual(converted, { path: pi, status: 'converted', backup: `${pi}.before-agent-migration-1` });
+  assert.ok(lstatSync(pi).isFile());
+  assert.equal(readlinkSync(converted.backup), relativeMarkPi);
+  assert.equal(realpathSync(converted.backup), realpathSync(markPi));
+  const version = spawnSync(pi, ['--version'], { env: { ...env, PI_CODING_AGENT_DIR: '/wrong-profile' }, encoding: 'utf8' });
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout, `Agent --version ${dest}\n`);
+  assert.equal(run().launchers[0].status, 'already-forwarding');
   // Both a redirected root and project directory must skip durable publication with a pending item.
   const planned = dry.copied.find(e => e.path.endsWith('_12345678-1234-4234-8234-123456789abc.jsonl')).path;
   rmSync(planned);
@@ -120,8 +164,10 @@ try {
     rmSync(redirected);
   }
   // A destination symlink must never redirect credentials outside the fixture profile.
+  rmSync(join(dest, 'auth.json'));
   symlinkSync(join(root, 'outside'), join(dest, 'auth.json'));
-  assert.ok(!run().copied.some(e => e.path === join(dest, 'auth.json'))); assert.ok(!existsSync(join(root, 'outside')));
+  assert.ok(run('--include-credentials').alreadyExisted.some(e => e.path === join(dest, 'auth.json')));
+  assert.ok(!existsSync(join(root, 'outside')));
   // Simulate the Windows branch without touching the host profile or requiring symlink privileges.
   const winHome = join(root, 'win-home'), winStore = join(winHome, '.local/share/agent');
   put(join(winHome, '.local/bin/agent.cmd'), '@echo off');
