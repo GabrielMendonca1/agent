@@ -2116,26 +2116,63 @@ try {
       ok('Task mutations reject data turns and accept an attested member of this tenant', () => assert.equal(mutations.length, 1));
       writeFileSync(join(v7Root, 'deploy'), '#!/bin/sh\nprintf "%s" "$1" > fixture-stage\n', { mode: 0o700 });
       assert.equal(await gate('./deploy staging'), undefined);
+      assert.match((await gate('kubectl apply -f staging -f production'))?.reason, /explicit intent/);
+      assert.equal(await gate('kubectl apply -f staging --filename=staging staging'), undefined);
+      assert.match((await gate('kubectl --context production apply -f staging'))?.reason, /explicit intent/);
+      ok('D2 checks all positional and flag targets, not just the first match', () => {});
+      for (const target of ['$TARGET', '$(printf production)', '`printf production`', 'prod-*']) {
+        assert.match((await gate(`kubectl apply -f ${target}`))?.reason, /explicit intent/);
+      }
+      assert.equal(await gate('npm test && echo "$HOME"'), undefined);
+      ok('D2 expansion blocks remote delegation without blocking opaque ordinary commands', () => {});
       assert.match((await gate('./deploy production')).reason, /explicit intent/);
       for (const command of ['./deploy staging && ./deploy production', './deploy staging; kubectl apply -f production',
         './deploy staging | ./deploy production', "./deploy staging && bash -c './deploy production'"]) {
         assert.match((await gate(command))?.reason, /explicit intent/);
       }
       ok('each chained, piped or nested high-impact operation needs its own target authorization', () => {});
+      const git = (...args) => execFileSync('git', ['-C', v7Root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8' }).trim();
+      git('symbolic-ref', 'HEAD', 'refs/heads/main');
+      git('remote', 'set-url', 'origin', 'https://example.org/team/v7.git');
+      writeFileSync(join(v7Root, 'README.md'), 'base');
+      git('add', 'README.md'); git('commit', '-qm', 'baseline');
+      git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
       const workflows = join(v7Root, '.github', 'workflows');
       mkdirSync(workflows, { recursive: true });
       const workflow = join(workflows, 'deploy.yml');
-      writeFileSync(workflow, 'on:\n  push:\n    branches: [production]\n    tags: [v*]\njobs:\n  deploy:\n    environment: production\n');
+      writeFileSync(workflow, 'on:\n  push:\n    branches: [production, new-production]\n    tags: [v*]\n    paths: [src/**]\njobs:\n  deploy:\n    environment: production\n');
+      git('add', '.github'); git('commit', '-qm', 'workflow');
+      git('update-ref', 'refs/remotes/origin/production', 'HEAD');
+      git('switch', '-qc', 'docs');
+      writeFileSync(join(v7Root, 'README.md'), 'docs only');
+      git('add', 'README.md'); git('commit', '-qm', 'docs');
+      assert.equal(await gate('git push origin docs:refs/heads/production'), undefined);
+      assert.equal(await gate('git push origin docs:refs/heads/new-production'), undefined);
+      git('switch', '-qc', 'worker');
+      mkdirSync(join(v7Root, 'src'));
+      writeFileSync(join(v7Root, 'src', 'app.txt'), 'app change');
+      git('add', 'src'); git('commit', '-qm', 'app');
+      git('tag', 'v1');
+      git('switch', '-q', 'main');
+      writeFileSync(workflow, 'on: workflow_dispatch\njobs: {}\n');
       for (const command of ["git commit -m 'deploy production; publish release'", 'git merge feature/release',
-        'git push origin main', 'git push origin HEAD:refs/heads/main']) assert.equal(await gate(command), undefined, command);
-      for (const command of ['git push origin HEAD:refs/heads/production', 'git push origin refs/tags/v1']) {
+        'git push origin main', 'git push origin worker:refs/heads/preview']) assert.equal(await gate(command), undefined, command);
+      for (const command of ['git push origin worker:refs/heads/production', 'git push origin worker:refs/heads/new-production', 'git push origin tag v1']) {
         assert.match((await gate(command))?.reason, /explicit intent/);
       }
-      writeFileSync(workflow, 'on: { push: { tags: [v*] } }\njobs: { deploy: { environment: production } }\n');
-      assert.equal(await gate('git push origin main'), undefined);
-      assert.match((await gate('git push origin tag v1'))?.reason, /explicit intent/);
-      ok('ordinary git is not D2; only workflows matching the pushed destination branch or tag count', () => {});
+      git('switch', '-qf', 'worker');
+      writeFileSync(workflow, 'on: { push: { branches: [production], paths-ignore: ["**.md"] } }\njobs: { deploy: { environment: production } }\n');
+      git('add', '.github'); git('commit', '-qm', 'ignore docs');
+      git('update-ref', 'refs/remotes/origin/production', 'HEAD');
+      writeFileSync(join(v7Root, 'README.md'), 'another docs change');
+      git('add', 'README.md'); git('commit', '-qm', 'more docs');
+      assert.equal(await gate('git push origin HEAD:refs/heads/production'), undefined);
+      ok('Git filters the committed source by destination ref and changed paths, not the checkout', () => {});
       symlinkSync(root, join(v7Root, 'outside'));
+      assert.match((await gate('cd missing; rm -f outside/config.json'))?.reason, /outside the project worktree/);
+      assert.equal(await gate('cd missing; rm -f fixture-stage'), undefined);
+      ok('failed cd leaves destructive checks in the original cwd', () => {});
       assert.match((await gate("sh -c 'rm -f outside/config.json'")).reason, /outside the project worktree/);
       mkdirSync(join(root, 'nested-target'));
       symlinkSync(join(root, 'nested-target'), join(v7Root, 'pivot'));
@@ -2150,6 +2187,14 @@ try {
       await input({ source: 'interactive', text: '  Ask Ana to check staging.  ' }, ctx);
       await before({ messageType: 'user' }, ctx);
       await input({ source: 'extension', text: 'dummy injected command' }, ctx);
+      await input({ source: 'rpc', text: 'Follow-up as typed', streamingBehavior: 'followUp' }, ctx);
+      assert.match((await gate('kubectl apply -f "$TARGET"'))?.reason, /explicit intent/);
+      await input({ source: 'rpc', text: 'Deploy staging.' }, ctx);
+      assert.equal(await gate('kubectl apply -f "$TARGET"'), undefined);
+      ok('only a local D2 instruction can authorize an opaque D2 target', () => {});
+      await worker.handlers.get('agent_settled')({}, ctx);
+      await input({ source: 'interactive', text: '  Ask Ana to check staging.  ' }, ctx);
+      await before({ messageType: 'user' }, ctx);
       await input({ source: 'rpc', text: 'Follow-up as typed', streamingBehavior: 'followUp' }, ctx);
       await worker.send({ to: '@ana', body: 'Review', include_user_request: true });
       const count = sends.length;

@@ -5,3 +5,5 @@ Pi opts into v7 on an eligible-routing hub. The Agent stages inbox batches local
 `human_prompt` captures verbatim text and images from Pi `input` events with source `interactive` or `rpc` (never `extension`), per session through `agent_settled`; the model can only select the captured Parts with `include_user_request`.
 
 For cross-room work, the local operator may register additional absolute roots in `MEGAMIND_WORKTREES` (a JSON object keyed by `arca` / `omni`, each containing an array of paths). Agent verifies Git remotes locally and refuses ambiguous bindings; paths are not sent to the hub.
+
+The gate guards against model mistakes and untrusted content, not as a sandbox; it fails closed only for opacity in D2-class operations.

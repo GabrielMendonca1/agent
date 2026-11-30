@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
 
@@ -53,85 +53,86 @@ function inside(root: string, path: string | undefined): path is string {
 }
 
 const SHELL = /^(?:ba|da|z|k|fi)?sh$/u;
-const GIT_COMMANDS = new Set(["add", "branch", "checkout", "cherry-pick", "commit", "diff", "fetch", "log", "merge", "pull", "push", "rebase", "reset", "restore", "rev-parse", "rm", "show", "status", "switch", "clean"]);
-const OPAQUE = /^(?:eval|source|\.|exec|xargs|sudo|su|ssh|find|python[\d.]*|node|ruby|perl|deno|bun|make|just|task)$/u;
 const DELETE = /^(?:rm|rmdir|unlink|shred|mv|truncate|dd|rsync|tee|cp|install|chmod|chown)$/u;
-const SAFE_COMMAND = /^(?:git|gh|printf|echo|true|false|test|\[|pwd|ls|cat|head|tail|sed|awk|grep|rg|wc|sort|uniq|diff|cut|tr|stat|readlink|basename|dirname|mkdir|touch|ln|npm|pnpm|yarn|docker|podman|kubectl|vercel|fly|helm|terraform|tofu|psql|mysql|mongosh)$/u;
-const SAFE_TOOLS = /^(?:read|grep|find|ls|write|edit|bash|megamind_\w+|peers_list|skill|tool_search|tool_clear)$/u;
-
-// Deliberately reject shell constructs whose effects cannot be inspected. Never
-// execute a command (including expansion) to decide whether it may run.
-function inspect(command: string, dir: string, root: string, depth = 0): { outside?: boolean; opaque?: boolean; effects: string[] } {
-  const result: ReturnType<typeof inspect> = { effects: [] };
+type Operation = { effect: string; targets?: string[] };
+type Inspection = { outside?: boolean; effects: Operation[] };
+// Keep substitutions together where possible, but do not expand anything.
+const TOKEN = /"[^"\n]*"|'[^']*'|\$\([^)]*\)|`[^`]*`|&&|\|\||>>|[;|&()<>\n]|[^\s"';|&()<>`]+/gu;
+const expands = (word: string) => !word.startsWith("'") && (word.startsWith('"') ? /[`$\\]/u : /[`$*?\\{}\[\]]/u).test(word);
+function inspect(command: string, dir: string, root: string, depth = 0): Inspection {
+  const result: Inspection = { effects: [] };
   if (!command) return result;
-  if (depth > 5) return { ...result, opaque: true };
-  const tokens = command.match(/"[^"]*"|'[^']*'|&&|\|\||>>|[;|&()<>\n]|[^\s"';|&()<>]+/gu) ?? [];
-  if (tokens.join("").replace(/\s/gu, "") !== command.replace(/\s/gu, "") || tokens.some(token => !token.startsWith("'") && (token.startsWith('"') ? /[`$\\]/u : /[`$*?\\{}]|^<$/u).test(token))) return { ...result, opaque: true };
+  if (depth > 8) return { effects: effects(command).map(effect => ({ effect })), outside: /\b(?:rm|unlink|truncate)\b/u.test(command) };
+  const tokens = command.match(TOKEN) ?? [];
+  const incomplete = tokens.join("").replace(/\s/gu, "") !== command.replace(/\s/gu, "");
   const pathOf = (arg: string) => canonical(arg === "~" ? homedir() : arg.replace(/^~\//u, `${homedir()}/`), dir);
   const check = (args: string[]) => { if (args.some(arg => !inside(root, pathOf(arg)))) result.outside = true; };
   let words: string[] = [];
-  const run = () => {
+  const run = (separator?: string) => {
     const raw = words; words = [];
     const argv = raw.map(word => word.replace(/^(?:"(.*)"|'(.*)')$/su, (_, a, b) => a ?? b));
-    while (argv[0] === "command" || argv[0] === "env" || /^\w+=/u.test(argv[0] ?? "")) {
-      if (/^(?:GIT_|PATH=|BASH_ENV=|ENV=)/u.test(argv[0]!)) result.opaque = true;
-      argv.shift();
-    }
+    while (argv[0] === "command" || argv[0] === "env" || /^\w+=/u.test(argv[0] ?? "")) argv.shift();
     const [prog = "", ...args] = argv;
     const bin = prog.split("/").at(-1) ?? "";
-    if (bin === "cd" || bin === "pushd") { const dest = pathOf(args[0] || "~"); if (!inside(root, dest)) result.outside = true; if (dest) dir = dest; return; }
-    if (bin === "popd") { result.opaque = true; return; }
-    if (prog && !inside(root, dir)) result.outside = true;
-    if (bin !== "git" && !SHELL.test(bin) && effects([bin, ...args].join(" ")).length) result.effects.push([bin, ...args].join(" "));
+    const opaque = incomplete || raw.some(expands);
+    if (bin === "cd" || bin === "pushd") {
+      const dest = !opaque && pathOf(args[0] || "~");
+      let exists = false;
+      try { exists = !!dest && !!statSync(dest, { throwIfNoEntry: false })?.isDirectory(); } catch { /* preserve cwd */ }
+      // A failed cd must not change the cwd of a later `;` command.
+      if (dest && exists && separator !== "|") dir = dest;
+      if (opaque && /\b(?:rm|rmdir|unlink|shred|mv|truncate|dd|rsync|tee|cp|install|chmod|chown|reset|clean)\b/u.test(command)) result.outside = true;
+      return;
+    }
     if (SHELL.test(bin)) {
       const at = args.findIndex(arg => /^-[a-z]*c[a-z]*$/iu.test(arg));
       if (at >= 0 && args[at + 1] !== undefined) {
         const nested = inspect(args[at + 1]!, dir, root, depth + 1);
-        result.effects.push(...nested.effects);
+        result.effects.push(...nested.effects.map(op => opaque ? { effect: op.effect } : op));
         if (nested.outside) result.outside = true;
-        if (nested.opaque) result.opaque = true;
-      } else result.opaque = true;
+      }
+      return;
     }
-    if (prog.startsWith("./") && effects(bin).length && depth < 5) {
-      try {
-        const path = pathOf(prog);
-        if (!inside(root, path) || statSync(path).size > 32 * 1024) throw new Error();
-        const source = readFileSync(path, "utf8");
-        if (!/^#!\s*(?:\/usr)?\/bin\/(?:ba)?sh\b/u.test(source) || args.some(arg => !/^[a-z0-9_.:/-]+$/iu.test(arg))) throw new Error();
-        const body = source.replace(/^[ \t]*#[^\n]*$/gmu, "").replace(/\$([1-9])\b/gu, (_, n) => args[Number(n) - 1] ?? "");
-        const script = inspect(body, dir, root, depth + 1);
-        if (script.opaque) result.opaque = true;
-        if (script.outside) result.outside = true;
-        result.effects.push(...script.effects);
-      } catch { result.opaque = true; }
-    } else if (prog && !SAFE_COMMAND.test(bin) && !SHELL.test(bin) && !DELETE.test(bin) || OPAQUE.test(bin)
-      || (prog.includes("/") && !/^(?:\/usr(?:\/local)?\/bin|\/bin)\/[^/]+$/u.test(prog))) result.opaque = true;
-    if (/^(?:sed|awk|gh|npm|pnpm|yarn|docker|podman)$/u.test(bin) && /(?:--exec|--config|--filter|--ext-diff|--upload-pack|-i\b|--in-place|shell|plugin|alias|config|lifecycle|container run)/u.test(args.join(" "))) result.opaque = true;
-    if (bin === "awk" || bin === "sed" && args.some(arg => /(?:^|;)\s*(?:e|w)\s/u.test(arg))) result.opaque = true;
+    if (bin !== "git") {
+      const operations = classify(bin, args, opaque);
+      if (prog.startsWith("./") && operations.length && !opaque) {
+        try {
+          const path = pathOf(prog);
+          if (!inside(root, path) || statSync(path).size > 32 * 1024) throw new Error();
+          const source = readFileSync(path, "utf8");
+          if (!/^#!\s*(?:\/usr)?\/bin\/(?:ba)?sh\b/u.test(source) || args.some(arg => !/^[a-z0-9_.:/-]+$/iu.test(arg))) throw new Error();
+          const body = source.replace(/^[ \t]*#[^\n]*$/gmu, "").replace(/\$([1-9])\b/gu, (_, n) => args[Number(n) - 1] ?? "");
+          const script = inspect(body, dir, root, depth + 1);
+          result.effects.push(...script.effects);
+          if (script.outside) result.outside = true;
+        } catch { for (const op of operations) delete op.targets; }
+      }
+      result.effects.push(...operations);
+    }
     if (/^(?:ln|mkdir|touch)$/u.test(bin) && args.length) check(args.slice(-1));
-    if (DELETE.test(bin)) check(args.filter(arg => !arg.startsWith("-")));
+    if (DELETE.test(bin)) {
+      if (opaque || !inside(root, dir)) result.outside = true;
+      check(args.filter(arg => !arg.startsWith("-")));
+    }
     if (bin === "git") {
       const locations = args.flatMap((arg, i) => ["-C", "--git-dir", "--work-tree"].includes(arg) ? [args[i + 1] ?? ""]
         : /^(?:--git-dir=|--work-tree=|-C.)/u.test(arg) ? [arg.replace(/^(?:--git-dir=|--work-tree=|-C)/u, "")] : []);
       let idx = 0;
       while (args[idx] === "-C" && args[idx + 1]) idx += 2;
       const sub = args[idx];
-      if (!sub || !GIT_COMMANDS.has(sub)) result.opaque = true;
-      if (locations.length > 1 || args.some(arg => /^(?:--git-dir|--work-tree)/u.test(arg))) result.opaque = true;
       if (sub && /^(?:add|clean|reset|checkout|restore|rm)$/u.test(sub)) check([dir, ...locations, ...args.slice(idx + 1).filter(arg => arg.includes("/") && !arg.startsWith("-"))]);
-      if (args.includes("-c") || args.includes("--config-env")) result.opaque = true;
-      if (sub === "push") { const dest = locations[0] ? pathOf(locations[0]) : dir; if (dest) inspectPush(dest, args.slice(idx + 1), result, depth); else result.outside = true; }
+      if (sub === "push") {
+        const dest = locations[0] ? pathOf(locations[0]) : dir;
+        if (dest) inspectPush(dest, args.slice(idx + 1), result, depth, opaque);
+      }
     }
-    if (/^(?:npm|pnpm|yarn|bun)$/u.test(bin) && !args.includes("publish")) result.opaque = true;
-    if (bin === "gh" && !/^(?:pr (?:create|merge|view|list|checks|diff|review)|release (?:view|list|create|upload)|workflow (?:view|list|run))(?: |$)/u.test(args.join(" "))) result.opaque = true;
-    if (/^(?:docker|podman)$/u.test(bin) && args[0] !== "push") result.opaque = true;
   };
   for (let i = 0; i < tokens.length; i++) {
     const word = tokens[i]!;
-    if (/^(?:[;&|()\n]|&&|\|\|)$/u.test(word)) { run(); if (word === "(" || word === ")" || word === "|") result.opaque = true; }
+    if (/^(?:[;&|()\n]|&&|\|\|)$/u.test(word)) { run(word); }
     else if (/^>{1,2}$/u.test(word)) {
       const dest = tokens[++i]?.replace(/^["']|["']$/gu, "");
-      if (dest && dest !== "/dev/null") check([dest]);
+      if (dest && dest !== "/dev/null") { if (expands(tokens[i]!)) result.outside = true; check([dest]); }
     } else words.push(word);
   }
   run();
@@ -151,115 +152,172 @@ function parseWorkflow(contents: string): unknown {
   return yaml.parse(contents, { maxAliasCount: 0 });
 }
 
-function inspectPush(dir: string, args: string[], result: ReturnType<typeof inspect>, depth: number): void {
-  // Check the local hook and only workflows that can run for the pushed refs.
-  if (args.includes("--dry-run")) return;
-  let root = dir;
-  try {
-    while (dirname(root) !== root && !statSync(resolve(root, ".git"), { throwIfNoEntry: false })) root = dirname(root);
-    const hook = resolve(root, ".git/hooks/pre-push");
-    if (!args.includes("--no-verify") && statSync(hook, { throwIfNoEntry: false })) {
-      const content = readFileSync(hook, "utf8");
-      if (!inside(root, canonical(hook)) || content.length > 32 * 1024 || !/^#!\s*(?:\/usr)?\/bin\/(?:ba)?sh\b/u.test(content)) result.opaque = true;
-      else {
-        const code = content.replace(/^[ \t]*#[^\n]*$/gmu, "");
-        const scan = inspect(code, dir, root, depth + 1);
-        if (scan.opaque) result.opaque = true;
-        if (scan.outside) result.outside = true;
-        result.effects.push(...scan.effects);
-      }
-    }
-    const workflows = resolve(root, ".github/workflows");
-    if (!statSync(workflows, { throwIfNoEntry: false })) return;
-    const refs = pushRefs(dir, args);
-    for (const name of readdirSync(workflows)) {
-      if (!/\.ya?ml$/iu.test(name)) continue;
-      const path = resolve(workflows, name);
-      if (!inside(root, canonical(path)) || statSync(path).size > 256 * 1024) { result.opaque = true; continue; }
-      const contents = readFileSync(path, "utf8");
-      const workflow = parseWorkflow(contents);
-      if (workflow && typeof workflow === "object" && matchesPush(Reflect.get(workflow, "on"), refs)) {
-        const jobs = Reflect.get(workflow, "jobs");
-        if (jobs && typeof jobs === "object") for (const [job, spec] of Object.entries(jobs)) {
-          const operation = `${job} ${JSON.stringify(spec)}`;
-          if (effects(operation).length) result.effects.push(operation);
-        }
-      }
-    }
-  } catch { result.opaque = true; }
+function gitRead(dir: string, ...args: string[]): string | undefined {
+  try { return execFileSync("git", args, { cwd: dir, encoding: "utf8", timeout: 1000,
+    maxBuffer: 2 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); }
+  catch { return undefined; }
 }
 
-// Undefined means an implicit ref cannot be proven locally; do not assume it
-// misses a workflow. Explicit destinations are independent of the source ref.
-type PushRef = { kind: "branches" | "tags"; name?: string };
-function pushRefs(cwd: string, args: string[]): PushRef[] | undefined {
-  if (args.includes("--delete") || args.includes("-d")) return [];
-  const config = (...args: string[]) => {
-    try { return execFileSync("git", args, { cwd, encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"] }).trim(); }
-    catch { return ""; }
-  };
-  if (args.some(arg => arg === "--repo" || arg.startsWith("--repo=") || arg === "--mirror" || arg === "--follow-tags")
-    || config("config", "--bool", "push.followTags") === "true") return undefined;
-  const pos = args.filter(arg => !arg.startsWith("-"));
+function inspectPush(dir: string, args: string[], result: Inspection, depth: number, opaque: boolean): void {
+  if (args.includes("--dry-run")) return;
+  const read = (...args: string[]) => gitRead(dir, ...args);
+  // Hooks are local effects, not part of the pushed workflow tree.
+  const hook = read("rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push")?.trim();
+  if (hook && !args.includes("--no-verify")) try {
+    const info = statSync(hook, { throwIfNoEntry: false });
+    if (info?.isFile() && info.size <= 256 * 1024) {
+      const code = readFileSync(hook, "utf8");
+      const scan = inspect(code.replace(/^[ \t]*#[^\n]*$/gmu, ""), dir, dir, depth + 1);
+      result.effects.push(...scan.effects);
+      if (scan.outside) result.outside = true;
+    }
+  } catch { /* unreadable non-workflow hook does not classify the push */ }
+  const { remote, refs } = pushRefs(read, args, opaque);
+  for (const ref of refs) {
+    const sha = read("rev-parse", "--verify", "--end-of-options", `${ref.source}^{commit}`)?.trim();
+    if (!sha || !/^[a-f0-9]{40,64}$/u.test(sha)) continue; // an unresolved source cannot be pushed
+    const names = read("ls-tree", "-r", "--name-only", "-z", sha, "--", ".github/workflows")?.split("\0") ?? [];
+    for (const path of names) {
+      if (!/\.ya?ml$/iu.test(path)) continue;
+      const contents = read("show", `${sha}:${path}`);
+      if (!contents) continue;
+      let workflow: unknown;
+      try { workflow = parseWorkflow(contents); } catch {
+        // An invalid workflow cannot run. Do not infer triggers from its prose.
+        continue;
+      }
+      if (!workflow || typeof workflow !== "object") continue;
+      const trigger = Reflect.get(workflow, "on");
+      if (!matchesPush(trigger, ref)) continue;
+      const filter = trigger && typeof trigger === "object" ? Reflect.get(trigger, "push") : undefined;
+      let unknownPaths = false;
+      if (ref.kind !== "tags" && filter && (filter.paths || filter["paths-ignore"])) {
+        const changed = changedPaths(read, remote, ref.name, sha);
+        unknownPaths = changed === undefined;
+        if (changed && !changed.some(path => matchesPatterns(path, filter.paths ?? filter["paths-ignore"], !filter.paths))) continue;
+      }
+      const jobs = Reflect.get(workflow, "jobs");
+      if (jobs && typeof jobs === "object") for (const [id, job] of Object.entries(jobs)) {
+        if (!job || typeof job !== "object") continue;
+        const env = typeof job.environment === "string" ? job.environment : job.environment?.name;
+        const steps = Array.isArray(job.steps) ? job.steps : [];
+        const ops = steps.flatMap(step => typeof step?.run === "string" ? inspect(step.run, dir, dir, depth + 1).effects : []);
+        const hints = effects([id, job.name, job.uses, ...steps.flatMap(step => [step?.name, step?.uses])].join(" "));
+        for (const effect of hints) if (!ops.some(op => op.effect === effect)) ops.push({ effect, targets: typeof env === "string" && !expands(env) ? [env] : undefined });
+        result.effects.push(...ops.map(op => opaque || unknownPaths || !ref.name ? { effect: op.effect } : op));
+      }
+    }
+  }
+}
+
+type PushRef = { kind: "branches" | "tags"; name?: string; source: string };
+type GitRead = (...args: string[]) => string | undefined;
+function pushRefs(read: GitRead, args: string[], opaque: boolean): { remote: string; refs: PushRef[] } {
+  const config = (...args: string[]) => read(...args)?.trim() ?? "";
+  const pos: string[] = [];
+  let remoteOption = "";
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--repo") remoteOption = args[++i] ?? "";
+    else if (arg.startsWith("--repo=")) remoteOption = arg.slice(7);
+    else if (arg === "-o" || arg === "--push-option" || arg === "--receive-pack" || arg === "--exec") i++;
+    else if (!arg.startsWith("-")) pos.push(arg);
+  }
+  const branch = config("symbolic-ref", "--quiet", "--short", "HEAD");
+  const remote = remoteOption || pos.shift() || (branch && config("config", `branch.${branch}.pushRemote`))
+    || config("config", "remote.pushDefault") || (branch && config("config", `branch.${branch}.remote`)) || "origin";
   const refs: PushRef[] = [];
-  if (args.includes("--tags")) refs.push({ kind: "tags" });
-  if (args.includes("--all") || args.includes("--branches")) refs.push({ kind: "branches" });
-  if (!pos.slice(1).length && !refs.length) {
-    const branch = config("symbolic-ref", "--quiet", "--short", "HEAD");
-    const remote = pos[0] || (branch && config("config", `branch.${branch}.pushRemote`)) || config("config", "remote.pushDefault")
-      || (branch && config("config", `branch.${branch}.remote`)) || "origin";
+  const local = (kind: PushRef["kind"], only?: string) => {
+    const prefix = `refs/${kind === "tags" ? "tags" : "heads"}/`;
+    for (const source of config("for-each-ref", "--format=%(refname)", prefix).split("\n").filter(Boolean)) {
+      const name = source.slice(prefix.length);
+      if (!only || name === only) refs.push({ kind, name, source });
+    }
+  };
+  if (args.includes("--delete") || args.includes("-d")) return { remote, refs };
+  if (opaque) {
+    local("branches"); local("tags");
+    refs.push({ kind: "branches", source: "HEAD" }, { kind: "tags", source: "HEAD" });
+    return { remote, refs: refs.map(ref => ({ ...ref, name: undefined })) };
+  }
+  const mirror = args.includes("--mirror") || config("config", "--bool", `remote.${remote}.mirror`) === "true";
+  if (mirror || args.includes("--all") || args.includes("--branches")) local("branches");
+  if (mirror || args.includes("--tags")) local("tags");
+  if (!pos.length && !mirror && !args.some(arg => ["--all", "--branches", "--tags"].includes(arg))) {
     const configured = config("config", "--get-all", `remote.${remote}.push`);
-    if (configured) pos.splice(0, pos.length, remote, ...configured.split("\n"));
+    if (configured) pos.push(...configured.split("\n"));
     else {
       const mode = config("config", "push.default");
       const upstream = branch && config("config", `branch.${branch}.merge`);
-      if (mode === "matching" || config("config", "--bool", `remote.${remote}.mirror`) === "true") return undefined;
-      if (mode === "nothing") return [];
-      return [{ kind: "branches", name: mode === "upstream" && upstream ? upstream.replace(/^refs\/heads\//u, "") : branch || undefined }];
+      if (mode === "matching") local("branches");
+      else if (mode !== "nothing") refs.push({ kind: "branches", source: "HEAD", name: mode === "upstream" && upstream ? upstream.replace(/^refs\/heads\//u, "") : branch || undefined });
     }
   }
-  for (let i = 1; i < pos.length; i++) {
+  for (let i = 0; i < pos.length; i++) {
     const ref = pos[i]!.replace(/^\+/u, "");
-    if (ref === "tag") { refs.push({ kind: "tags", name: pos[++i] }); continue; }
-    if (ref === ":") { refs.push({ kind: "branches" }); continue; }
+    if (ref === "tag") { const name = pos[++i]; if (name) refs.push({ kind: "tags", name, source: `refs/tags/${name}` }); continue; }
+    if (ref === ":") { local("branches"); continue; }
     if (ref.startsWith(":")) continue;
-    const destination = ref.split(":").at(-1)!;
-    if (destination.includes("*")) return undefined;
-    if (destination.startsWith("refs/tags/")) refs.push({ kind: "tags", name: destination.slice(10) });
-    else if (destination.startsWith("refs/heads/")) refs.push({ kind: "branches", name: destination.slice(11) });
-    else if (!destination.startsWith("refs/")) {
-      const source = ref.split(":")[0]!;
-      const tag = source.startsWith("refs/tags/") || (!!config("show-ref", "--verify", `refs/tags/${source}`) && !config("show-ref", "--verify", `refs/heads/${source}`));
-      const name = destination === "HEAD" ? config("symbolic-ref", "--quiet", "--short", "HEAD") || undefined : destination;
-      refs.push({ kind: tag ? "tags" : "branches", name });
+    const [source, destination = source] = ref.split(":");
+    if (!source || !destination) continue;
+    const tag = destination.startsWith("refs/tags/") || (!destination.startsWith("refs/") && (source.startsWith("refs/tags/")
+      || (!!config("show-ref", "--verify", `refs/tags/${source}`) && !config("show-ref", "--verify", `refs/heads/${source}`))));
+    const kind = tag ? "tags" : "branches";
+    if (source.includes("*") && destination.includes("*")) {
+      const pattern = new RegExp(`^${source.split("*").map(escape).join("(.*)")}$`, "u");
+      for (const name of config("for-each-ref", "--format=%(refname)").split("\n")) {
+        const match = pattern.exec(name);
+        if (match) refs.push({ kind, source: name, name: destination.replace("*", match[1]!).replace(/^refs\/(?:heads|tags)\//u, "") });
+      }
+    } else if (!destination.startsWith("refs/") || /^(?:refs\/heads|refs\/tags)\//u.test(destination)) {
+      refs.push({ kind, source, name: destination === "HEAD" ? branch || undefined : destination.replace(/^refs\/(?:heads|tags)\//u, "") });
     }
   }
-  return refs;
+  if (!args.includes("--no-follow-tags") && (args.includes("--follow-tags") || config("config", "--bool", "push.followTags") === "true")) {
+    for (const line of config("for-each-ref", "--format=%(objecttype) %(refname)", "refs/tags").split("\n")) {
+      if (!line.startsWith("tag ")) continue;
+      const source = line.slice(4);
+      if (refs.some(ref => read("merge-base", "--is-ancestor", `${source}^{commit}`, ref.source) !== undefined)) refs.push({ kind: "tags", source, name: source.slice(10) });
+    }
+  }
+  return { remote, refs };
 }
 
-function matchesPush(on: unknown, refs?: PushRef[]): boolean {
-  if (refs?.length === 0) return false;
+function changedPaths(read: GitRead, remote: string, branch: string | undefined, sha: string): string[] | undefined {
+  const rev = (name: string) => read("rev-parse", "--verify", "--end-of-options", `${name}^{commit}`)?.trim();
+  let base = branch && rev(`refs/remotes/${remote}/${branch}`);
+  if (!base) {
+    const defaultBranch = rev(`refs/remotes/${remote}/HEAD`) || rev(`refs/remotes/${remote}/main`)
+      || rev(`refs/remotes/${remote}/master`) || rev("refs/heads/main") || rev("refs/heads/master");
+    if (defaultBranch) base = read("merge-base", defaultBranch, sha)?.trim();
+  }
+  return base ? read("diff", "--name-only", "-z", "--no-renames", `${base}..${sha}`, "--")?.split("\0").filter(Boolean) : undefined;
+}
+
+function matchesPush(on: unknown, ref: PushRef): boolean {
   if (typeof on === "string") return on === "push";
   if (Array.isArray(on)) return on.includes("push");
   if (!on || typeof on !== "object" || !Object.hasOwn(on, "push")) return false;
   const push = Reflect.get(on, "push");
-  if (!refs || !push || typeof push !== "object") return true;
-  const filters = (kind: PushRef["kind"]) => push[kind] ?? push[`${kind}-ignore`];
-  return refs.some(({ kind, name }) => {
-    const selected = filters(kind);
-    if (!selected) return !filters(kind === "tags" ? "branches" : "tags");
-    if (!name || !Array.isArray(selected)) return true;
-    const ignored = !push[kind];
-    let matches = ignored;
-    for (const pattern of selected) {
-      if (typeof pattern !== "string" || /[+?\[\]\\]/u.test(pattern)) return true;
-      const exclude = pattern.startsWith("!");
-      const regex = (exclude ? pattern.slice(1) : pattern).split(/(\*\*|\*)/u)
-        .map(part => part === "**" ? ".*" : part === "*" ? "[^/]*" : escape(part)).join("");
-      if (new RegExp(`^${regex}$`, "u").test(name)) matches = !ignored && !exclude;
-    }
-    return matches;
-  });
+  if (!push || typeof push !== "object") return true;
+  const { kind, name } = ref;
+  const other = kind === "tags" ? "branches" : "tags";
+  const selected = push[kind] ?? push[`${kind}-ignore`];
+  if (selected === undefined) return !(other in push || `${other}-ignore` in push);
+  return !name || matchesPatterns(name, selected, push[kind] === undefined);
+}
+
+function matchesPatterns(name: string, patterns: unknown, ignored: boolean): boolean {
+  if (!Array.isArray(patterns)) return true;
+  let matches = ignored;
+  for (const pattern of patterns) {
+    if (typeof pattern !== "string" || /[+?\[\]\\]/u.test(pattern)) return true;
+    const exclude = !ignored && pattern.startsWith("!");
+    const regex = (exclude ? pattern.slice(1) : pattern).split(/(\*\*\/|\*\*|\*)/u)
+      .map(part => part === "**/" ? "(?:.*/)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : escape(part)).join("");
+    if (new RegExp(`^${regex}$`, "u").test(name)) matches = !ignored && !exclude;
+  }
+  return matches;
 }
 
 const EFFECTS = {
@@ -269,17 +327,44 @@ const EFFECTS = {
   "prod-data": /\b(?:migration|migrate|prod[-_ ]data|production[-_ ]data)\b|\b(?:psql|mysql|mongosh)\b[^\n]*\b(?:drop|truncate|delete|update|insert|alter)\b/iu,
 };
 const effects = (s: string) => Object.entries(EFFECTS).filter(([, re]) => re.test(s)).map(([key]) => key);
+// Options that only control execution do not name a target. Unknown options
+// with a value are conservatively treated as target selectors.
+const SWITCH = /^(?:-y|-d|-R|-r|--yes|--force|--prod|--dry-run|--prerelease|--draft|--verify-tag|--wait|--recursive|--server-side|--validate)$/u;
+function classify(bin: string, args: string[], opaque: boolean): Operation[] {
+  let n = 0;
+  let classes: string[];
+  if (bin === "kubectl") {
+    const verb = args.findIndex(arg => /^(?:apply|delete|patch|scale|replace|set|rollout)$/u.test(arg));
+    classes = verb >= 0 ? ["deploy"] : [];
+    if (verb >= 0) args = args.filter((_, i) => i !== verb);
+  }
+  else if (bin === "gh") { n = 2; classes = args[0] === "release" && !/^(?:list|view)$/u.test(args[1] ?? "") ? ["release"]
+    : args[0] === "workflow" && args[1] === "run" ? effects(args[2] ?? "") : []; }
+  else if (/^(?:npm|pnpm|yarn|docker|podman|twine|cargo|helm|terraform|tofu)$/u.test(bin)) { n = 1; classes = effects([bin, args[0] ?? ""].join(" ")); }
+  else if (bin === "fly") { n = 1; classes = args[0] === "deploy" ? ["deploy"] : []; }
+  else classes = effects(bin === "ssh" || /^(?:psql|mysql|mongosh)$/u.test(bin) ? [bin, ...args].join(" ") : bin);
+  const targets: string[] = [];
+  for (let i = n, positional = false; i < args.length; i++) {
+    const arg = args[i]!;
+    if (positional) targets.push(arg);
+    else if (arg === "--") positional = true;
+    else if (arg === "-f" || arg === "--filename") targets.push(...(args[++i] ?? "").split(","));
+    else if (/^(?:-f.+|--filename=)/u.test(arg)) targets.push(...arg.replace(/^(?:--filename=|-f=?)/u, "").split(","));
+    else if (SWITCH.test(arg)) continue;
+    else if (!arg.startsWith("-")) targets.push(arg);
+    else if (arg.includes("=")) targets.push(arg.slice(arg.indexOf("=") + 1));
+  }
+  return classes.map(effect => ({ effect, ...(!opaque && targets.length && targets.every(Boolean) ? { targets } : {}) }));
+}
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-function permits(intents: Intent[], effect: string, actual: string): boolean {
+function permits(intents: Intent[], effect: string, target?: string): boolean {
   const verb = effect === "prod-data" ? "(?:prod-data|migrate|change|update|delete|drop|truncate)" : effect;
   return intents.some(({ text, delegate }) => !forwarded(text) && text.replace(/```[\s\S]*?```|`[^`]*`|"[^"\n]*"|“[^”]*”/gu, "").split(/(?:[\n;!?]|\.(?=\s|$)|\band\s+(?=(?:deploy|publish|release|prod-data)\s))/iu).some((line, index, lines) => {
     if (/^\s*>|\b(?:not|never|don't|without|instead of|whether|if|once|after|before|how to|quoted|forwarded)\b/iu.test(line)) return false;
     if (index > 0 && /\b(?:not|never|don’t|don't|without|instead of|if)\b/iu.test(lines[index - 1] ?? "")) return false;
     const recipient = delegate ? `(?:ask|tell|have|request)\\s+@?${escape(delegate.replace(/^@/u, ""))}(?:'s agent|\\s+agent)?\\s+(?:to\\s+)?` : "";
-    const match = new RegExp(`^\\s*(?:(?:\\S+\\s+)?@[a-z0-9_-]+[:,]?\\s+)?(?:[-*]\\s+)?(?:please\\s+|(?:can|could|would) you\\s+)?${recipient}${verb}\\s+(.+)$`, "iu").exec(line);
-    return !!match && match[1]!.split(/\s+/u).some(target => /^[a-z0-9][a-z0-9_./:-]*$/iu.test(target)
-      && !/^(?:it|this|that|the|a|an|to|on|now|in|for|of|data|please|and)$/iu.test(target)
-      && new RegExp(`(?:^|[^a-z0-9])${escape(target)}(?:$|[^a-z0-9])`, "iu").test(actual));
+    const match = new RegExp(`^\\s*(?:(?:\\S+\\s+)?@[a-z0-9_-]+[:,]?\\s+)?(?:[-*]\\s+)?(?:please\\s+|(?:can|could|would) you\\s+)?${recipient}${verb}(?:\\s+(.+))?\\s*$`, "iu").exec(line);
+    return !!match && (target === undefined || match[1]?.trim().split(/[\s,]+/u).some(word => word.toLowerCase() === target.toLowerCase()) === true);
   }));
 }
 
@@ -299,8 +384,10 @@ export function blockTool(origin: Origin, tool: string, input: Record<string, un
     if (targets.length ? targets.some(path => !inside(root, canonical(path, dir))) : !inside(root, dir)) return "Megamind tool must run in the bound project worktree.";
   }
   const scan = inspect(command, dir, root);
-  const operations = command ? scan.effects : [[tool, ...values.filter(v => typeof v === "string")].join(" ")];
-  if (operations.some(operation => effects(operation).some(effect => !permits(origin.intent ?? [], effect, operation)))) return "Megamind high-impact action lacks explicit intent for the effect and target.";
+  const operations = command ? scan.effects : classify(tool, values.filter(v => typeof v === "string"), false);
+  const intents = origin.intent ?? [];
+  if (operations.some(({ effect, targets }) => targets
+    ? targets.some(target => !permits(intents, effect, target))
+    : origin.kind !== "owner" || !permits(intents, effect))) return "Megamind high-impact action lacks explicit intent for the effect and target.";
   if (origin.kind !== "owner" && (scan.outside || (/^(?:write|edit)$/u.test(tool) && values.some(v => typeof v === "string" && !inside(root, canonical(v, dir)))))) return "Megamind does not authorize destructive actions outside the project worktree.";
-  if (origin.kind !== "owner" && (scan.opaque || !SAFE_TOOLS.test(tool))) return "Megamind tool effects cannot be verified; use a narrower operation.";
 }
