@@ -2114,7 +2114,12 @@ try {
       await before({ messageType: 'custom', message: delivered }, ctx);
       await worker.task({ op: 'claim', id: 'task1', revision: 1 });
       ok('Task mutations reject data turns and accept an attested member of this tenant', () => assert.equal(mutations.length, 1));
-      writeFileSync(join(v7Root, 'deploy'), '#!/bin/sh\nprintf "%s" "$1" > fixture-stage\n', { mode: 0o700 });
+      writeFileSync(join(v7Root, 'deploy'), '#!/bin/sh\nkubectl apply -f "$1"\n', { mode: 0o700 });
+      writeFileSync(join(v7Root, 'release-preview'), '#!/bin/sh\nprintf "%s" preview\n', { mode: 0o700 });
+      writeFileSync(join(v7Root, 'helper'), '#!/bin/sh\nkubectl apply -f production\n', { mode: 0o700 });
+      for (const command of ['terraform validate', 'terraform plan', 'terraform fmt', 'kubectl get deploy', 'kubectl diff -f production', 'kubectl rollout status production', './release-preview', './missing-deploy']) assert.equal(await gate(command), undefined, command);
+      for (const command of ['terraform apply production', 'terraform destroy production', 'kubectl rollout restart production', './helper', 'sh ./helper']) assert.match((await gate(command))?.reason, /explicit intent/, command);
+      ok('D2 uses mutating subcommands and local script bodies, not names', () => {});
       assert.equal(await gate('./deploy staging'), undefined);
       assert.match((await gate('kubectl apply -f staging -f production'))?.reason, /explicit intent/);
       assert.equal(await gate('kubectl apply -f staging --filename=staging staging'), undefined);
@@ -2133,7 +2138,9 @@ try {
       ok('each chained, piped or nested high-impact operation needs its own target authorization', () => {});
       const git = (...args) => execFileSync('git', ['-C', v7Root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8' }).trim();
       git('symbolic-ref', 'HEAD', 'refs/heads/main');
-      git('remote', 'set-url', 'origin', 'https://example.org/team/v7.git');
+      const remoteRepo = join(root, 'v7-remote.git');
+      execFileSync('git', ['init', '-q', '--bare', remoteRepo]);
+      git('remote', 'set-url', 'origin', remoteRepo);
       writeFileSync(join(v7Root, 'README.md'), 'base');
       git('add', 'README.md'); git('commit', '-qm', 'baseline');
       git('update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -2154,6 +2161,15 @@ try {
       writeFileSync(join(v7Root, 'src', 'app.txt'), 'app change');
       git('add', 'src'); git('commit', '-qm', 'app');
       git('tag', 'v1');
+      git('push', '-q', remoteRepo, 'worker:refs/heads/new-production');
+      assert.equal(await gate('git push origin worker:refs/heads/new-production'), undefined);
+      git('push', '-q', remoteRepo, ':refs/heads/new-production');
+      ok('a missing tracking ref uses the real destination tip before new-branch rules', () => {});
+      git('remote', 'set-url', 'origin', join(root, 'unreachable.git'));
+      assert.equal(await gate('git push origin docs:refs/heads/new-production'), undefined);
+      assert.match((await gate('git push origin worker:refs/heads/new-production'))?.reason, /explicit intent/);
+      git('remote', 'set-url', 'origin', remoteRepo);
+      ok('an unreachable tip only triggers on paths changed from the default merge base', () => {});
       git('switch', '-q', 'main');
       writeFileSync(workflow, 'on: workflow_dispatch\njobs: {}\n');
       for (const command of ["git commit -m 'deploy production; publish release'", 'git merge feature/release',
@@ -2168,6 +2184,14 @@ try {
       writeFileSync(join(v7Root, 'README.md'), 'another docs change');
       git('add', 'README.md'); git('commit', '-qm', 'more docs');
       assert.equal(await gate('git push origin HEAD:refs/heads/production'), undefined);
+      const workflowCommit = (body, name) => { writeFileSync(workflow, body); git('add', '.github'); git('commit', '-qm', name); };
+      workflowCommit('x-shared: &step { run: kubectl apply -f production }\non: { push: { branches: [production] } }\njobs: { build: { steps: [*step] } }\n', 'aliases');
+      assert.match((await gate('git push origin HEAD:refs/heads/production'))?.reason, /explicit intent/);
+      const bomb = Array.from({ length: 7 }, (_, i) => i ? `  level${i}: &a${i} [${Array(8).fill(`*a${i-1}`).join(', ')}]` : '  level0: &a0 [x]').join('\n');
+      workflowCommit(`on: { push: { branches: [production] } }\njobs:\n  build: { runs-on: ubuntu-latest }\n${bomb}\n`, 'alias limit');
+      assert.match((await gate('git push origin HEAD:refs/heads/production'))?.reason, /explicit intent/);
+      assert.equal(await gate('git push origin HEAD:refs/heads/preview'), undefined);
+      ok('bounded workflow aliases pass or fail closed only for matching refs', () => {});
       ok('Git filters the committed source by destination ref and changed paths, not the checkout', () => {});
       symlinkSync(root, join(v7Root, 'outside'));
       assert.match((await gate('cd missing; rm -f outside/config.json'))?.reason, /outside the project worktree/);

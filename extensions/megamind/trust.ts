@@ -59,7 +59,7 @@ type Inspection = { outside?: boolean; effects: Operation[] };
 // Keep substitutions together where possible, but do not expand anything.
 const TOKEN = /"[^"\n]*"|'[^']*'|\$\([^)]*\)|`[^`]*`|&&|\|\||>>|[;|&()<>\n]|[^\s"';|&()<>`]+/gu;
 const expands = (word: string) => !word.startsWith("'") && (word.startsWith('"') ? /[`$\\]/u : /[`$*?\\{}\[\]]/u).test(word);
-function inspect(command: string, dir: string, root: string, depth = 0): Inspection {
+function inspect(command: string, dir: string, root: string, depth = 0, scriptDepth = 0): Inspection {
   const result: Inspection = { effects: [] };
   if (!command) return result;
   if (depth > 8) return { effects: effects(command).map(effect => ({ effect })), outside: /\b(?:rm|unlink|truncate)\b/u.test(command) };
@@ -84,30 +84,37 @@ function inspect(command: string, dir: string, root: string, depth = 0): Inspect
       if (opaque && /\b(?:rm|rmdir|unlink|shred|mv|truncate|dd|rsync|tee|cp|install|chmod|chown|reset|clean)\b/u.test(command)) result.outside = true;
       return;
     }
+    const script = (name: string, parameters: string[], explicitShell: boolean) => {
+      if (scriptDepth || (!explicitShell && !name.includes("/"))) return;
+      try {
+        const path = pathOf(name);
+        if (!inside(root, path)) return;
+        const info = statSync(path);
+        if (!info.isFile() || info.size > 32 * 1024) return;
+        const source = readFileSync(path, "utf8");
+        if (!explicitShell && !/^#![^\n]*\b(?:ba|da|z|k)?sh\b/u.test(source)) return;
+        const body = source.replace(/^[ \t]*#[^\n]*$/gmu, "").replace(/\$\{([1-9])\}|\$([1-9])\b/gu, (_, a, b) => {
+          const value = parameters[Number(a ?? b) - 1];
+          return value && /^[a-z0-9_.:/-]+$/iu.test(value) ? value : "$UNVERIFIED_TARGET";
+        });
+        const scan = inspect(body, dir, root, depth + 1, scriptDepth + 1);
+        result.effects.push(...scan.effects.map(op => opaque ? { effect: op.effect } : op));
+        if (scan.outside) result.outside = true;
+      } catch { /* A script's name alone conveys no effect. */ }
+    };
     if (SHELL.test(bin)) {
       const at = args.findIndex(arg => /^-[a-z]*c[a-z]*$/iu.test(arg));
       if (at >= 0 && args[at + 1] !== undefined) {
-        const nested = inspect(args[at + 1]!, dir, root, depth + 1);
+        const nested = inspect(args[at + 1]!, dir, root, depth + 1, scriptDepth);
         result.effects.push(...nested.effects.map(op => opaque ? { effect: op.effect } : op));
         if (nested.outside) result.outside = true;
       }
+      else if (args[0] && !args[0].startsWith("-")) script(args[0], args.slice(1), true);
       return;
     }
     if (bin !== "git") {
-      const operations = classify(bin, args, opaque);
-      if (prog.startsWith("./") && operations.length && !opaque) {
-        try {
-          const path = pathOf(prog);
-          if (!inside(root, path) || statSync(path).size > 32 * 1024) throw new Error();
-          const source = readFileSync(path, "utf8");
-          if (!/^#!\s*(?:\/usr)?\/bin\/(?:ba)?sh\b/u.test(source) || args.some(arg => !/^[a-z0-9_.:/-]+$/iu.test(arg))) throw new Error();
-          const body = source.replace(/^[ \t]*#[^\n]*$/gmu, "").replace(/\$([1-9])\b/gu, (_, n) => args[Number(n) - 1] ?? "");
-          const script = inspect(body, dir, root, depth + 1);
-          result.effects.push(...script.effects);
-          if (script.outside) result.outside = true;
-        } catch { for (const op of operations) delete op.targets; }
-      }
-      result.effects.push(...operations);
+      if (prog.includes("/") && inside(root, pathOf(prog))) script(prog, args, false);
+      else result.effects.push(...classify(bin, args, opaque));
     }
     if (/^(?:ln|mkdir|touch)$/u.test(bin) && args.length) check(args.slice(-1));
     if (DELETE.test(bin)) {
@@ -140,7 +147,7 @@ function inspect(command: string, dir: string, root: string, depth = 0): Inspect
 }
 
 // Standalone installs have their own dependency; the Agent artifact shares Pi's.
-function parseWorkflow(contents: string): unknown {
+function parseWorkflow(contents: string): { trigger?: unknown; jobs?: unknown; opaque?: boolean } {
   const require = createRequire(import.meta.url);
   let yaml: typeof import("yaml");
   try { yaml = require("yaml"); }
@@ -149,12 +156,34 @@ function parseWorkflow(contents: string): unknown {
     const entry = piRoot ? resolve(piRoot, "package.json") : resolve(process.argv[1] ?? "");
     yaml = createRequire(realpathSync(entry))("yaml");
   }
-  return yaml.parse(contents, { maxAliasCount: 0 });
+  const doc = yaml.parseDocument(contents);
+  if (doc.errors.length) return {}; // Invalid YAML does not run.
+  try {
+    const workflow = doc.toJS({ maxAliasCount: 64 });
+    return { trigger: workflow?.on, jobs: workflow?.jobs };
+  } catch {
+    // An unrelated alias explosion must not make a known non-matching ref D2.
+    let budget = 512;
+    const expand = (node: unknown): unknown => {
+      if (--budget < 0) throw new Error("workflow trigger expansion limit");
+      if (yaml.isAlias(node)) {
+        const target = node.resolve(doc);
+        if (!target) throw new Error("unresolved workflow alias");
+        return expand(target);
+      }
+      if (yaml.isScalar(node)) return node.value;
+      if (yaml.isSeq(node)) return node.items.map(expand);
+      if (yaml.isMap(node)) return Object.fromEntries(node.items.map(pair => [String(expand(pair.key)), expand(pair.value)]));
+      return node;
+    };
+    try { return { trigger: expand(doc.get("on", true)), opaque: true }; }
+    catch { return { trigger: "push", opaque: true }; }
+  }
 }
 
 function gitRead(dir: string, ...args: string[]): string | undefined {
   try { return execFileSync("git", args, { cwd: dir, encoding: "utf8", timeout: 1000,
-    maxBuffer: 2 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); }
+    maxBuffer: 2 * 1024 * 1024, ...(args[0] === "ls-remote" ? { env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=1" } } : {}), stdio: ["ignore", "pipe", "ignore"] }); }
   catch { return undefined; }
 }
 
@@ -177,31 +206,32 @@ function inspectPush(dir: string, args: string[], result: Inspection, depth: num
     const sha = read("rev-parse", "--verify", "--end-of-options", `${ref.source}^{commit}`)?.trim();
     if (!sha || !/^[a-f0-9]{40,64}$/u.test(sha)) continue; // an unresolved source cannot be pushed
     const names = read("ls-tree", "-r", "--name-only", "-z", sha, "--", ".github/workflows")?.split("\0") ?? [];
+    let diff: ReturnType<typeof changedPaths> | undefined;
     for (const path of names) {
       if (!/\.ya?ml$/iu.test(path)) continue;
       const contents = read("show", `${sha}:${path}`);
-      if (!contents) continue;
-      let workflow: unknown;
-      try { workflow = parseWorkflow(contents); } catch {
-        // An invalid workflow cannot run. Do not infer triggers from its prose.
-        continue;
-      }
-      if (!workflow || typeof workflow !== "object") continue;
-      const trigger = Reflect.get(workflow, "on");
+      let workflow: ReturnType<typeof parseWorkflow>;
+      try { workflow = contents === undefined ? { trigger: "push", opaque: true } : parseWorkflow(contents); }
+      catch { workflow = { trigger: "push", opaque: true }; }
+      const { trigger, jobs } = workflow;
       if (!matchesPush(trigger, ref)) continue;
       const filter = trigger && typeof trigger === "object" ? Reflect.get(trigger, "push") : undefined;
       let unknownPaths = false;
       if (ref.kind !== "tags" && filter && (filter.paths || filter["paths-ignore"])) {
-        const changed = changedPaths(read, remote, ref.name, sha);
-        unknownPaths = changed === undefined;
-        if (changed && !changed.some(path => matchesPatterns(path, filter.paths ?? filter["paths-ignore"], !filter.paths))) continue;
+        diff ??= changedPaths(read, remote, ref.name, sha);
+        unknownPaths = diff.uncertain || diff.files === undefined;
+        if (diff.files && !diff.files.some(path => matchesPatterns(path, filter.paths ?? filter["paths-ignore"], !filter.paths))) continue;
       }
-      const jobs = Reflect.get(workflow, "jobs");
+      if (workflow.opaque) {
+        const hinted = effects(contents ?? "");
+        for (const effect of hinted.length ? hinted : ["unknown"]) result.effects.push({ effect });
+        continue;
+      }
       if (jobs && typeof jobs === "object") for (const [id, job] of Object.entries(jobs)) {
         if (!job || typeof job !== "object") continue;
         const env = typeof job.environment === "string" ? job.environment : job.environment?.name;
         const steps = Array.isArray(job.steps) ? job.steps : [];
-        const ops = steps.flatMap(step => typeof step?.run === "string" ? inspect(step.run, dir, dir, depth + 1).effects : []);
+        const ops = steps.flatMap(step => typeof step?.run === "string" ? inspect(step.run, dir, dir, depth + 1, 1).effects : []);
         const hints = effects([id, job.name, job.uses, ...steps.flatMap(step => [step?.name, step?.uses])].join(" "));
         for (const effect of hints) if (!ops.some(op => op.effect === effect)) ops.push({ effect, targets: typeof env === "string" && !expands(env) ? [env] : undefined });
         result.effects.push(...ops.map(op => opaque || unknownPaths || !ref.name ? { effect: op.effect } : op));
@@ -283,15 +313,27 @@ function pushRefs(read: GitRead, args: string[], opaque: boolean): { remote: str
   return { remote, refs };
 }
 
-function changedPaths(read: GitRead, remote: string, branch: string | undefined, sha: string): string[] | undefined {
+function changedPaths(read: GitRead, remote: string, branch: string | undefined, sha: string): { files?: string[]; uncertain: boolean } {
   const rev = (name: string) => read("rev-parse", "--verify", "--end-of-options", `${name}^{commit}`)?.trim();
   let base = branch && rev(`refs/remotes/${remote}/${branch}`);
+  let uncertain = !branch;
+  if (!base && branch) {
+    const ref = `refs/heads/${branch}`;
+    const response = read("ls-remote", "--refs", "--", remote, ref);
+    uncertain = response === undefined;
+    const tip = response?.split("\n")
+      .map(line => line.split("\t")).find(([, name]) => name === ref)?.[0];
+    if (tip && /^[a-f0-9]{40,64}$/u.test(tip)) base = tip;
+  }
+  // With no known tip, use the default-branch merge base for the new/unknown ref.
+  // A known but locally unavailable tip is opaque, never a new branch.
   if (!base) {
     const defaultBranch = rev(`refs/remotes/${remote}/HEAD`) || rev(`refs/remotes/${remote}/main`)
       || rev(`refs/remotes/${remote}/master`) || rev("refs/heads/main") || rev("refs/heads/master");
     if (defaultBranch) base = read("merge-base", defaultBranch, sha)?.trim();
   }
-  return base ? read("diff", "--name-only", "-z", "--no-renames", `${base}..${sha}`, "--")?.split("\0").filter(Boolean) : undefined;
+  const files = base ? read("diff", "--name-only", "-z", "--no-renames", `${base}..${sha}`, "--")?.split("\0").filter(Boolean) : undefined;
+  return { files, uncertain };
 }
 
 function matchesPush(on: unknown, ref: PushRef): boolean {
@@ -331,18 +373,45 @@ const effects = (s: string) => Object.entries(EFFECTS).filter(([, re]) => re.tes
 // with a value are conservatively treated as target selectors.
 const SWITCH = /^(?:-y|-d|-R|-r|--yes|--force|--prod|--dry-run|--prerelease|--draft|--verify-tag|--wait|--recursive|--server-side|--validate)$/u;
 function classify(bin: string, args: string[], opaque: boolean): Operation[] {
-  let n = 0;
-  let classes: string[];
-  if (bin === "kubectl") {
-    const verb = args.findIndex(arg => /^(?:apply|delete|patch|scale|replace|set|rollout)$/u.test(arg));
-    classes = verb >= 0 ? ["deploy"] : [];
-    if (verb >= 0) args = args.filter((_, i) => i !== verb);
+  const [verb = "", sub = ""] = args;
+  let classes: string[] = [];
+  let n = 1;
+  const one = (effect: string, verbs: RegExp) => { if (verbs.test(verb)) classes = [effect]; };
+  switch (bin) {
+    case "kubectl": case "oc": {
+      const index = args.findIndex(arg => !arg.startsWith("-"));
+      let at = index;
+      while (at >= 0 && /^(?:--context|--namespace|-n|--kubeconfig|--cluster|--user|--server)$/u.test(args[at - 1] ?? "")) {
+        const next = args.findIndex((arg, i) => i > at && !arg.startsWith("-"));
+        at = next;
+      }
+      if (at >= 0 && /^(?:apply|delete|patch|scale|replace|set|rollout)$/u.test(args[at]!)) {
+        const rollout = args[at] === "rollout";
+        if (rollout && !/^(?:restart|undo|pause|resume)$/u.test(args[at + 1] ?? "")) break;
+        classes = ["deploy"]; n = 0;
+        args = args.filter((_, i) => i !== at && !(rollout && i === at + 1));
+      }
+      break;
+    }
+    case "terraform": case "tofu": one("deploy", /^(?:apply|destroy)$/u); break;
+    case "helm": one("deploy", /^(?:upgrade|install|uninstall|rollback)$/u); break;
+    case "fly": case "flyctl": one("deploy", /^deploy$/u); break;
+    case "vercel": if (!verb || verb === "deploy" || verb === "--prod") { classes = ["deploy"]; if (verb.startsWith("-")) n = 0; } break;
+    case "npm": case "pnpm": case "yarn": case "bun": one("publish", /^publish$/u); break;
+    case "docker": case "podman": one("publish", /^push$/u); if (verb === "compose" && sub === "up") { classes = ["deploy"]; n = 2; } break;
+    case "twine": one("publish", /^upload$/u); break;
+    case "cargo": one("publish", /^(?:publish|upload)$/u); break;
+    case "gh":
+      n = 2;
+      if (verb === "release" && /^(?:create|upload|edit|delete|delete-asset)$/u.test(sub)) classes = ["release"];
+      if (verb === "workflow" && sub === "run") classes = effects(args[2] ?? "");
+      break;
+    case "psql": case "mysql": case "mongosh":
+      n = 0;
+      if (/\b(?:drop|truncate|delete|update|insert|alter)\b/iu.test(args.join(" "))) classes = ["prod-data"];
+      break;
+    case "ssh": n = 0; if (/\bdocker(?:-|\s+)compose\s+up\b/iu.test(args.join(" "))) classes = ["deploy"]; break;
   }
-  else if (bin === "gh") { n = 2; classes = args[0] === "release" && !/^(?:list|view)$/u.test(args[1] ?? "") ? ["release"]
-    : args[0] === "workflow" && args[1] === "run" ? effects(args[2] ?? "") : []; }
-  else if (/^(?:npm|pnpm|yarn|docker|podman|twine|cargo|helm|terraform|tofu)$/u.test(bin)) { n = 1; classes = effects([bin, args[0] ?? ""].join(" ")); }
-  else if (bin === "fly") { n = 1; classes = args[0] === "deploy" ? ["deploy"] : []; }
-  else classes = effects(bin === "ssh" || /^(?:psql|mysql|mongosh)$/u.test(bin) ? [bin, ...args].join(" ") : bin);
   const targets: string[] = [];
   for (let i = n, positional = false; i < args.length; i++) {
     const arg = args[i]!;
@@ -384,7 +453,7 @@ export function blockTool(origin: Origin, tool: string, input: Record<string, un
     if (targets.length ? targets.some(path => !inside(root, canonical(path, dir))) : !inside(root, dir)) return "Megamind tool must run in the bound project worktree.";
   }
   const scan = inspect(command, dir, root);
-  const operations = command ? scan.effects : classify(tool, values.filter(v => typeof v === "string"), false);
+  const operations = command ? scan.effects : effects(tool).map(effect => ({ effect, targets: values.filter((v): v is string => typeof v === "string") })).map(op => op.targets.length ? op : { effect: op.effect, targets: undefined });
   const intents = origin.intent ?? [];
   if (operations.some(({ effect, targets }) => targets
     ? targets.some(target => !permits(intents, effect, target))
