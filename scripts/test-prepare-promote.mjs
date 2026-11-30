@@ -376,7 +376,7 @@ export function rollbackAgentResources({ receiptPath }) {
 		try {
 			result = spawnSync(process.execPath, [script, "--store", f.store, "--promote", "partial", "--adopt-launcher", "--force"], {
 				encoding: "utf8",
-				env: { ...env, HOME: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") },
+				env: { ...env, HOME: home, AGENT_PROFILE: join(home, ".pi", "agent") },
 			});
 		} finally {
 			chmodSync(skills, 0o700);
@@ -422,7 +422,7 @@ export function rollbackAgentResources({ receiptPath }) {
 		assert.equal(existsSync(forbidden), false, "agent path invoked a build command");
 		return result;
 	}
-	const agentEnv = (home) => ({ ...env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent") });
+	const agentEnv = (home) => ({ ...env, HOME: home, USERPROFILE: home, AGENT_PROFILE: join(home, ".pi", "agent") });
 	const agentConfig = (store) => load(join(store, "runtime", "config.json"));
 	const registryOf = (home) => join(home, ".pi", "agent", "agent-registry.json");
 	function host(label) {
@@ -557,8 +557,8 @@ export function rollbackAgentResources({ receiptPath }) {
 		// Store isolado não autoriza escrita no perfil real.
 		const bare = { ...h.env };
 		// undefined removes the key from spawn's env; deleting an override would inherit env's value.
-		bare.PI_CODING_AGENT_DIR = undefined;
-		assert.match(cliWith(f.store, ["--agent-enable", "--juice-home", h.legacyHome], bare, false).stderr, /PI_CODING_AGENT_DIR/);
+		bare.AGENT_PROFILE = undefined;
+		assert.match(cliWith(f.store, ["--agent-enable", "--juice-home", h.legacyHome], bare, false).stderr, /AGENT_PROFILE/);
 		assert.equal(existsSync(join(f.store, "runtime", "config.json")), false);
 	});
 	test("re-enable is idempotent and a failed re-enable never undoes the live opt-in", () => {

@@ -8,7 +8,7 @@ store=${AGENT_STORE:-$HOME/.local/share/agent}
 argv=("$@")
 for ((i=0; i<$#; i++)); do
   case "${argv[i]}" in
-    --tag) i=$((i+1)); [ "$i" -lt "$#" ] || fail '--tag requires a value' ;;
+    --tag|--profile) opt=${argv[i]}; i=$((i+1)); [ "$i" -lt "$#" ] || fail "$opt requires a value" ;;
     --store) i=$((i+1)); [ "$i" -lt "$#" ] || fail '--store requires a value'; store=${argv[i]:-.} ;;
   esac
 done
@@ -90,7 +90,8 @@ cat > "$tmp/bootstrap.cjs" <<'JS'
 // Keep this embedded bootstrap identical in install.sh and install.ps1. It is
 // local code: do not import anything from a release until after verification.
 const { readFileSync, copyFileSync, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { join, resolve } = require('node:path');
+const { homedir } = require('node:os');
 const { createHash, createPublicKey, verify } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
@@ -218,12 +219,37 @@ async function remote() {
   env.AGENT_VERSION = tag;
 }
 
+function prepareInstallArgs(args) {
+  const home = homedir();
+  const defaultStore = join(home, '.local', 'share', 'agent');
+  let store = resolve(process.env.AGENT_STORE || defaultStore);
+  let profileIndex;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--store') store = resolve(args[++i] ?? fail('--store requires a value'));
+    else if (args[i] === '--profile') {
+      if (!args[++i] || args[i].startsWith('--')) fail('--profile requires a directory');
+      profileIndex = i;
+    } else if (args[i] === '--tag') i++;
+  }
+  const profile = profileIndex === undefined ? env.AGENT_PROFILE : args[profileIndex];
+  if (profile) {
+    const absolute = profile === '~' ? home : profile.startsWith('~/') ? join(home, profile.slice(2)) : resolve(profile);
+    if (profileIndex === undefined) env.AGENT_PROFILE = absolute;
+    else args[profileIndex] = absolute;
+  }
+  return Boolean(profile) || (process.platform === 'win32' ? store.toLowerCase() !== defaultStore.toLowerCase() : store !== defaultStore);
+}
+
 async function install() {
   if (local) {
     // Offline is a trusted local channel and retains compatibility with unsigned artifacts.
     copyFileSync(join(local, moduleName), modulePath);
     checkHash(readFileSync(join(local, sumsName)), moduleName, readFileSync(modulePath));
   } else await remote();
+  if (prepareInstallArgs(args) && !/^export const INSTALLER_PROFILE_ISOLATION = 1;\r?$/m.test(readFileSync(modulePath, 'utf8'))) {
+    fail('This release does not support installer profile isolation; select a newer release for --store or --profile.');
+  }
+  delete env.PI_CODING_AGENT_DIR;
   const child = spawnSync(process.execPath, [modulePath, 'install', ...args], { stdio: 'inherit' });
   if (child.error) throw child.error;
   process.exitCode = child.status ?? 1;
