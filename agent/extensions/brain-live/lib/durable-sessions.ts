@@ -316,7 +316,7 @@ function mtimeOf(database: string): number {
 }
 
 /**
- * Lê uma sessão durável. `opts.usage` varre todas as entradas (para o /cost);
+ * Lê uma sessão durável. `opts.usage` varre todas as entradas;
  * sem ele a leitura é rasa: cwd, primeiros prompts e último modelo.
  */
 export function readDurableSession(

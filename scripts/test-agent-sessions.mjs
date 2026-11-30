@@ -87,15 +87,6 @@ try {
 		assert.deepEqual(notifications, ["gc: 1 sessão(ões) apagada(s)"]);
 	});
 
-	await test("/cost lê JSONL clássico sem host durável, com ou sem filtro de projeto", async () => {
-		const pack = await loadExtensions([join(repo, "agent/extensions/brain-live/cost.ts")], root);
-		assert.deepEqual(pack.errors, []);
-		const cost = pack.extensions[0].commands.get("cost");
-		assert.ok(cost);
-		for (const args of ["", "hoje", "semana aqui", "tudo"]) await cost.handler(args, ctx);
-		assert.ok(!existsSync(join(root, "agent/durable-sessions")));
-	});
-
 	console.log(`${checks} checks passed`);
 } finally {
 	rmSync(root, { recursive: true, force: true });

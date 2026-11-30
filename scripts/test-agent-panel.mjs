@@ -93,7 +93,7 @@ try {
   console.log('ok sempre ligado: schema estável, sem /subagents, sem modo/ledger, modelo e thinking intactos');
 
   // Agent não intercepta tools extras; admissão fica no dispatcher de subagent.
-  assert.equal((await emitResult('tool_call', { toolName: 'generate_image', input: {} }))?.block, undefined);
+  assert.equal((await emitResult('tool_call', { toolName: 'project_overview', input: {} }))?.block, undefined);
   assert.equal(extension.shortcuts.has('ctrl+t'), false);
   const categoryEvent = { systemPromptOptions: { sections: {}, selectedTools: [], toolSnippets: {}, promptGuidelines: [], cwd: dir } };
   await emitResult('before_agent_start', categoryEvent);
@@ -361,7 +361,7 @@ try {
   // Sessão A → B: o cache da A não aparece na B; não existe mais estado de prova.
   {
     const line = () => agentLineText();
-    // Custo da sessão continua estruturado; /cost mantém o ledger cumulativo.
+    // O custo da sessão continua estruturado para a TUI.
     const agentStateFn = globalThis[Symbol.for('agent.state')];
     assert.equal(typeof agentStateFn, 'function', 'projectPrompt publica o estado observado para a TUI do Agent');
     const sessionUsd = () => agentStateFn().sessionUsd;
@@ -371,7 +371,7 @@ try {
     assert.ok(Math.abs(sessionUsd() - (spent + 0.15)) < 1e-9, `custo da sessão soma os turnos: ${sessionUsd()}`);
     await emit('message_end', { message: { role: 'user', usage: { cost: { total: 9 } } } });
     assert.ok(Math.abs(sessionUsd() - (spent + 0.15)) < 1e-9, 'só mensagem assistant entra no custo da sessão');
-    assert.equal(agentStateFn().usd, undefined, 'ledger stays available via /cost, not duplicate UI reads');
+    assert.equal(agentStateFn().usd, undefined, 'nenhum ledger cumulativo no estado da TUI');
     assert.match(line(), /cache 90%/);
     branch = [];
     await emit('agent_settled');

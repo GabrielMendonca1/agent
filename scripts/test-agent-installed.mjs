@@ -74,7 +74,7 @@ const PERSONAL = {
 	vault: "SENTINELA VAULT FAKE (nunca o ~/Sistema real).\n",
 	role: "---\nname: pessoal\ndescription: papel pessoal do usuário\n---\nFaça do jeito do usuário.\n",
 	keybindings: `${JSON.stringify({ "app.thinking.cycle": [], "app.session.tree": "ctrl+shift+alt+k" }, null, 2)}\n`,
-	cost: "// extensão pessoal homônima do Agent: SENTINELA-COST-PESSOAL\nexport default function (_pi: any) {}\n",
+	checkpoints: "// extensão pessoal homônima do Agent: SENTINELA-CHECKPOINTS-PESSOAL\nexport default function (_pi: any) {}\n",
 	sentinel: "export default function (_pi: any) {}\n",
 };
 
@@ -125,7 +125,7 @@ try {
 	writeFileSync(join(home, "Sistema", "Pi", "system-prompt.md"), PERSONAL.vault);
 	writeFileSync(join(agentDir, "extensions", "personal-sentinel", "index.ts"), PERSONAL.sentinel);
 	// Homônima de uma extensão do artefato: o plano tem de excluir a descoberta, não apagar o arquivo.
-	writeFileSync(join(agentDir, "extensions", "cost.ts"), PERSONAL.cost);
+	writeFileSync(join(agentDir, "extensions", "checkpoints.ts"), PERSONAL.checkpoints);
 	// Observação do system EFETIVO (mesma técnica do test-agent-host): no host durável as trocas de
 	// política vão como delta de meio de conversa e NÃO aparecem em `payload.system`, então o único
 	// jeito de ler o que o modelo recebe é `ctx.getSystemPrompt()` antes de cada requisição. A
@@ -282,9 +282,9 @@ try {
 		return true;
 	})());
 	test("extensão pessoal homônima preservada no disco e fora da carga dupla", (() => {
-		assert.equal(readFileSync(join(agentDir, "extensions", "cost.ts"), "utf8"), PERSONAL.cost);
+		assert.equal(readFileSync(join(agentDir, "extensions", "checkpoints.ts"), "utf8"), PERSONAL.checkpoints);
 		const exclusions = settingsAfterApply.extensions.filter((entry) => typeof entry === "string" && /^[-!]/.test(entry));
-		assert.ok(exclusions.some((entry) => entry.includes("cost")), `sem exclusão da homônima pessoal: ${JSON.stringify(exclusions)}`);
+		assert.ok(exclusions.includes("-extensions/checkpoints.ts"), `sem exclusão da homônima pessoal: ${JSON.stringify(exclusions)}`);
 		return true;
 	})());
 
@@ -353,7 +353,7 @@ try {
 		assert.deepEqual(settings.extensions, personalSettings.extensions, `extensions após rollback: ${JSON.stringify(settings.extensions)}`);
 		assert.equal(settings.defaultModel, personalSettings.defaultModel);
 		assert.equal(settings.defaultThinkingLevel, personalSettings.defaultThinkingLevel);
-		assert.equal(readFileSync(join(agentDir, "extensions", "cost.ts"), "utf8"), PERSONAL.cost);
+		assert.equal(readFileSync(join(agentDir, "extensions", "checkpoints.ts"), "utf8"), PERSONAL.checkpoints);
 		assert.equal(readFileSync(join(agentDir, "SYSTEM.md"), "utf8"), PERSONAL.system);
 		assert.equal(readFileSync(join(agentDir, "keybindings.json"), "utf8"), PERSONAL.keybindings);
 		return true;

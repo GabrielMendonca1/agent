@@ -350,7 +350,8 @@ try {
   assert.deepEqual(legacy.errors, []);
   done = await openPanel(legacy.extensions[0]);
   const legacyScreen = screen();
-  for (const label of ['Default', 'Fast', 'Standard', 'Deep', 'Visual', 'Image', 'scout', 'worker', 'planner', 'reviewer']) {
+  assert.doesNotMatch(legacyScreen, /\bImage\b/, 'tier de geração legado não aparece no painel');
+  for (const label of ['Default', 'Fast', 'Standard', 'Deep', 'Visual', 'scout', 'worker', 'planner', 'reviewer']) {
     assert.ok(new RegExp(`(^|\\s)${label}\\s`).test(legacyScreen), `legado mostra ${label}:\n${legacyScreen}`);
   }
   for (const [slot, inherited] of swarmSlots) {
@@ -364,6 +365,7 @@ try {
   writeFixture(concurrentTierEdit);
   type(KEY.right);
   assert.equal(readConfig().tiers.fast.thinking, 'xhigh', '←→ ainda edita o thinking do tier');
+  assert.deepEqual(readConfig().tiers.image, concurrentTierEdit.tiers.image, 'editar tiers não apaga config legada de imagem');
   assert.deepEqual(readConfig().roleModels, concurrentTierEdit.roleModels, 'editar tier preserva preferências de papéis alteradas externamente');
   assert.equal(readConfig().duringTierPanel, 'preservar', 'editar tier preserva campos concorrentes');
   goTo('reviewer');

@@ -282,7 +282,7 @@ export function buildAgentDoctorReport(input: {
     "Hooks sem tool/comando: carregamento não observado por este relatório.",
     "Cache-keeper, compactação, aprendizado e observador podem consumir modelo; atividade e cobranças não observadas.",
     "Integração registrada não prova conexão, autenticação ou saúde.",
-    "Consulte /cache, /cost e /session quando disponíveis para uso/cache.",
+    "Consulte /cache e /session quando disponíveis para uso/cache.",
     "pi overlay-status: instalação e checkout. pi config: recursos configurados.",
     "Este diagnóstico não faz inferência, probes ou escrita; não lê auth nem arquivos de conversas.");
   return lines.join("\n");

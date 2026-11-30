@@ -89,7 +89,6 @@ try {
 		for (const kept of [
 			`${BRAIN_LIVE_TREE}/lib/tiers.ts`,
 			`${BRAIN_LIVE_TREE}/lib/compaction-epoch.ts`,
-			`${BRAIN_LIVE_TREE}/lib/cost-ledger.ts`,
 			`${BRAIN_LIVE_TREE}/lib/paths.ts`,
 			`${BRAIN_LIVE_TREE}/lib/durable-sessions.ts`,
 			`${BRAIN_LIVE_TREE}/lib/image-normalize.ts`,
@@ -106,6 +105,7 @@ try {
 		assert.ok(!names.includes("lib"));
 		assert.ok(!names.includes("sessions.md"));
 		assert.ok(names.includes("sessions"));
+		for (const removed of ["btw", "cost", "generate-image"]) assert.ok(!names.includes(removed), `extensão removida descoberta: ${removed}`);
 		assert.deepEqual(extensionsIn(join(tree, AGENT_TREE)).map((e) => e.name), ["accounts", "peers", "skim", "tui", "web", "whimsical"]);
 	});
 

@@ -85,7 +85,6 @@ const LABELS: Record<string, string> = {
 	todo: "Todo",
 	checks: "Checks",
 	codemode: "Codemode",
-	generate_image: "GenerateImage",
 	tool_search: "ToolSearch",
 	project_overview: "ProjectOverview",
 };
@@ -172,8 +171,6 @@ export function callArgs(toolName: string, args: any, cwd?: string): string {
 			const task = oneLine(str(a.brief?.objective) || str(a.task), 48);
 			return [agent, task].filter(Boolean).join(" — ");
 		}
-		case "generate_image":
-			return oneLine(str(a.model) || str(a.prompt), 60);
 		case "tool_search":
 			return `"${oneLine(str(a.query), 50)}"`;
 		default:

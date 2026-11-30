@@ -1,7 +1,7 @@
 /**
  * Tiers de modelo — fonte canônica: agent-models.json no perfil Agent.
  *
- *   fast · standard · deep · visual · image
+ *   fast · standard · deep · visual
  *
  * Consumidores: subagent (frontmatter `model: tier:deep`), /models (TUI).
  * O tier "default" (modelo dos chats novos) não vive aqui: é o
@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { waitLock } from "../subagent/lockfile.ts";
 import { ownerMayBeAlive, readProcessIdentity, type ProcessIdentity } from "../subagent/process-owner.ts";
 
-export const TIER_NAMES = ["fast", "standard", "deep", "visual", "image"] as const;
+export const TIER_NAMES = ["fast", "standard", "deep", "visual"] as const;
 export type TierName = (typeof TIER_NAMES)[number];
 
 /** Papéis nativos do Agent. A ordem é a exibida em /models. */
@@ -29,9 +29,6 @@ export interface Tier {
 	description: string;
 	model: string; // provider/modelId
 	thinking?: string;
-	/** só no tier image: qualidade e tamanho passados ao image_generation */
-	quality?: "low" | "medium" | "high" | "auto";
-	size?: "auto" | "1024x1024" | "1024x1536" | "1536x1024";
 }
 
 export interface RoleModelChoice {
