@@ -167,7 +167,7 @@ Os blocos de mensagem, pedido e resposta de `peers` e `megamind` também estão 
   - O schema junta os parâmetros dos dois mundos (`plan.ts:43-46`).
 - Idioma, por tool:
   - em português: `ask_user`, `checks`, `web_*` e `peers_*`;
-  - em inglês: `plan`, `subagent`, `skim`, `jobs`, `generate_image` e `project_overview`.
+  - em inglês: `plan`, `subagent`, `skim`, `jobs` e `project_overview`.
   - As seções `agent_autonomy`, `agent_skill_categories` e `agent_notes` são injetadas em português (`policy.mjs:4-19`, `skill-categories.mjs:30-33`).
   - O preâmbulo do Pi é em inglês.
 - `tool-lexicon.ts` permite sobrescrever descrições via `~/.agent/tools.md`, mas esse arquivo não existe.

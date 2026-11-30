@@ -44,7 +44,6 @@ const VERBOS: Record<string, string> = {
 	ls: "Listando",
 	codemode: "Executando",
 	subagent: "Delegando",
-	generate_image: "Desenhando",
 	ask_user: "Perguntando",
 	checks: "Verificando",
 	plan: "Planejando",

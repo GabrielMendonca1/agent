@@ -16,7 +16,7 @@ const dir = mkdtempSync(join(tmpdir(), 'agent-skill-policy-'));
 const savedEnv = { ...process.env };
 delete process.env.AGENT_CHILD;
 delete process.env.AGENT_CHILD_SKILLS;
-const names = ['peers', 'megamind', 'arca-ops', 'omni-ops', 'goal', 'grill', 'cua', 'computer-use', 'debug', 'tdd', 'pr', 'handoff', 'sources', 'html-plan', 'ui-review', 'pessoal'];
+const names = ['peers', 'megamind', 'arca-ops', 'omni-ops', 'goal', 'grill', 'cua', 'computer-use', 'debug', 'tdd', 'pr', 'handoff', 'html-plan', 'ui-review', 'pessoal'];
 try {
   for (const name of names) {
     mkdirSync(join(dir, name));
@@ -83,7 +83,7 @@ try {
   assert.ok(!skills.some(s => s.name === 'cua-driver'), '!cua-driver excludes the skill from the loader');
   const advertised = () => [...buildSystemPrompt({ cwd: dir, skills }).matchAll(/<name>([^<]+)<\/name>/g)].map(m => m[1]).sort();
   policy.installSkillPolicy(sdk.formatSkillsForPrompt);
-  assert.deepEqual(advertised(), ['@user', 'agenda', 'computer-use', 'handoff', 'html-plan', 'linked', 'omni-ops', 'sources']);
+  assert.deepEqual(advertised(), ['@user', 'agenda', 'computer-use', 'handoff', 'html-plan', 'linked', 'omni-ops']);
   process.env.AGENT_CHILD = '1';
   for (const [list, expected] of [['@user', ['@user']], ['debug,tdd', ['debug', 'tdd']], ['', []]]) {
     process.env.AGENT_CHILD_SKILLS = list;
@@ -92,7 +92,7 @@ try {
   }
   policy.restoreSkillPolicyEnvironment(process.env);
   console.log('ok ResourceLoader: skills pessoais, exclusão, colisão e allowlist literal');
-  assert.deepEqual(policy.automaticSkillNames(), ['peers', 'megamind', 'computer-use', 'handoff', 'html-plan', 'sources']);
+  assert.deepEqual(policy.automaticSkillNames(), ['peers', 'megamind', 'computer-use', 'handoff', 'html-plan']);
   for (const name of ['arca-ops', 'omni-ops', 'pessoal']) assert.equal(policy.isAutomaticSkill(name), false, `${name}: não é um nome automático do runtime`);
   assert.equal(policy.isAutomaticSkill('debug'), false);
   assert.equal(policy.isAutomaticSkill('review'), false);

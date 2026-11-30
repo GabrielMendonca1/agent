@@ -234,7 +234,7 @@ async function runHost(host) {
       const requests = fake.messages();
       assert.equal(requests.length, 3, `${host}: 3 requisições ao provider`);
       const names = (i) => requests[i].tools.map(t => t.name);
-      for (const tool of ['generate_image', 'project_overview']) assert.ok(!names(0).includes(tool), `${host}: ${tool} deferred fora da 1ª requisição`);
+      assert.ok(!names(0).includes('project_overview'), `${host}: project_overview deferred fora da 1ª requisição`);
       assert.ok(names(0).includes('subagent'), `${host}: subagent segue no schema (cache)`);
       const events = result.out.split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return {}; } });
       const ends = events.filter(e => e.type === 'tool_execution_end');
@@ -245,7 +245,6 @@ async function runHost(host) {
         assert.match(content, /Unknown agent\(s\): missing-fixture-role/, `${host}/${toolName}: launch sem flag chega ao dispatcher`);
         assert.doesNotMatch(content, /Subagents disabled|AGENT_SUBAGENTS|\/subagents on/, `${host}/${toolName}: sem opt-in`);
       }
-      assert.ok(!names(1).includes('generate_image'), 'classic: imagem continua deferred');
       // Prompt único: preamble e skills uma vez só; sem seções nativas de tools/rules.
       const system = (i) => fake.messages()[i].system.map(b => b.text).join('\n');
       const count = (text, re) => (text.match(re) ?? []).length;
@@ -264,7 +263,7 @@ async function runHost(host) {
       assert.equal(count(sys0, /Receita deste projeto|Regras aprendidas aqui|Projeto agent, receita/g), 0, `${host}: nada do conteúdo da receita no system prompt`);
       assert.equal(count(sys0, /<available_skills>/g), 1, `${host}: skills uma vez`);
       assert.deepEqual([...sys0.matchAll(/<name>([^<]+)<\/name>/g)].map(m => m[1]).sort(),
-        [...policyNames, 'computer-use', 'handoff', 'html-plan', 'sources'].sort(), `${host}: curadoria real no provider, inclusive skills pessoais`);
+        [...policyNames, 'computer-use', 'handoff', 'html-plan'].sort(), `${host}: curadoria real no provider, inclusive skills pessoais`);
       for (const name of policyNames) assert.equal(readFileSync(join(info.agentDir, 'skills', name, 'SKILL.md'), 'utf8'),
         `---\nname: ${name}\ndescription: Fixture ${name}\n---\n`, `${host}: SKILL.md intacto`);
       assert.equal(count(sys0, /^Available tools:$/gm), 1, `${host}: lista de tools do Agent`);
@@ -328,7 +327,8 @@ async function runHost(host) {
       assert.deepEqual(fake.messages()[beforeInstalled].tools, requests[0].tools, 'payload: nomes e schemas iguais');
       assert.equal(system(beforeInstalled), sys0, 'payload: system e políticas iguais');
       assert.deepEqual(installedResult.tools, result.tools, 'exposição igual para todas as tools');
-      for (const name of ['generate_image', 'project_overview']) assert.equal(result.tools.find(t => t.name === name)?.exposure, 'deferred');
+      assert.equal(result.tools.find(t => t.name === 'project_overview')?.exposure, 'deferred');
+      assert.ok(!result.tools.some(t => t.name === 'generate_image'), `${host}: generate_image fora do registry`);
       console.log(`ok equivalência offline: ${result.tools.length} tools; system ${sys0.length} chars; schemas ${JSON.stringify(requests[0].tools).length} chars (não tokens)`);
       assert.deepEqual(rollbackAgentResources({ receiptPath: installed.receiptPath }).conflicts, []);
       assert.equal(existsSync(join(info.root, 'run.v3.json')), false);

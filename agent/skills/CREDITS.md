@@ -21,12 +21,11 @@ preservado. `agents/` (Codex), `tests/`, `evals/`, `.github/` não foram copiado
 | `prototype` | [mattpocock/skills](https://github.com/mattpocock/skills) | `skills/engineering/prototype` | MIT | `49dd158` (2026-10-09) |
 | `tdd` | mattpocock/skills | `skills/engineering/tdd` | MIT | `49dd158` |
 | `pr` | mattpocock/skills | `skills/engineering/pr` (crédito próprio em `pr/CREDITS.md`) | MIT | `49dd158` |
-| `sources` | mattpocock/skills | `skills/engineering/research` | MIT | `49dd158` |
 | `handoff` | mattpocock/skills | `skills/productivity/handoff` | MIT | `49dd158` |
 
 ## Categorias
 
-`system/` (`computer-use`, `handoff`, `html-plan`, `sources`) é anunciado ao modelo.
+`system/` (`computer-use`, `handoff`, `html-plan`) é anunciado ao modelo.
 `design/` e `dev/` (incluindo `pr`) mantêm `disable-model-invocation: true`; cada pasta gera
 uma linha curta no system prompt e agrupa o seletor de `/skill:`.
 As skills pessoais não são movidas nem modificadas.
@@ -46,5 +45,5 @@ Agora é distribuída somente pelo Agent, sob demanda, sem cópia nas skills pad
   do índice). HTML gerado de `examples/` não foi copiado (é reconstruível com
   `node examples/<nome>/build.mjs`).
 - `html-plan`: `$ARGUMENTS` (Claude Code) → texto após `/skill:html-plan`.
-- `sources`: “background agent” → `subagent`. `handoff`: “Skill tool” →
+- `handoff`: “Skill tool” →
   `/skill:<nome>`. `iso-figure`: `compatibility` sem “Written for Claude Code”.

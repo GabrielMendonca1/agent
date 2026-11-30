@@ -1,9 +1,8 @@
 /**
- * /models — painel de tiers de modelo (Default · Fast · Standard · Deep · Visual · Image).
+ * /models — painel de tiers de modelo (Default · Fast · Standard · Deep · Visual).
  *
  *   Default  → modelo da sessão e dos chats novos (o Pi grava o último usado)
- *   demais   → agent-models.json no perfil Agent: `subagent` usa `model: tier:<nome>`,
- *              `generate_image` usa o tier image.
+ *   demais   → agent-models.json no perfil Agent: `subagent` usa `model: tier:<nome>`.
  *
  * Papéis nativos (scout/worker/planner/reviewer/visual) aparecem sempre, com o
  * modelo/thinking/origem efetivos. Escolher ali lista primeiro os pares autorizados em
@@ -12,7 +11,7 @@
  * atual). O thinking pode ser ajustado no par ativo, sem mudar a sessão nem outro papel.
  * Presets de swarm são independentes e, se ausentes, herdam o papel.
  *
- *   ↑↓ linha · Enter escolhe modelo (digite pra filtrar) · ←→ thinking/quality · s size · Esc fecha
+ *   ↑↓ linha · Enter escolhe modelo (digite pra filtrar) · ←→ thinking · Esc fecha
  */
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -24,8 +23,6 @@ import { isGoogleApiModel, loadRoleModels, loadSwarmModels, loadTiers, MODELS_FI
 import { type AgentConfig, discoverAgents } from "./subagent/agents.ts";
 
 const SWARM_INHERIT: Record<SwarmSlot, string> = { writer: "worker", reviewer: "reviewer", board: "papel da task" };
-const QUALITY = ["auto", "low", "medium", "high"] as const;
-const SIZE = ["auto", "1024x1024", "1024x1536", "1536x1024"] as const;
 const step = <T,>(levels: readonly T[], current: T, dir: 1 | -1): T => levels[(levels.indexOf(current) + dir + levels.length) % levels.length];
 
 type ThemeLike = { fg: (c: any, t: string) => string; bold: (t: string) => string };
@@ -57,7 +54,6 @@ const USAGE: Record<string, string> = {
 	standard: "worker",
 	deep: "planner · reviewer",
 	visual: "visual",
-	image: "generate_image",
 };
 
 /** Nome bonito do modelo (registry) — cai no id se não houver. */
@@ -342,8 +338,8 @@ export default function (pi: ExtensionAPI) {
 									id: name,
 									label: t().label,
 									description: `${USAGE[name] ?? ""} · ${t().description}`,
-									model: () => name === "image" ? t().model : normalModel(t().model),
-									extra: () => (name === "image" ? [t().quality ?? "auto", t().size ?? "auto"] : [t().thinking ?? "medium"]),
+									model: () => normalModel(t().model),
+									extra: () => [t().thinking ?? "medium"],
 								};
 							}),
 							...roleRows,
@@ -389,14 +385,7 @@ export default function (pi: ExtensionAPI) {
 					// Tiers não aparecem no piloto.
 					if (row.kind !== "tier" || !data) return;
 					const name = row.id as TierName;
-					setTier(name, (tier) => name === "image"
-						? { quality: step(QUALITY, tier.quality ?? QUALITY[0], dir) }
-						: { thinking: step(THINKING, tier.thinking ?? THINKING[0], dir) });
-				};
-				const cycleSize = () => {
-					const row = rows[cursor];
-					if (row.kind !== "tier" || row.id !== "image" || !data) return;
-					setTier("image", (tier) => ({ size: step(SIZE, tier.size ?? SIZE[0], 1) }));
+					setTier(name, (tier) => ({ thinking: step(THINKING, tier.thinking ?? THINKING[0], dir) }));
 				};
 				const openPicker = () => {
 					const row = rows[cursor];
@@ -521,9 +510,7 @@ export default function (pi: ExtensionAPI) {
 								: r.kind === "swarm"
 									? theme.fg("dim", configError || invalidSwarmSlots.has(r.id) ? "config inválida" : `herda ${SWARM_INHERIT[r.id]}`)
 									: theme.fg("dim", "—")
-							: r.kind === "tier" && r.id === "image"
-								? badge(theme, id, "GPT Image", sel) + theme.fg("dim", `  via ${prettyName(ctx, id)}`)
-								: badge(theme, id, r.kind === "agy" ? agyOptions.find((o) => o.value === id)?.label ?? id : prettyName(ctx, id), sel);
+							: badge(theme, id, r.kind === "agy" ? agyOptions.find((o) => o.value === id)?.label ?? id : prettyName(ctx, id), sel);
 						const extra = r
 							.extra()
 							.filter(Boolean)
@@ -553,9 +540,7 @@ export default function (pi: ExtensionAPI) {
 					return [truncateToWidth(theme.bold(theme.fg("accent", "Modelos")) + theme.fg("dim", `   ${description}`), width, ""), ""];
 				};
 				const footer = (width: number) => {
-					const row = rows[cursor];
-					const isImage = row.kind === "tier" && row.id === "image";
-					const hints = ["↑↓ linha", "Enter modelo", isImage ? "←→ quality" : "←→ thinking", ...(isImage ? ["s size"] : []), "Esc fecha"];
+					const hints = ["↑↓ linha", "Enter modelo", "←→ thinking", "Esc fecha"];
 					const note = configError
 						? `  erro lendo ${MODELS_FILE.replace(process.env.HOME ?? "", "~")}: ${configError}`
 						: pilot
@@ -580,7 +565,6 @@ export default function (pi: ExtensionAPI) {
 						else if (matchesKey(d, Key.enter)) openPicker();
 						else if (matchesKey(d, Key.left)) cycle(-1);
 						else if (matchesKey(d, Key.right)) cycle(1);
-						else if (d === "s") cycleSize();
 						else if (matchesKey(d, Key.escape) || d === "q") done(undefined);
 						tui.requestRender();
 					},
