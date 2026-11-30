@@ -912,36 +912,34 @@ function resourcePaths(entries, target) {
 }
 
 // Legacy installs copied release resources into store/agent or flattened the extension
-// group into store/extensions. Compare exact resource paths, not entire store subtrees.
+// group into store/extensions. Only the old release can establish ownership.
 function legacyResourcePaths(receipt, key, target) {
 	const paths = new Set();
-	if (!target.store) return paths;
-	for (const root of [receipt.agentRoot, target.agentRoot]) {
-		if (typeof root !== "string" || !isAbsolute(root)) continue;
-		const resources = key === "extensions" ? agentExtensionCandidates(root).flatMap(({ path, entries }) => [path, ...entries]) : [];
-		if (key === "extensions" && root === receipt.agentRoot) {
-			for (const item of receipt.report?.extensions ?? []) {
-				if (typeof item?.agentPath === "string" && item.action !== "retired" && pathWithin(root, item.agentPath)) resources.push(item.agentPath);
-			}
-		} else if (key === "skills") {
-			const skillsRoot = join(root, "skills");
-			const skills = skillsIn(skillsRoot);
-			if (existsSync(skillsRoot)) resources.push(skillsRoot);
-			for (const { path } of skills) {
-				resources.push(path);
-				if (basename(path) === "SKILL.md") resources.push(dirname(path));
-			}
+	const root = receipt.agentRoot;
+	if (!target.store || typeof root !== "string" || !isAbsolute(root)) return paths;
+	const resources = key === "extensions" ? agentExtensionCandidates(root).flatMap(({ path, entries }) => [path, ...entries]) : [];
+	if (key === "extensions") {
+		for (const item of receipt.report?.extensions ?? []) {
+			if (typeof item?.agentPath === "string" && item.action !== "retired" && pathWithin(root, item.agentPath)) resources.push(item.agentPath);
 		}
-		for (const resource of resources) {
-			if (!pathWithin(root, resource)) continue;
-			const suffix = relative(root, resource);
-			if (!suffix) continue;
-			paths.add(pathIdentity(join(target.store, "agent", suffix)));
-			const [subdir, group, ...rest] = suffix.split(sep);
-			if (key === "extensions" && subdir === EXTENSIONS_SUBDIR && group) {
-				paths.add(pathIdentity(join(target.store, EXTENSIONS_SUBDIR, group, ...rest)));
-				if (rest.length) paths.add(pathIdentity(join(target.store, EXTENSIONS_SUBDIR, ...rest)));
-			}
+	} else if (key === "skills") {
+		const skillsRoot = join(root, "skills");
+		const skills = skillsIn(skillsRoot);
+		if (existsSync(skillsRoot)) resources.push(skillsRoot);
+		for (const { path } of skills) {
+			resources.push(path);
+			if (basename(path) === "SKILL.md") resources.push(dirname(path));
+		}
+	}
+	for (const resource of resources) {
+		if (!pathWithin(root, resource)) continue;
+		const suffix = relative(root, resource);
+		if (!suffix) continue;
+		paths.add(pathIdentity(join(target.store, "agent", suffix)));
+		const [subdir, group, ...rest] = suffix.split(sep);
+		if (key === "extensions" && subdir === EXTENSIONS_SUBDIR && group) {
+			paths.add(pathIdentity(join(target.store, EXTENSIONS_SUBDIR, group, ...rest)));
+			if (rest.length) paths.add(pathIdentity(join(target.store, EXTENSIONS_SUBDIR, ...rest)));
 		}
 	}
 	return paths;
