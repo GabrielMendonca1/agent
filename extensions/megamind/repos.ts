@@ -3,7 +3,7 @@
 // sem ExtensionAPI. Nunca roda fetch/pull — apenas lê o que já está no disco.
 // Windows: o git vem do PATH (execFile, sem shell) e os caminhos são normalizados.
 import { execFile } from "node:child_process";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { LIMITS } from "./contract.ts";
 
 // `host/owner/name`: exatamente dois segmentos de path depois do host.
@@ -161,4 +161,22 @@ export async function changedPaths(path: string, options: GitOptions = {}): Prom
   // `GIT_OPTIONAL_LOCKS=0` (GIT_ENV) já cobre o `--no-optional-locks`.
   const out = await git(path, ["status", "--porcelain"], options);
   return out === null ? [] : parsePorcelainPaths(out);
+}
+
+/** Local-owner registry for panes that must work in another checkout. Never
+ * accept a path from a model, delivery or remote catalog as a registration. */
+export async function registeredWorktree(tenant: string, key: string, current?: string, signal?: AbortSignal): Promise<string | undefined> {
+  if (current && await repoKeyOf(current, { signal }) === key) return current;
+  let config: unknown;
+  try { config = JSON.parse(process.env.MEGAMIND_WORKTREES ?? "{}"); } catch { return undefined; }
+  if (!config || typeof config !== "object" || !Object.hasOwn(config, tenant)) return undefined;
+  const roots = Reflect.get(config, tenant);
+  if (!Array.isArray(roots) || roots.length > 20) return undefined;
+  const matched = new Set<string>();
+  for (const path of roots) {
+    if (typeof path !== "string" || !isAbsolute(path)) continue;
+    const root = await repoRoot(path, { signal });
+    if (root && await repoKeyOf(root, { signal }) === key) matched.add(root);
+  }
+  return matched.size === 1 ? matched.values().next().value : undefined;
 }

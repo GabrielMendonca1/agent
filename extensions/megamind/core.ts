@@ -410,16 +410,33 @@ export class CoreV6 implements MegamindCore {
 
   async hello(args: HelloArgs, signal?: AbortSignal): Promise<CoreHello> {
     const { cwd, repo_key, hidden, follow, active_task, ...legacy } = args;
-    const v7 = this.features.has("inbox_eligible_only");
-    const base = { ...legacy, ...(this.features.has("collab_v7") ? { ...(follow ? { follow } : {}), ...(active_task !== undefined ? { active_task } : {}) } : {}), ...(v7 ? { agent_protocol: "v7", ...(repo_key ? { repo_key } : {}) } : {}),
-      ...(v7 && hidden === true && this.features.has("hidden_sessions") ? { hidden: true } : {}) };
-    const workingDir = cwd?.trim();
-    const payload = !this.awaitingHello && this.agentCwd && workingDir !== undefined && !/\p{Cc}/u.test(workingDir) && [...workingDir].length <= 512
-      ? { ...base, cwd: workingDir }
-      : base;
-    const record = resultRecord(await checkedToolCall(TOOL.hello, {
-      ...payload, ...(this.features.has("channel_kind") ? { kinds: ["channel"] } : {}),
-    }, signal)) ?? {};
+    const send = async () => {
+      const v7 = this.features.has("inbox_eligible_only");
+      const base = { ...legacy, ...(this.features.has("collab_v7") ? { ...(follow ? { follow } : {}), ...(active_task !== undefined ? { active_task } : {}) } : {}), ...(v7 ? { agent_protocol: "v7", ...(repo_key ? { repo_key } : {}) } : {}),
+        ...(v7 && hidden === true && this.features.has("hidden_sessions") ? { hidden: true } : {}) };
+      const workingDir = cwd?.trim();
+      const payload = !this.awaitingHello && this.agentCwd && workingDir !== undefined && !/\p{Cc}/u.test(workingDir) && [...workingDir].length <= 512
+        ? { ...base, cwd: workingDir }
+        : base;
+      return resultRecord(await checkedToolCall(TOOL.hello, {
+        ...payload, ...(this.features.has("channel_kind") ? { kinds: ["channel"] } : {}),
+      }, signal)) ?? {};
+    };
+    let record;
+    try { record = await send(); }
+    catch (error) {
+      // Never retry an uncertain write. A proven schema rejection can reflect
+      // a flag rollback; reinitialize once, and never re-register hidden visibly.
+      if (!(error instanceof GatewayCallError) || !this.features.has("inbox_eligible_only") || !error.validationHint.startsWith("invalid_request")) throw error;
+      const old = [...this.features].sort().join(",");
+      const probe = await probeCore(signal);
+      const features = probe.features ?? [];
+      if (features.slice().sort().join(",") === old) throw error;
+      this.features.clear();
+      for (const feature of features) this.features.add(feature);
+      if ((hidden && (!this.features.has("hidden_sessions") || !this.features.has("inbox_eligible_only"))) || (follow && !this.features.has("collab_v7"))) throw error;
+      record = await send();
+    }
     await verifyGatewayAuth();
     this.awaitingHello = false;
     if (Object.hasOwn(record, "features")) {

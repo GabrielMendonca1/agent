@@ -63,6 +63,7 @@ function inspect(command: string, dir: string, root: string, depth = 0): { outsi
     const bin = prog.split("/").at(-1) ?? "";
     if (bin === "cd" || bin === "pushd") { dir = pathOf(args[0] || "~"); if (!inside(root, dir)) result.outside = true; return; }
     if (bin === "popd") { result.opaque = true; return; }
+    if (prog && !inside(root, dir)) result.outside = true;
     if (SHELL.test(bin)) {
       const at = args.findIndex(arg => /^-[a-z]*c[a-z]*$/iu.test(arg));
       if (at >= 0 && args[at + 1] !== undefined) {
@@ -100,7 +101,7 @@ function inspect(command: string, dir: string, root: string, depth = 0): { outsi
       if (locations.length > 1 || args.some(arg => /^(?:--git-dir|--work-tree)/u.test(arg))) result.opaque = true;
       if (sub && /^(?:add|clean|reset|checkout|restore|rm)$/u.test(sub)) check([dir, ...locations, ...args.slice(idx + 1).filter(arg => arg.includes("/") && !arg.startsWith("-"))]);
       if (args.includes("-c") || args.includes("--config-env")) result.opaque = true;
-      if (sub === "push") inspectPush(locations[0] ? pathOf(locations[0]) : dir, args, result);
+      if (sub === "push") inspectPush(locations[0] ? pathOf(locations[0]) : dir, args, result, depth);
     }
     if (/^(?:npm|pnpm|yarn|bun)$/u.test(bin) && !args.includes("publish")) result.opaque = true;
     if (bin === "gh" && !/^(?:pr (?:create|merge|view|list|checks|diff|review)|release (?:view|list|create|upload)|workflow (?:view|list|run))(?: |$)/u.test(args.join(" "))) result.opaque = true;
@@ -118,16 +119,27 @@ function inspect(command: string, dir: string, root: string, depth = 0): { outsi
   return result;
 }
 
-function inspectPush(dir: string, args: string[], result: ReturnType<typeof inspect>): void {
+function inspectPush(dir: string, args: string[], result: ReturnType<typeof inspect>, depth: number): void {
   // A push reaching an inspected workflow can have D2 effects. Treat unknown
   // branch filters conservatively; a configured local pre-push hook is opaque.
   let root = dir;
   try {
     while (dirname(root) !== root && !statSync(resolve(root, ".git"), { throwIfNoEntry: false })) root = dirname(root);
-    if (statSync(resolve(root, ".git/hooks/pre-push"), { throwIfNoEntry: false })) result.opaque = true;
+    const hook = resolve(root, ".git/hooks/pre-push");
+    if (statSync(hook, { throwIfNoEntry: false })) {
+      const content = readFileSync(hook, "utf8");
+      if (!inside(root, canonical(hook)) || content.length > 32 * 1024 || !/^#!\s*(?:\/usr)?\/bin\/(?:ba)?sh\b/u.test(content)) result.opaque = true;
+      else {
+        const code = content.replace(/^[ \t]*#[^\n]*$/gmu, "");
+        const scan = inspect(code, dir, root, depth + 1);
+        if (scan.opaque) result.opaque = true;
+        if (scan.outside) result.outside = true;
+        result.effects.push(code);
+      }
+    }
     const workflows = resolve(root, ".github/workflows");
     if (!statSync(workflows, { throwIfNoEntry: false })) return;
-    for (const name of readdirSync(workflows)) {
+    for (const name of readdirSync(workflows).slice(0, 256)) {
       if (!/\.ya?ml$/iu.test(name)) continue;
       const path = resolve(workflows, name);
       if (!inside(root, canonical(path)) || statSync(path).size > 256 * 1024) { result.opaque = true; continue; }
@@ -147,8 +159,9 @@ const effects = (s: string) => Object.entries(EFFECTS).filter(([, re]) => re.tes
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 function permits(intents: Intent[], effect: string, actual: string): boolean {
   const verb = effect === "prod-data" ? "(?:prod-data|migrate|change|update|delete|drop|truncate)" : effect;
-  return intents.some(({ text, delegate }) => !forwarded(text) && text.replace(/```[\s\S]*?```|`[^`]*`|"[^"\n]*"|“[^”]*”/gu, "").split(/[\n;.!]/u).some(line => {
+  return intents.some(({ text, delegate }) => !forwarded(text) && text.replace(/```[\s\S]*?```|`[^`]*`|"[^"\n]*"|“[^”]*”/gu, "").split(/(?:[\n;!?]|\.(?=\s|$)|\band\s+(?=(?:deploy|publish|release|prod-data)\s))/iu).some((line, index, lines) => {
     if (/^\s*>|\b(?:not|never|don't|without|instead of|whether|if|once|after|before|how to|quoted|forwarded)\b/iu.test(line)) return false;
+    if (index > 0 && /\b(?:not|never|don’t|don't|without|instead of|if)\b/iu.test(lines[index - 1] ?? "")) return false;
     const recipient = delegate ? `(?:ask|tell|have|request)\\s+@?${escape(delegate.replace(/^@/u, ""))}(?:'s agent|\\s+agent)?\\s+(?:to\\s+)?` : "";
     const match = new RegExp(`^\\s*(?:(?:\\S+\\s+)?@[a-z0-9_-]+[:,]?\\s+)?(?:[-*]\\s+)?(?:please\\s+|(?:can|could|would) you\\s+)?${recipient}${verb}\\s+(.+)$`, "iu").exec(line);
     return !!match && match[1]!.split(/\s+/u).some(target => /^[a-z0-9][a-z0-9_./:-]*$/iu.test(target)
@@ -167,7 +180,10 @@ export function blockTool(origin: Origin, tool: string, input: Record<string, un
   if ((values.some(v => typeof v === "string" && (secretStore(v) || secretStore(canonical(resolve(dir, v)))))
     || secretStore(command) || /\b(?:printenv|security\s+find-(?:generic|internet)-password|secret-tool\s+lookup|op\s+read|pass\s+show|kubectl\s+get\s+secrets?)\b|^\s*env\s*$/imu.test(command))) return "Megamind does not authorize access to secret stores.";
   if (origin.kind !== "owner" && origin.company && !origin.worktree) return "Megamind delivery has no bound project worktree.";
-  if (origin.worktree && origin.kind !== "owner" && !inside(root, dir)) return "Megamind tool must run in the bound project worktree.";
+  if (origin.worktree && origin.kind !== "owner" && !command) {
+    const targets = values.filter((value): value is string => typeof value === "string");
+    if (targets.length ? targets.some(path => !inside(root, canonical(resolve(dir, path)))) : !inside(root, dir)) return "Megamind tool must run in the bound project worktree.";
+  }
   const scan = inspect(command, dir, root);
   const actual = [tool, command, ...scan.effects, ...values.filter(v => typeof v === "string")].join("\n");
   if (effects(actual).some(effect => !permits(origin.intent ?? [], effect, actual))) return "Megamind high-impact action lacks explicit intent for the effect and target.";

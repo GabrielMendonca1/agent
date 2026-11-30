@@ -91,6 +91,7 @@ export type ToolDeps = {
   origin?: () => TurnOrigin;
   userPrompt?: () => PromptPart[];
   repoKey?: () => string | undefined;
+  claimRepo?: (key?: string) => Promise<string | undefined>;
   setFollow?: (follow: JsonObject) => Promise<void>;
   activeTask?: (op: string, id: string) => void;
 };
@@ -358,6 +359,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
   // chamando o que não existe) e respondem só o motivo.
   const profile = megamindProfile();
   const scoped = new AsyncLocalStorage<CompanyRoute>();
+  const taskRepos = new WeakMap<NonNullable<MegamindCore["authContext"]>, Map<string, string>>();
   const routeCore = (signal?: AbortSignal) => {
     const route = scoped.getStore();
     return route && deps.companies ? deps.companies.engine(route.company, signal) : deps.core();
@@ -437,7 +439,8 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           if (v7Name === "task") {
             if (!current) return toolError(noPresence);
             if (wire.op === "claim") {
-              const key = deps.repoKey?.();
+              const known = auth && typeof wire.id === "string" ? taskRepos.get(auth)?.get(wire.id) : undefined;
+              const key = deps.claimRepo ? await deps.claimRepo(known) : deps.repoKey?.();
               if (!key) return toolError("forbidden: no registered worktree for the task");
               wire.bound_repo = key;
             } else if (wire.op === "open") {
@@ -455,6 +458,12 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           }
           const result = resultRecord(await bound(() => checkedToolCall(v7Name === "task" ? TOOL.reply : v7Name === "read" ? TOOL.read : TOOL.who,
             { v7: { ...(session_id ? { session_id } : {}), ...wire } }, signal))) ?? {};
+          if (auth && v7Name === "read" && wire.view === "board" && Array.isArray(result.items)) {
+            const map = taskRepos.get(auth) ?? new Map<string, string>();
+            taskRepos.set(auth, map);
+            for (const row of result.items) if (object(row) && typeof row.id === "string" && typeof row.repo === "string") map.set(row.id, row.repo);
+            if (map.size > 500) map.delete(map.keys().next().value!);
+          }
           if (v7Name === "task" && wire.op !== "open" && typeof wire.id === "string") deps.activeTask?.(String(wire.op), wire.id);
           return toolResult(result);
         };

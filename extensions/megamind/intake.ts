@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readdir, rename, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { checkedToolCall, object, resultRecord, type AuthContext } from "./gateway.ts";
 import { TOOL } from "./contract.ts";
 import type { CoreItem } from "./core.ts";
@@ -27,8 +27,10 @@ export class IntakeJournal {
       try { await file.writeFile(JSON.stringify({ session, cursor, items })); await file.sync(); }
       finally { await file.close(); }
       await rename(temp, path);
-      const dir = await open(this.directory, "r");
-      try { await dir.sync(); } finally { await dir.close(); }
+      if (process.platform !== "win32") for (const path of [this.directory, dirname(this.directory), dirname(dirname(this.directory))]) {
+        const dir = await open(path, "r");
+        try { await dir.sync(); } finally { await dir.close(); }
+      }
     } finally { await unlink(temp).catch(() => {}); }
   }
 

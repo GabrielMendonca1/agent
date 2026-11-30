@@ -2111,6 +2111,32 @@ try {
         assert.deepEqual(sends.at(-1).v7.prompt_parts, [{ type: 'text', text: '  Ask Ana to check staging.  ' }, { type: 'text', text: 'Follow-up as typed' }]);
         assert.deepEqual(sends.at(-1).v7.turn_origin, { kind: 'local_user' });
       });
+      await worker.stop();
+      worker = undefined;
+      const previous = process.env.MEGAMIND_CONFIG;
+      try {
+        process.env.MEGAMIND_CONFIG = 'personal';
+        const beforePersonal = lastHello;
+        worker = await launch();
+        assert.equal(lastHello, beforePersonal, 'no presence at personal startup');
+        await worker.handlers.get('input')({ source: 'rpc', text: 'Tell Ana hello.' }, ctx);
+        await worker.handlers.get('before_agent_start')({ messageType: 'user' }, ctx);
+        const posted = await worker.send({ company: 'arca', to: '@ana', body: 'Hello' });
+        assert.match(posted.content[0].text, /queued/);
+        ok('personal v7 first send registers only a hidden session without a worktree or pane label', () => {
+          assert.equal(lastHello.hidden, true);
+          assert.equal(lastHello.agent_protocol, 'v7');
+          assert.notEqual(lastHello.session_id, session);
+          assert.equal(lastHello.cwd, undefined);
+          assert.equal(lastHello.repo_key, undefined);
+          assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
+        });
+      } finally {
+        await worker?.stop();
+        worker = undefined;
+        if (previous === undefined) delete process.env.MEGAMIND_CONFIG;
+        else process.env.MEGAMIND_CONFIG = previous;
+      }
     } finally {
       await worker?.stop();
       if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
