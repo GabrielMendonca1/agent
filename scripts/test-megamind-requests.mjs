@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 #!/usr/bin/env node
 // Portão permanente: pedidos a pessoas/sessões e compatibilidade do protocolo.
 import { findTestPiRoot } from './lib/test-pi-root.mjs';
@@ -187,7 +188,7 @@ try {
   const savedRegistry = globalThis[registryKey];
   try {
     // O loader real usa Jiti por extensão, mas conserva o global do processo.
-    const { loadExtensions } = await import(join(piRoot, 'dist/core/extensions/loader.js'));
+    const { loadExtensions } = await import(pathToFileURL(join(piRoot, 'dist/core/extensions/loader.js')).href);
     const writer = join(root, 'registry-writer.ts');
     const reader = join(root, 'registry-reader.ts');
     writeFileSync(writer, `import { registerAskUserRequest } from ${JSON.stringify(join(repo, 'agent/extensions/brain-live/ask-user-requests.mjs'))};\nexport default () => registerAskUserRequest('registered123');`);
@@ -198,7 +199,7 @@ try {
       assert.equal(loaded.extensions.length, 2);
       assert.equal(isAskUserItem({ kind: 'reply', id: 'registered123', from: {} }), true);
     });
-    const { createAskRequest } = await import(join(repo, 'agent/extensions/brain-live/ask-user-megamind.mjs'));
+    const { createAskRequest } = await import(pathToFileURL(join(repo, 'agent/extensions/brain-live/ask-user-megamind.mjs')).href);
     globalThis.fetch = async (_url, init) => {
       const rpc = JSON.parse(init.body);
       const name = rpc.params.name;
@@ -1317,7 +1318,7 @@ try {
       assert.equal(await bash('rm -rf ../other'), undefined);
       assert.match((await handlers.get('tool_call')({ toolName: 'read', input: { path: '~/.ssh/id_ed25519' } }, ctx)).reason, /secret stores/);
       ok('origin follows the delivered item and resets only on local human input', () => {});
-      const { createAskRequest } = await import(join(repo, 'agent/extensions/brain-live/ask-user-megamind.mjs'));
+      const { createAskRequest } = await import(pathToFileURL(join(repo, 'agent/extensions/brain-live/ask-user-megamind.mjs')).href);
       const remote = await createAskRequest({ question: 'Confirm?' }, undefined, 'sender');
       try {
         requestResult = { id: 'remoteanswer', status: 'done', result: 'yes', ...owner };
