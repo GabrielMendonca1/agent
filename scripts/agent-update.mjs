@@ -1325,8 +1325,9 @@ function snapshotAgentReceipt(store, label, receiptPath) {
 }
 
 /** Plano com impossibilidade declarada é erro: nada de registrar o Agent pela metade. */
-function planAgentResourcesOrFail(resources, { agentRoot, agentDir, homeDir }) {
-	const plan = resources.planAgentResources({ agentRoot, agentDir, homeDir });
+function planAgentResourcesOrFail(resources, options) {
+	const { agentRoot } = options;
+	const plan = resources.planAgentResources(options);
 	const blocking = plan?.report?.blocking ?? [];
 	if (blocking.length > 0) {
 		throw new Error(`the Agent resource plan for ${agentRoot} has unresolved impossibilities: ${blocking.join("; ")}`);
@@ -1335,8 +1336,8 @@ function planAgentResourcesOrFail(resources, { agentRoot, agentDir, homeDir }) {
 }
 
 /** Aplicação sem recibo absoluto é falha: sem recibo não existe rollback nem opt-out. */
-function applyAgentResourcesOrFail(resources, plan, backupDir) {
-	const result = resources.applyAgentResources({ plan, backupDir });
+function applyAgentResourcesOrFail(resources, plan, backupDir, replaceReceipt = false) {
+	const result = resources.applyAgentResources({ plan, backupDir, replaceReceipt });
 	const receiptPath = result?.receiptPath;
 	if (!receiptPath || !isAbsolute(receiptPath)) {
 		throw new Error(
@@ -1351,8 +1352,8 @@ function applyAgentResourcesOrFail(resources, plan, backupDir) {
  * Rollback de recursos que devolve `conflicts` é FALHA, não sucesso: conflito significa que uma
  * mudança posterior do usuário foi preservada e o registro gerenciado ficou de pé.
  */
-function rollbackAgentResourcesOrFail(resources, receiptPath) {
-	const result = resources.rollbackAgentResources({ receiptPath });
+function rollbackAgentResourcesOrFail(resources, receiptPath, switchTo) {
+	const result = resources.rollbackAgentResources({ receiptPath, switchTo });
 	const conflicts = result?.conflicts ?? [];
 	if (conflicts.length > 0) {
 		throw Object.assign(new Error(
@@ -1364,19 +1365,27 @@ function rollbackAgentResourcesOrFail(resources, receiptPath) {
 }
 
 /** Reaplica os registros de um agentRoot sobre o estado pessoal (volta ao par anterior). */
-function restoreAgentResources({ resources, agentRoot, agentDir, homeDir, backupDir, snapshot }) {
+function restoreAgentResources({ resources, agentRoot, agentDir, homeDir, backupDir, snapshot, restore }) {
 	try {
-		// Undo any new generation first; never append the old generation on top of it.
 		const receiptPath = join(backupDir, resources.RECEIPT_NAME);
-		if (existsSync(receiptPath)) rollbackAgentResourcesOrFail(resources, receiptPath);
-		if (snapshot) copyFileSync(snapshot, receiptPath);
-		const plan = planAgentResourcesOrFail(resources, { agentRoot, agentDir, homeDir });
-		const applied = applyAgentResourcesOrFail(resources, plan, backupDir);
-		if (snapshot) copyFileSync(snapshot, applied.receiptPath);
+		if (restore) {
+			// If a new receipt was written, undo that generation before restoring the old preimages.
+			if (existsSync(receiptPath) && !readFileSync(receiptPath).equals(readFileSync(snapshot))) {
+				rollbackAgentResourcesOrFail(resources, receiptPath);
+			}
+			restore();
+			copyFileSync(snapshot, receiptPath);
+		} else {
+			if (existsSync(receiptPath)) rollbackAgentResourcesOrFail(resources, receiptPath);
+			if (snapshot) copyFileSync(snapshot, receiptPath);
+			const plan = planAgentResourcesOrFail(resources, { agentRoot, agentDir, homeDir });
+			applyAgentResourcesOrFail(resources, plan, backupDir);
+			if (snapshot) copyFileSync(snapshot, receiptPath);
+		}
 		return {
 			restored: true,
-			receiptPath: applied.receiptPath,
-			note: `The previous pair's resource registrations (${agentRoot}) were RE-APPLIED; receipt ${applied.receiptPath}.`,
+			receiptPath,
+			note: `The previous pair's resource registrations (${agentRoot}) were restored; receipt ${receiptPath}.`,
 		};
 	} catch (error) {
 		return {
@@ -1393,25 +1402,29 @@ function restoreAgentResources({ resources, agentRoot, agentDir, homeDir, backup
 /**
  * Troca EFETIVA dos registros de recursos de um par para o outro.
  *
- * Só trocar `artifactId`/`piRoot` na config deixaria `settings.extensions` carregando as extensões
- * da release ANTIGA (par misturado, tools duplicadas). Então: desfaz o recibo do artefato antigo —
- * o que devolve o settings ao estado pessoal original, preservado em CAS — e só então planeja e
- * aplica o agentRoot novo sobre esse estado. O recibo resultante descreve o estado pessoal como
- * "antes", de modo que um `--agent-disable` posterior devolva os registros genuinamente originais.
- *
- * Falha depois de desfazer: tenta reaplicar o par antigo e diz exatamente o que ficou de pé.
+ * Remove o delta do recibo antigo sem desfazer edições pessoais, então aplica os registros novos
+ * sobre essa base. O novo recibo só responde pelas adições do novo par; o snapshot e as imagens
+ * anteriores ficam disponíveis para recuperar uma ativação que falhe depois da troca.
  */
 function switchAgentResources({ store, resources, label, previousReceipt, previousAgentRoot, agentRoot, agentDir, homeDir }) {
 	const backupDir = dirname(previousReceipt);
 	const snapshot = snapshotAgentReceipt(store, label, previousReceipt);
+	const target = { agentRoot, agentDir, homeDir };
+	let undone;
 	try {
-		rollbackAgentResourcesOrFail(resources, previousReceipt);
-		const plan = planAgentResourcesOrFail(resources, { agentRoot, agentDir, homeDir });
-		const applied = applyAgentResourcesOrFail(resources, plan, backupDir);
-		return { receiptPath: applied.receiptPath, snapshot, report: applied.report ?? plan.report };
+		undone = rollbackAgentResourcesOrFail(resources, previousReceipt, target);
+		for (const { key, path, reason } of undone.warnings ?? []) {
+			console.warn(`Agent resource switch: ${key}${path ? ` (${path})` : ""}: ${reason}`);
+		}
+		const plan = planAgentResourcesOrFail(resources, {
+			...target, preserveSettings: undone.preserveSettings, preserveKeybindings: undone.preserveKeybindings,
+		});
+		const applied = applyAgentResourcesOrFail(resources, plan, backupDir, Boolean(undone.restore));
+		return { receiptPath: applied.receiptPath, snapshot, restore: undone.restore, report: applied.report ?? plan.report };
 	} catch (error) {
 		if (error.code === "AGENT_RESOURCE_CONFLICT") throw error;
-		const recovery = restoreAgentResources({ resources, agentRoot: previousAgentRoot, agentDir, homeDir, backupDir, snapshot });
+		const restore = undone?.restore ?? error.restoreResourceSwitch;
+		const recovery = restoreAgentResources({ resources, agentRoot: previousAgentRoot, agentDir, homeDir, backupDir, snapshot, restore });
 		error.message = `${error.message}\n${recovery.note}`;
 		if (!recovery.restored) error.agentResourcesUnknown = true;
 		throw error;
@@ -1571,6 +1584,7 @@ function commitAgentPair(store, pair) {
 				homeDir: pair.homeDir,
 				backupDir: dirname(pair.config.resourceReceipt),
 				snapshot: switched.snapshot,
+				restore: switched.restore,
 			});
 			error.message = `${error.message}\n${recovery.note}`;
 			if (!recovery.restored) error.agentResourcesUnknown = true;
@@ -1606,6 +1620,7 @@ function restoreAgentPair(store, pair) {
 			homeDir: pair.homeDir,
 			backupDir: dirname(pair.config.resourceReceipt),
 			snapshot: switched.snapshot,
+			restore: switched.restore,
 		});
 		notes.push(recovery.note);
 		if (!recovery.restored) unknown = true;
@@ -1695,6 +1710,7 @@ async function agentEnable(options) {
 				homeDir,
 				backupDir: dirname(existing.resourceReceipt),
 				snapshot: switched.snapshot,
+				restore: switched.restore,
 			}).note;
 		}
 		if (!receiptPath) return `no receipt was produced, so nothing could be rolled back automatically; inspect ${agentResourceBackupDir(store, existing)}`;

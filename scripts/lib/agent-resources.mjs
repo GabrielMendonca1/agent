@@ -57,6 +57,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
 
@@ -101,6 +102,11 @@ function isSymlink(path) {
 	} catch {
 		return false;
 	}
+}
+
+function pathMissing(path) {
+	try { statSync(path); return false; }
+	catch (error) { return error.code === "ENOENT" || error.code === "ENOTDIR"; }
 }
 
 /** Arquivos de entrada de uma pasta de extensão, como o SDK resolve (`resolveExtensionEntries`). */
@@ -211,7 +217,7 @@ function isSameKey(candidate, shortcut) {
  * (`shift+tab` de `app.thinking.cycle`, `ctrl+t` de `app.thinking.toggle`) sem mexer em mais
  * nenhuma tecla nem em nenhuma outra ação do arquivo pessoal.
  */
-function planKeybindings({ agentDir, limitations }) {
+function planKeybindings({ agentDir, limitations, preserve }) {
 	const path = join(agentDir, KEYBINDINGS_FILE);
 	const exists = existsSync(path);
 	let raw = {};
@@ -231,6 +237,7 @@ function planKeybindings({ agentDir, limitations }) {
 	const changes = [];
 	const cas = [];
 	for (const [key, shortcut] of Object.entries(MANAGED_SHORTCUTS)) {
+		if (preserve.includes(key)) continue;
 		const present = Object.hasOwn(raw, key);
 		const value = raw[key];
 		if (present && typeof value !== "string" && !(Array.isArray(value) && value.every((entry) => typeof entry === "string"))) {
@@ -300,7 +307,7 @@ function skillsIn(dir, seen = new Set()) {
  * Plano de registro do Agent. Só lê (`settings.json`, nomes/symlinks de extensões, skills e
  * temas); não escreve nada.
  */
-export function planAgentResources({ agentRoot, agentDir, homeDir }) {
+export function planAgentResources({ agentRoot, agentDir, homeDir, preserveSettings = [], preserveKeybindings = [] }) {
 	const root = assertAbsolute("agentRoot", agentRoot);
 	const agent = assertAbsolute("agentDir", agentDir);
 	const home = assertAbsolute("homeDir", homeDir);
@@ -436,6 +443,8 @@ export function planAgentResources({ agentRoot, agentDir, homeDir }) {
 
 		for (const explicit of aliases.flatMap((name) => explicitByName.get(name) ?? [])) {
 			if (explicit.entries.length === 0) {
+				// Uma entrada antiga cujo alvo sumiu não carrega nada: não há colisão a resolver.
+				if (pathMissing(explicit.path)) continue;
 				item.action = "blocked";
 				item.reason = `entrada pessoal ${explicit.entry} não resolve arquivo de entrada; exclusão exata impossível`;
 				blocking.push(`extensão ${candidate.name}: ${item.reason}`);
@@ -535,7 +544,7 @@ export function planAgentResources({ agentRoot, agentDir, homeDir }) {
 	// Keybindings reservadas que bloqueariam os atalhos do Agent (duas chaves, reversíveis).
 	let lean = false;
 	try { lean = JSON.parse(readFileSync(join(root, "..", "manifest.json"), "utf8")).version >= 3; } catch {}
-	const keybindings = lean ? { path: join(agent, KEYBINDINGS_FILE), report: [], changes: [], cas: [] } : planKeybindings({ agentDir: agent, limitations });
+	const keybindings = lean ? { path: join(agent, KEYBINDINGS_FILE), report: [], changes: [], cas: [] } : planKeybindings({ agentDir: agent, limitations, preserve: preserveKeybindings });
 
 	// O wrapper codemode-mode registra o codemode por modelo; o builtin do Pi não pode subir ao lado.
 	if (extensionsReport.some((item) => item.name === "codemode-mode" && ["register", "already-registered", "exclude-only"].includes(item.action))
@@ -555,6 +564,8 @@ export function planAgentResources({ agentRoot, agentDir, homeDir }) {
 			if (Object.keys(set).length) changes.settings[key] = { set };
 		}
 	}
+
+	for (const key of preserveSettings) delete changes.settings[key];
 
 	const cas = {
 		keybindings: keybindings.cas,
@@ -620,7 +631,7 @@ function casStore(backupDir, value) {
  * Duas fases: (1) preflight de TODAS as chaves (settings, keybindings) contra plano e recibo
  * anterior, só lendo — qualquer CAS violado lança antes de qualquer escrita; (2) escrita.
  */
-export function applyAgentResources({ plan, backupDir }) {
+export function applyAgentResources({ plan, backupDir, replaceReceipt = false }) {
 	if (!plan || plan.version !== PLAN_VERSION) throw new Error(`plano inválido ou de outra versão: ${plan?.version}`);
 	const backup = assertAbsolute("backupDir", backupDir);
 	if (plan.report.blocking.length > 0) {
@@ -642,7 +653,7 @@ export function applyAgentResources({ plan, backupDir }) {
 	// Reaplicação não pode apagar o recibo que ainda descreve o estado anterior: o que já estava
 	// aplicado é carregado do recibo anterior (CAS inclusive), e só o que falta ganha backup novo.
 	let previous = null;
-	if (existsSync(receiptPath)) {
+	if (!replaceReceipt && existsSync(receiptPath)) {
 		const candidate = readJson(receiptPath);
 		if (candidate.version !== RECEIPT_VERSION || candidate.settingsPath !== plan.settingsPath) {
 			throw new Error(`recibo incompatível em ${receiptPath}; preserve e reconcilie antes de reaplicar`);
@@ -685,7 +696,7 @@ export function applyAgentResources({ plan, backupDir }) {
 		if (currentHash === nextHash) {
 			// Já aplicado: idempotente, sem backup novo nem escrita.
 			if (carried && carried.afterHash === currentHash) {
-				settingsEntries.push({ ...carried, reapplied: true });
+				settingsEntries.push({ ...carried, added: receiptArrayAdditions(previous, carried) ?? undefined, reapplied: true });
 				continue;
 			}
 			settingsEntries.push({ key, beforeHash: plannedHash ?? currentHash, afterHash: nextHash, beforeAbsent: plan.cas.settings.keys[key]?.absent === true, casPath: null, reapplied: true });
@@ -697,6 +708,12 @@ export function applyAgentResources({ plan, backupDir }) {
 		const entry = carried?.casPath && carried.afterHash === currentHash
 			? { key, casPath: carried.casPath, beforeHash: carried.beforeHash, beforeAbsent: carried.beforeAbsent, afterHash: nextHash, reapplied: false }
 			: { key, beforeHash: currentHash, beforeAbsent: plan.cas.settings.keys[key]?.absent === true, afterHash: nextHash, reapplied: false, backupValue: { key, value: key in settings ? settings[key] : null, absent: !(key in settings) } };
+		// Optional provenance for reapplies: older readers still use the v1 before CAS and hashes.
+		if (entry.backupValue) entry.added = missing;
+		else {
+			const added = receiptArrayAdditions(previous, carried);
+			if (added) entry.added = [...added, ...missing];
+		}
 		settings[key] = next;
 		settingsEntries.push(entry);
 		changed = true;
@@ -717,7 +734,7 @@ export function applyAgentResources({ plan, backupDir }) {
 			if (hash === carried.beforeHash) continue;
 			throw new Error(`settings.${carried.key} mudou após a aplicação anterior; recibo/CAS preservado, reconcilie antes de reaplicar`);
 		}
-		settingsEntries.push({ ...carried, reapplied: true });
+		settingsEntries.push({ ...carried, added: receiptArrayAdditions(previous, carried) ?? undefined, reapplied: true });
 	}
 
 	// Keybindings: uma entrada por ação gerenciada, arquivo pessoal preservado nas demais chaves.
@@ -840,26 +857,79 @@ export function applyAgentResources({ plan, backupDir }) {
 	return { receiptPath, changed: changed || keybindingsChanged || newlyCreated.length > 0, disabled: false, settings: settingsEntries, keybindings: keybindingEntries, created: newlyCreated.map(({ path }) => path), report: plan.report };
 }
 
+// v0.5.x records the before value in CAS and the ordered inputs to the after value in
+// report. Reconstruct the append and check afterHash before using it as proof of ownership.
+function receiptArrayAdditions(receipt, entry) {
+	if (!entry.casPath || !existsSync(entry.casPath)) return null;
+	const backup = readJson(entry.casPath);
+	const before = asList(backup.value);
+	let additions = entry.added;
+	if (!additions && entry.key === "extensions" && Array.isArray(receipt.report?.extensions)) {
+		const extensions = receipt.report.extensions;
+		const exclusions = extensions.flatMap((item) => item.exclusions ?? []);
+		if (extensions.some((item) => item.name === "codemode-mode" && ["register", "already-registered", "exclude-only"].includes(item.action))) {
+			exclusions.push("-builtin:codemode");
+		}
+		additions = [...new Set(exclusions), ...extensions.filter((item) => item.action === "register").map((item) => item.agentPath)];
+	} else if (!additions && entry.key === "skills") additions = receipt.report?.skills?.register;
+	if (!Array.isArray(additions) || hashValue(backup.absent ? undefined : backup.value) !== entry.beforeHash) return null;
+	const known = new Set(before);
+	const added = additions.filter((value) => !known.has(value));
+	return hashValue([...before, ...added]) === entry.afterHash ? added : null;
+}
+
+function pathWithin(root, path) {
+	const suffix = relative(root, path);
+	return suffix === "" || (!isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`));
+}
+
+function reconcileResourcePaths(entries, oldRoot, target) {
+	const tempRoots = [tmpdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
+	return entries.flatMap((entry) => {
+		if (typeof entry !== "string") return [entry];
+		if (DISABLED.test(entry)) {
+			const path = resolveSettingsEntry(entry, target);
+			if (oldRoot && pathWithin(oldRoot, path)) return [`${entry[0]}${join(target.agentRoot, relative(oldRoot, path))}`];
+			return [entry];
+		}
+		const path = entry.replace(/^\+/, "");
+		if (isAbsolute(path) && tempRoots.some((root) => pathWithin(root, path)) && pathMissing(path)) return [];
+		return [entry];
+	});
+}
+
 /**
  * Desfaz o que o recibo registra, com CAS, em duas fases: (1) preflight de TODAS as entradas
  * (settings, keybindings, arquivos copiados) sem escrever nada; (2) escrita, só se não houve
  * conflito. Qualquer conflito (mudança posterior do usuário, CAS ausente, arquivo ilegível)
  * devolve `conflicts` e deixa o disco intacto — nunca um rollback parcial misturando chaves
  * restauradas com chaves que seguem do Agent. Repetível depois que o usuário reconcilia.
- * Idempotente.
+ * Idempotente no opt-out. Durante a troca (`switchTo`), inverte o delta de arrays e preserva
+ * valores ambíguos com aviso; falta de prova do delta continua sendo conflito.
  */
-export function rollbackAgentResources({ receiptPath }) {
+export function rollbackAgentResources({ receiptPath, switchTo }) {
 	const path = assertAbsolute("receiptPath", receiptPath);
 	const receipt = readJson(path);
 	if (receipt.version !== RECEIPT_VERSION) throw new Error(`recibo de outra versão: ${receipt.version}`);
+	if (switchTo && receipt.settingsPath !== resolve(switchTo.agentDir, "settings.json")) {
+		return { conflicts: [{ path: receipt.settingsPath, reason: "recibo pertence a outro perfil" }] };
+	}
 	const restored = [];
 	const conflicts = [];
 	const skipped = [];
+	const warnings = [];
+	const preserveSettings = [];
+	const preserveKeybindings = [];
+	const preserve = (key, path) => {
+		warnings.push({ key, path, reason: "mudança posterior do usuário preservada" });
+		(path ? preserveKeybindings : preserveSettings).push(key);
+	};
 	const writes = []; // escritas decididas no preflight, executadas só sem conflito
 	const unlinks = [];
 
-	if (receipt.settings.length > 0 && existsSync(receipt.settingsPath)) {
+	if ((switchTo || receipt.settings.length > 0) && existsSync(receipt.settingsPath)) {
 		const settings = readJson(receipt.settingsPath);
+		if (!isPlainObject(settings)) throw new Error(`${receipt.settingsPath} não é um objeto JSON`);
 		const mode = statSync(receipt.settingsPath).mode & 0o777;
 		let changed = false;
 		for (const entry of receipt.settings) {
@@ -868,6 +938,11 @@ export function rollbackAgentResources({ receiptPath }) {
 				let removed = false;
 				for (const [leaf, value] of Object.entries(entry.leaves)) {
 					const name = `${entry.key}.${leaf}`;
+					if (switchTo && ((container !== undefined && !isPlainObject(container)) ||
+						(isPlainObject(container) && Object.hasOwn(container, leaf) && hashValue(container[leaf]) !== hashValue(value)))) {
+						warnings.push({ key: name, reason: "mudança posterior do usuário preservada" });
+						continue; // The planner only fills absent leaves; it won't overwrite this value.
+					}
 					if (!isPlainObject(container) || !Object.hasOwn(container, leaf)) skipped.push({ key: name, reason: "já ausente" });
 					else if (hashValue(container[leaf]) !== hashValue(value)) skipped.push({ key: name, reason: "valor do usuário preservado" });
 					else {
@@ -889,7 +964,21 @@ export function rollbackAgentResources({ receiptPath }) {
 				continue;
 			}
 			if (currentHash !== entry.afterHash) {
-				conflicts.push({ key: entry.key, reason: "mudança posterior do usuário preservada" });
+				if (switchTo) {
+					const current = settings[entry.key];
+					if (["extensions", "skills"].includes(entry.key) && Array.isArray(current)) {
+						const added = receiptArrayAdditions(receipt, entry);
+						if (added) {
+							const owned = new Set(added);
+							const kept = current.filter((value) => !owned.has(value));
+							if (kept.length !== current.length) {
+								settings[entry.key] = kept;
+								restored.push({ key: entry.key });
+								changed = true;
+							}
+						} else conflicts.push({ key: entry.key, reason: "não foi possível comprovar o delta do recibo/CAS" });
+					} else if (current !== undefined || !["extensions", "skills"].includes(entry.key)) preserve(entry.key);
+				} else conflicts.push({ key: entry.key, reason: "mudança posterior do usuário preservada" });
 				continue;
 			}
 			if (!entry.casPath) {
@@ -908,8 +997,23 @@ export function rollbackAgentResources({ receiptPath }) {
 			restored.push({ key: entry.key });
 			changed = true;
 		}
+		if (switchTo) {
+			for (const key of ["extensions", "skills"]) {
+				const current = settings[key];
+				if (!Array.isArray(current)) {
+					if (current !== undefined && !preserveSettings.includes(key)) preserve(key);
+					continue;
+				}
+				const next = reconcileResourcePaths(current, receipt.agentRoot, switchTo);
+				if (next.length !== current.length || next.some((value, index) => value !== current[index])) {
+					settings[key] = next;
+					restored.push({ key });
+					changed = true;
+				}
+			}
+		}
 		if (changed) writes.push({ path: receipt.settingsPath, value: settings, mode });
-	} else if (receipt.settings.length > 0) {
+	} else if (!switchTo && receipt.settings.length > 0) {
 		for (const entry of receipt.settings) {
 			if (entry.leaves || entry.beforeAbsent) skipped.push({ key: entry.key, reason: "já estava ausente antes da aplicação" });
 			else conflicts.push({ key: entry.key, reason: `settings ausente: ${receipt.settingsPath}` });
@@ -952,7 +1056,8 @@ export function rollbackAgentResources({ receiptPath }) {
 			continue;
 		}
 		if (currentHash !== entry.afterHash) {
-			conflicts.push({ key: entry.key, path: entry.path, reason: "mudança posterior do usuário preservada" });
+			if (switchTo) preserve(entry.key, entry.path);
+			else conflicts.push({ key: entry.key, path: entry.path, reason: "mudança posterior do usuário preservada" });
 			continue;
 		}
 		if (!entry.casPath || !existsSync(entry.casPath)) {
@@ -987,10 +1092,35 @@ export function rollbackAgentResources({ receiptPath }) {
 
 	if (conflicts.length > 0) return { receiptPath: path, restored: [], removed: [], conflicts, skipped, changed: false };
 
-	for (const { path: target, value, mode } of writes) writeAtomic(target, `${JSON.stringify(value, null, 2)}\n`, mode);
-	for (const target of unlinks) {
-		unlinkSync(target);
-		removed.push(target);
+	// Keep exact preimages for activation failure recovery (not for a later --rollback).
+	// Only undo writes which actually succeeded, and never overwrite a concurrent edit.
+	const mutations = [
+		...writes.map(({ path, value, mode }) => ({ path, mode, next: Buffer.from(`${JSON.stringify(value, null, 2)}\n`) })),
+		...unlinks.map((path) => ({ path, next: null })),
+	];
+	const applied = [];
+	const restore = () => {
+		for (const { path, next } of applied) {
+			if (next === null ? existsSync(path) : !existsSync(path) || !readFileSync(path).equals(next)) {
+				throw new Error(`${path} mudou após a troca dos recursos; preservado`);
+			}
+		}
+		for (const { path, before, mode } of applied) writeAtomic(path, before, mode);
+	};
+	const preimages = switchTo ? mutations.map(({ path }) => ({ before: readFileSync(path), mode: statSync(path).mode & 0o777 })) : [];
+	try {
+		for (const [index, mutation] of mutations.entries()) {
+			const { path, next, mode } = mutation;
+			if (next === null) { unlinkSync(path); removed.push(path); }
+			else writeAtomic(path, next, mode);
+			if (switchTo) applied.push({ ...mutation, ...preimages[index] });
+		}
+	} catch (error) {
+		if (switchTo) error.restoreResourceSwitch = restore;
+		throw error;
 	}
-	return { receiptPath: path, restored, removed, conflicts, skipped, changed: restored.length > 0 || removed.length > 0 };
+	return {
+		receiptPath: path, restored, removed, conflicts, skipped, changed: mutations.length > 0,
+		...(switchTo && { warnings, preserveSettings, preserveKeybindings, restore }),
+	};
 }
