@@ -60,7 +60,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { registeredSkillsPath } from "./skills.mjs";
-import { AGENT_DIR, AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
+import { AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
 
 export const PLAN_VERSION = 1;
 export const RECEIPT_VERSION = 1;
@@ -912,20 +912,12 @@ function resourcePaths(entries, target) {
 		.map((entry) => pathIdentity(resolveSettingsEntry(entry, target))));
 }
 
-function oldReleaseRoot(agentRoot, store) {
-	if (typeof agentRoot !== "string" || !isAbsolute(agentRoot)) return null;
-	const release = dirname(agentRoot);
-	if (store && pathIdentity(basename(agentRoot)) === AGENT_DIR &&
-		pathIdentity(dirname(release)) === pathIdentity(resolve(store, "runtime", "releases"))) return release;
-	return agentRoot;
-}
-
 function removeManagedArrayEntries(current, additions, baseline, agentRoot, target) {
 	const before = new Set(baseline);
 	const beforePaths = resourcePaths(baseline, target);
 	const exact = new Set(additions ?? []);
 	const known = additions && resourcePaths(additions, target);
-	const oldRoot = oldReleaseRoot(agentRoot, target.store);
+	const oldRoot = typeof agentRoot === "string" && isAbsolute(agentRoot) ? agentRoot : null;
 	return current.filter((value) => {
 		if (before.has(value)) return true;
 		if (typeof value !== "string" || DISABLED.test(value)) return !exact.has(value);
@@ -933,7 +925,7 @@ function removeManagedArrayEntries(current, additions, baseline, agentRoot, targ
 		const identity = pathIdentity(path);
 		if (beforePaths.has(identity)) return true;
 		if (known) return !exact.has(value) && (process.platform !== "win32" || !known.has(identity));
-		// No proof of ownership: keep live paths outside the departing release, including the store.
+		// Only agentRoot is hash-validated; keep live paths outside it, even within the release.
 		if (!value || /^\+?builtin:/.test(value)) return true;
 		return !(oldRoot && pathWithin(oldRoot, path)) && !pathMissing(path);
 	});
@@ -963,7 +955,7 @@ function reconcileResourcePaths(entries, oldRoot, baseline, target) {
  * devolve `conflicts` e deixa o disco intacto — nunca um rollback parcial misturando chaves
  * restauradas com chaves que seguem do Agent. Repetível depois que o usuário reconcilia.
  * Idempotente no opt-out. Durante a troca (`switchTo`), inverte o delta de arrays e preserva
- * valores ambíguos com aviso. Sem prova do delta, só tira caminhos da release anterior ou inexistentes.
+ * valores ambíguos com aviso. Sem prova do delta, só tira caminhos sob agentRoot do par anterior ou inexistentes.
  */
 export function rollbackAgentResources({ receiptPath, switchTo }) {
 	const path = assertAbsolute("receiptPath", receiptPath);
@@ -1029,7 +1021,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 			}
 			if (arrayBackup !== undefined && (currentHash !== entry.afterHash || !arrayBackup)) {
 				const added = receiptArrayAdditions(receipt, entry, arrayBackup);
-				if (!added) warnings.push({ key: entry.key, reason: "delta do recibo/CAS não comprovado; removendo apenas caminhos da release anterior ou inexistentes" });
+				if (!added) warnings.push({ key: entry.key, reason: "delta do recibo/CAS não comprovado; removendo apenas caminhos sob agentRoot do par anterior ou inexistentes" });
 				const kept = removeManagedArrayEntries(current, added, baselines.get(entry.key) ?? [], receipt.agentRoot, switchTo);
 				if (kept.length !== current.length) {
 					settings[entry.key] = kept;

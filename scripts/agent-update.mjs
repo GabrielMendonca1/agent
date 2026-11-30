@@ -1412,7 +1412,7 @@ function switchAgentResources({ store, resources, label, previousReceipt, previo
 	const target = { agentRoot, agentDir, homeDir };
 	let undone;
 	try {
-		undone = rollbackAgentResourcesOrFail(resources, previousReceipt, { ...target, store });
+		undone = rollbackAgentResourcesOrFail(resources, previousReceipt, target);
 		for (const { key, path, reason } of undone.warnings ?? []) {
 			console.warn(`Agent resource switch: ${key}${path ? ` (${path})` : ""}: ${reason}`);
 		}
