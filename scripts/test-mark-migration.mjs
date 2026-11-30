@@ -11,7 +11,7 @@ import { writeAgentConfig } from './lib/agent-runtime.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'agent-mark-migration-'));
 const home = join(root, 'Usuário Ç'), store = join(home, '.local/share/agent'), source = join(home, '.pi/agent'), dest = join(home, '.agent');
-const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_STORE: store, AGENT_REPO: resolve('.'), PI_CODING_AGENT_DIR: join(home, 'inherited pane') };
+const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_STORE: store, AGENT_REPO: resolve('.'), AGENT_FIXTURE: 'inherited', PI_FIXTURE: 'inherited', NODE_OPTIONS: '--no-warnings', PI_CODING_AGENT_DIR: join(home, 'inherited pane') };
 const put = (path, data) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, data); };
 const json = (path, data) => put(path, JSON.stringify(data));
 function migrateCli(expectedStatus, ...args) {
@@ -45,7 +45,6 @@ try {
   put(session, '{"type":"session","version":3,"id":"existing"}\n');
   utimesSync(session, new Date('2024-01-01'), new Date('2024-01-01'));
   const credentialFiles = ['auth.json', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations/one', 'secrets/key', 'mcp.json', 'models.json', 'models-store.json'];
-  const credentialPaths = credentialFiles.map(name => name.split('/')[0]);
   for (const name of credentialFiles) put(join(source, name), 'SECRET_VALUE');
   for (const name of ['subagent-jobs/one', 'keybindings.json', 'project-overviews/repo', 'session-list-index.json']) put(join(source, name), 'profile data');
   const personalResources = ['skills/personal/SKILL.md', 'agents/personal.md', 'prompts/personal.md', 'themes/personal.json'];
@@ -74,34 +73,21 @@ try {
   const dry = run('--dry-run'); assert.ok(dry.copied.length > 10); assert.ok(dry.manual.length >= 3);
   assert.deepEqual(snapshot(home), before, 'dry-run must not change fixture HOME');
   for (const name of personalResources) assert.ok(dry.copied.some(e => e.path === join(dest, name)), name);
-  for (const name of credentialPaths) assert.ok(dry.skipped.some(e => e.path === join(source, name) && e.reason), name);
+  for (const name of ['mcp.json', 'models-store.json']) assert.ok(dry.skipped.some(e => e.path === join(source, name)));
   assert.ok(dry.skipped.some(e => e.path === join(source, 'skills/megamind')));
+  put(join(dest, 'accounts.json'), 'Agent account preserved');
   const migrated = run(); assert.ok(migrated.copied.length > 10);
   for (const name of personalResources) assert.equal(readFileSync(join(dest, name), 'utf8'), 'Mark personal resource');
   assert.ok(!existsSync(join(dest, 'skills/megamind')));
-  assert.deepEqual(snapshot(source), origin, 'Mark origin remains intact');
+  assert.deepEqual(snapshot(source), origin, 'Mark profile remains intact');
   assert.equal(statSync(join(dest, 'sessions/--repo--/one.jsonl')).mtimeMs, statSync(session).mtimeMs);
-  assert.equal(statSync(join(dest, personalResources[0])).mode & 0o777, 0o600);
-  for (const name of credentialPaths) {
-    assert.ok(migrated.skipped.some(e => e.path === join(source, name) && e.reason), name);
-    assert.ok(!existsSync(join(dest, name)), `must not migrate ${name}`);
-  }
-  put(join(dest, 'accounts.json'), 'Agent account preserved');
-  const beforeOptIn = snapshot(home);
-  const optInDry = run('--include-credentials', '--dry-run');
-  assert.deepEqual(snapshot(home), beforeOptIn);
-  const optIn = run('--include-credentials');
-  for (const name of ['auth.json', 'accounts-mirror.json', 'accounts.rotations/one', 'secrets/key', 'models.json']) {
-    for (const report of [optInDry, optIn]) assert.ok(report.copied.some(e => e.path === join(dest, name)), name);
+  for (const name of credentialFiles.filter(name => !['accounts.json', 'mcp.json', 'models-store.json'].includes(name))) {
+    for (const report of [dry, migrated]) assert.ok(report.copied.some(e => e.path === join(dest, name)), name);
     assert.equal(readFileSync(join(dest, name), 'utf8'), 'SECRET_VALUE');
     assert.equal(statSync(join(dest, name)).mode & 0o777, 0o600);
   }
-  assert.ok(optIn.alreadyExisted.some(e => e.path === join(dest, 'accounts.json')));
-  for (const name of ['mcp.json', 'models-store.json']) {
-    assert.ok(optIn.skipped.some(e => e.path === join(source, name)), name);
-    assert.ok(!existsSync(join(dest, name)), name);
-  }
-  assert.deepEqual(snapshot(source), origin, 'opt-in must preserve Mark credentials');
+  assert.ok(migrated.alreadyExisted.some(e => e.path === join(dest, 'accounts.json')));
+  for (const name of ['mcp.json', 'models-store.json']) assert.ok(!existsSync(join(dest, name)));
   assert.deepEqual(JSON.parse(readFileSync(join(dest, 'settings.json'))), { defaultModel: 'agent-model', extensions: ['receipt'], skills: ['receipt'], defaultProvider: 'mark-provider', theme: 'dark' });
   assert.equal(realpathSync(join(links, 'megamind')), realpathSync(join(a, 'megamind')));
   writeAgentConfig({ store, config: config(idB) });
@@ -117,7 +103,6 @@ try {
     assert.equal(forwarded.stdout, expected);
   }
   assert.ok(!existsSync(join(links, 'prometheus'))); assert.equal(readlinkSync(join(links, 'custom')), '/unrelated');
-  assert.ok(lstatSync(join(home, '.agents/mark-migration-backups/prometheus.before-agent-migration')).isSymbolicLink());
   put(join(dest, personalResources[0]), 'Agent skill edited locally');
   const after = snapshot(home), repeated = run();
   assert.equal(repeated.copied.length, 0);
@@ -136,7 +121,7 @@ try {
   symlinkSync(join(home, '.local/bin/agent'), join(dirname(markPi), 'unrelated'));
   symlinkSync('../share/pi-overlay/current/bin/unrelated', pi);
   const beforeUnrelated = snapshot(home);
-  assert.equal(run().launchers[0].status, 'skipped');
+  assert.equal(migrateCli(1).launchers[0].status, 'skipped');
   assert.deepEqual(snapshot(home), beforeUnrelated);
   rmSync(pi);
   symlinkSync(relativeMarkPi, pi);
@@ -149,12 +134,13 @@ try {
   put(agent, '#!/bin/bash\nprintf "SECRET_VALUE\\n" >&2\nexit 9\n');
   const failedProbe = migrateCli(1);
   assert.ok(failedProbe.error);
-  assert.equal(failedProbe.launchers[0].status, 'blocked');
+  assert.equal(failedProbe.launchers[0].status, 'rolled-back');
+  assert.equal(failedProbe.launchers[0].probe, 'failed');
   assert.equal(failedProbe.launchers[0].backup, null);
   assert.equal(readlinkSync(pi), relativeMarkPi);
   put(agent, goodAgent);
   const converted = run().launchers[0];
-  assert.deepEqual(converted, { path: pi, status: 'converted', backup: `${pi}.before-agent-migration-1` });
+  assert.deepEqual(converted, { path: pi, status: 'converted', backup: `${pi}.before-agent-migration-1`, probe: 'passed' });
   assert.ok(lstatSync(pi).isFile());
   assert.equal(readlinkSync(converted.backup), relativeMarkPi);
   assert.equal(realpathSync(converted.backup), realpathSync(markPi));
@@ -222,45 +208,24 @@ try {
   const beforeWin=snapshot(winHome);
   migrateFromMark({...options,dryRun:true});
   assert.deepEqual(snapshot(winHome),beforeWin);
-  const profileError = migrateFromMark({ ...options, createSymlink: () => { throw new Error('simulated skill failure'); },
-    probeLauncher: () => ({ status: 0 }) });
-  assert.equal(profileError.error, 'simulated skill failure');
-  assert.deepEqual(profileError.launchers.map(e => e.status), ['not-converted', 'not-converted']);
-  assert.equal(realpathSync(winSkill), realpathSync(markTarget));
-  const failedWinProbe = migrateFromMark({ ...options, probeLauncher: path => ({ status: path.endsWith('.ps1') ? 1 : 0 }),
-    createSymlink: () => assert.fail('must not stage skills after a failed probe') });
-  assert.match(failedWinProbe.error, /probe failed/);
-  assert.equal(realpathSync(winSkill), realpathSync(markTarget));
-  assert.equal(readFileSync(cmdPath, 'utf8'), markText);
-  assert.equal(readFileSync(psPath, 'utf8'), markText);
-  const junctions=[];
+  const junctions = [];
   const probes = [];
-  const withProbes = { ...options, probeLauncher: path => {
-    assert.equal(readFileSync(cmdPath, 'utf8'), markText);
-    assert.equal(readFileSync(psPath, 'utf8'), markText);
-    assert.equal(realpathSync(winSkill), realpathSync(markTarget));
+  const failedWinProbe = migrateFromMark({ ...options, createSymlink: (target, path, type) => {
+    junctions.push(type);
+    symlinkSync(target, path);
+  }, probeLauncher: path => {
+    assert.match(readFileSync(path, 'utf8'), /forwarding wrapper v3/);
+    assert.equal(realpathSync(winSkill), realpathSync(join(winStore, 'skills/demo')));
     probes.push(path);
-    return { status: 0 };
-  } };
-  const rolledBack = migrateFromMark({ ...withProbes, createSymlink: (target,path,type) => {
-    junctions.push([target,path,type]); symlinkSync(target,path);
-  }, renameLauncher: (from, to) => {
-    if (to === psPath) {
-      assert.match(readFileSync(cmdPath, 'utf8'), /forwarding wrapper v3/);
-      throw Object.assign(new Error('simulated locked pi.ps1'), { code: 'EPERM' });
-    }
-    renameSync(from, to);
+    return { status: path === psPath ? 1 : 0 };
   } });
-  assert.equal(rolledBack.error, 'EPERM');
-  assert.deepEqual(rolledBack.launchers.map(e => e.status), ['rolled-back', 'blocked']);
-  assert.equal(rolledBack.launchers[0].backup, null);
-  assert.equal(readFileSync(rolledBack.launchers[1].backup, 'utf8'), markText);
-  assert.equal(readFileSync(cmdPath, 'utf8'), markText);
+  assert.deepEqual(probes, [cmdPath, psPath]);
+  assert.deepEqual(junctions, ['junction']);
+  assert.match(failedWinProbe.error, /probe failed/);
+  assert.deepEqual(failedWinProbe.launchers.map(e => [e.status, e.probe]), [['converted', 'passed'], ['rolled-back', 'failed']]);
   assert.equal(readFileSync(psPath, 'utf8'), markText);
-  assert.equal(realpathSync(winSkill), realpathSync(markTarget));
-  assert.equal(probes.length, 2);
-  assert.ok(probes.every(path => !existsSync(path)));
-  const winReport = migrateFromMark(withProbes);
+  assert.equal(realpathSync(winSkill), realpathSync(join(winStore, 'skills/demo')));
+  const winReport = migrateFromMark({ ...options, probeLauncher: () => ({ status: 0 }) });
   assert.equal(winReport.error, undefined);
   const cmdBytes = readFileSync(cmdPath);
   assert.ok(cmdBytes.every(byte => byte < 128), 'default .cmd must be ASCII even in a Unicode home');
@@ -278,8 +243,6 @@ try {
   assert.match(ps, /if \(\$useDefault\) \{ \$env:PI_CODING_AGENT_DIR = /);
   assert.match(ps, /agent.cmd.*@args/);
   for (const ext of ['cmd','ps1']) assert.equal(readFileSync(join(winHome,`.local/bin/pi.${ext}.before-agent-migration`),'utf8'),'# pi-overlay Mark launcher');
-  assert.equal(junctions.length,2);
-  assert.ok(junctions.every(([target,,type])=>resolve(target)===target&&type==='junction'));
   assert.equal(realpathSync(winSkill),realpathSync(join(winStore,'skills/demo')));
   const installedProbes = [];
   const installedReport = migrateFromMark({ ...options, probeLauncher: path => {
@@ -289,7 +252,7 @@ try {
   assert.deepEqual(installedProbes, [cmdPath, psPath]);
   assert.deepEqual(installedReport.launchers.map(e => e.status), ['already-forwarding', 'already-forwarding']);
   put(cmdPath, '@echo off\r\nrem not our launcher; comments mention agent.cmd\r\n');
-  const unmanaged = migrateFromMark(options);
+  const unmanaged = migrateFromMark({ ...options, probeLauncher: () => ({ status: 0 }) });
   assert.equal(unmanaged.launchers[0].status, 'skipped');
   assert.match(readFileSync(cmdPath, 'utf8'), /not our launcher/);
   put(cmdPath, markText);
@@ -297,7 +260,7 @@ try {
   const partial = migrateFromMark({ ...options, probeLauncher: path => path.endsWith('.ps1')
     ? { status: 1, policyBlocked: true } : { status: 0 } });
   assert.equal(partial.error, undefined);
-  assert.deepEqual(partial.launchers.map(e => e.status), ['converted', 'blocked']);
+  assert.deepEqual(partial.launchers.map(e => e.status), ['converted', 'rolled-back']);
   assert.match(partial.launchers[1].reason, /execution policy/);
   assert.equal(readFileSync(psPath, 'utf8'), markText);
   put(cmdPath, markText);

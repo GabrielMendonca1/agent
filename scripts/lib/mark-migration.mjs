@@ -1,7 +1,7 @@
 import { constants, chmodSync, copyFileSync, existsSync, lstatSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -9,10 +9,12 @@ const info = p => { try { return lstatSync(p); } catch (e) { if (e.code === 'ENO
 const within = (root, p) => p === root || p.startsWith(root + sep);
 
 function probeForwarder(path, { platform, home }) {
-  // Exercise the baked fallback, not the Megamind pane that invoked migration.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    !['PI_CODING_AGENT_DIR', 'HOME', 'USERPROFILE', 'AGENT_STORE', '_AGENT_MIGRATION_PROBE'].includes(key.toUpperCase())));
-  Object.assign(env, { HOME: home, USERPROFILE: home });
+  const env = { HOME: home, USERPROFILE: home };
+  const allowed = ['PATH', 'TEMP', 'TMP', 'LANG', ...(platform === 'win32' ? ['SystemRoot', 'ComSpec', 'PATHEXT'] : [])];
+  for (const name of allowed) {
+    const key = platform === 'win32' ? Object.keys(process.env).find(key => key.toUpperCase() === name.toUpperCase()) : name;
+    if (key && process.env[key] !== undefined) env[name] = process.env[key];
+  }
   const options = { env, stdio: 'ignore', timeout: 15_000, windowsHide: true };
   if (platform !== 'win32') return spawnSync(path, ['--version'], options);
   if (path.endsWith('.ps1')) {
@@ -22,14 +24,13 @@ function probeForwarder(path, { platform, home }) {
     return { ...result, policyBlocked: /PSSecurityException/.test(result.stderr) &&
       /FullyQualifiedErrorId\s*:\s*UnauthorizedAccess\b/.test(result.stderr) };
   }
-  env._AGENT_MIGRATION_PROBE = path;
-  return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/v:off', '/s', '/c', '""%_AGENT_MIGRATION_PROBE%" --version"'],
-    { ...options, windowsVerbatimArguments: true });
+  return spawnSync(env.ComSpec || 'cmd.exe', ['/d', '/v:off', '/s', '/c', '"".\\pi.cmd" --version"'],
+    { ...options, cwd: dirname(path), windowsVerbatimArguments: true });
 }
 
 export function migrateFromMark({ platform = process.platform, createSymlink = symlinkSync, renameLauncher = renameSync,
-  probeLauncher = probeForwarder, dryRun = false, includeCredentials = false, home = homedir(),
-  store = process.env.AGENT_STORE || join(home, '.local/share/agent'), destination = join(home, '.agent') } = {}) {
+  probeLauncher = probeForwarder, dryRun = false, includeCredentials = true, home = homedir(),
+  store = join(home, '.local/share/agent'), destination = join(home, '.agent') } = {}) {
   home = resolve(home); store = resolve(store); destination = resolve(destination);
   const source = join(home, '.pi/agent'), markStore = join(home, '.local/share/pi-overlay');
   const report = { dryRun, includeCredentials, destination, copied: [], alreadyExisted: [], skipped: [], manual: [], launchers: [] };
@@ -67,19 +68,17 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
       }
     }
   }
-  function backup(path, adjacent = false) {
+  function backup(path) {
     const st = info(path);
-    const base = st.isSymbolicLink() && !adjacent ? join(dirname(dirname(path)), 'mark-migration-backups', basename(path)) : path;
-    let dst = `${base}.before-agent-migration`, n = 0;
-    while (info(dst)) dst = `${base}.before-agent-migration-${++n}`;
+    if (!st) return null;
+    const base = `${path}.before-agent-migration`;
+    let saved = base, n = 0;
+    while (info(saved)) saved = `${base}-${++n}`;
     if (!dryRun) {
-      mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
-      if (st.isSymbolicLink()) {
-        const target = readlinkSync(path);
-        createSymlink(adjacent ? target : resolve(dirname(path), target), dst, platform === 'win32' ? 'junction' : undefined);
-      } else { copyFileSync(path, dst, constants.COPYFILE_EXCL); chmodSync(dst, st.mode & 0o777); }
+      if (st.isSymbolicLink()) createSymlink(readlinkSync(path), saved);
+      else copyFileSync(path, saved, constants.COPYFILE_EXCL);
     }
-    return dst;
+    return saved;
   }
   function isMarkLauncherLink(path) {
     try {
@@ -156,7 +155,7 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
       throw new Error('Source and destination overlap');
     }
     safeParents(source); safeParents(destination);
-    // Opt in to copying credentials as opaque files; never load or report their values.
+    // Copy credentials as opaque files; never load or report their values.
     for (const name of ['auth.json', 'accounts.json', 'accounts-mirror.json', 'accounts.rotations', 'secrets', 'models.json']) {
       const path = join(source, name);
       if (includeCredentials) copy(path, join(destination, name));
@@ -229,50 +228,23 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
     }
     inspectTrees(worktrees);
   }
-  const skillChanges = [];
-  let skillStaging;
-  function planSkills() {
+  function migrateSkills() {
     const skills = join(home, '.agents/skills');
     safeParents(dirname(skills));
-    if (info(skills)?.isDirectory() && !info(skills).isSymbolicLink() && !existsSync(join(store, 'skills'))) record('manual', skills, 'Agent standard skills unavailable; activate Agent before migrating links');
-    else if (info(skills)?.isDirectory() && !info(skills).isSymbolicLink()) {
-      for (const name of readdirSync(skills).sort()) {
-        const link = join(skills, name);
-        if (!info(link)?.isSymbolicLink()) continue;
-        const target = resolve(skills, readlinkSync(link));
-        if (!within(markStore, target)) continue;
-        const standard = join(store, 'skills', name);
-        skillChanges.push({ link, standard: existsSync(standard) ? standard : null });
-      }
+    if (!info(skills)?.isDirectory()) return;
+    if (!existsSync(join(store, 'skills'))) {
+      record('manual', skills, 'Agent standard skills unavailable; activate Agent before migrating links');
+      return;
     }
-  }
-  const skillReason = ({ standard, saved }) => `${standard ? 'repoint to Agent' : 'remove obsolete Mark link'}; backup: ${saved}`;
-  function prepareSkills() {
-    for (const [index, change] of skillChanges.entries()) {
+    for (const name of readdirSync(skills).sort()) {
+      const link = join(skills, name);
+      if (!info(link)?.isSymbolicLink() || !within(markStore, resolve(skills, readlinkSync(link)))) continue;
+      const standard = join(store, 'skills', name), available = existsSync(standard);
       if (!dryRun) {
-        skillStaging ??= mkdtempSync(join(home, '.agents', '.mark-migration-'));
-        change.original = join(skillStaging, `${index}-original`);
-        if (change.standard) {
-          change.replacement = join(skillStaging, `${index}-replacement`);
-          createSymlink(change.standard, change.replacement, platform === 'win32' ? 'junction' : undefined);
-          if (platform !== 'win32') symlinkSync(readlinkSync(change.link), change.original);
-        }
+        unlinkSync(link);
+        if (available) createSymlink(standard, link, platform === 'win32' ? 'junction' : undefined);
       }
-    }
-    for (const change of skillChanges) change.saved = backup(change.link);
-  }
-  function cutOverSkills() {
-    for (const change of skillChanges) {
-      // Windows cannot reliably replace one junction with another in one rename.
-      // Move (don't unlink) the original, after the replacement is ready.
-      if (!change.replacement || platform === 'win32') {
-        renameSync(change.link, change.original);
-        change.restore = true;
-      }
-      if (change.replacement) {
-        renameSync(change.replacement, change.link);
-        change.installed = change.restore = true;
-      }
+      record('copied', link, available ? 'repoint to Agent' : 'remove obsolete Mark link');
     }
   }
   const candidates = wrappers.map(([name, forwarding]) => {
@@ -281,128 +253,85 @@ exec ${shellQuote(join(home, '.local/bin/agent'))} "$@"
     report.launchers.push(entry);
     return { name, forwarding, entry };
   });
-  const pending = [];
-  const swapped = [];
-  const ready = [];
-  let preserveSkillStaging = false;
-  let active;
+  const fail = error => error.code || (error instanceof SyntaxError ? 'Invalid settings JSON' : error.message);
   try {
-    for (const candidate of candidates) {
-      active = candidate;
-      const { entry, name, forwarding } = candidate;
+    migrateProfile();
+    migrateSkills();
+    if (report.manual.some(item => item.reason.startsWith('durable importer failed'))) report.error = 'Durable session import failed';
+  } catch (error) {
+    report.error = fail(error);
+    return report;
+  }
+  for (const { entry, name, forwarding } of candidates) {
+    let temp, installed = false;
+    try {
       const st = info(entry.path);
       const content = st?.isFile() ? readFileSync(entry.path, 'utf8') : '';
       const markerLine = `${name === 'pi.cmd' ? 'rem' : '#'} ${marker}`;
       const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
       const managed = ['', ' v2', ' v3'].some(version => lines.includes(markerLine + version));
       const mark = /pi-overlay|mark-ii/.test(content) || (platform !== 'win32' && st?.isSymbolicLink() && isMarkLauncherLink(entry.path));
-      if (!mark && !managed) {
+      if (st && !mark && !managed) {
         entry.status = 'skipped';
-        record('skipped', entry.path, 'missing or unrecognized launcher; preserved');
-      } else if (name === 'pi.cmd' && unsupportedCmd) {
-        entry.reason = 'Destination cannot be represented in an ASCII .cmd launcher; use PowerShell or an ASCII path relative to USERPROFILE';
-        record('manual', entry.path, entry.reason);
-      } else {
-        candidate.current = managed && content === forwarding;
-        pending.push(candidate);
-      }
-    }
-    active = undefined;
-    migrateProfile();
-    planSkills();
-    if (report.manual.some(item => item.reason.startsWith('durable importer failed'))) {
-      throw new Error('Durable session import failed; launchers unchanged');
-    }
-    for (const candidate of pending) {
-      active = candidate;
-      const { entry, name, forwarding } = candidate;
-      if (dryRun && !candidate.current) {
-        entry.backup = backup(entry.path, true);
-        entry.status = 'planned';
-        record('copied', entry.path, `forward to Agent; backup: ${entry.backup}`);
+        record('skipped', entry.path, 'unrecognized launcher; preserved');
         continue;
       }
-      if (!dryRun && !candidate.current) {
-        // The probe must resolve the same sibling Agent command as the final launcher.
-        candidate.temp = join(dirname(entry.path), `.mark-migration-${randomUUID()}-${name}`);
-        writeFileSync(candidate.temp, forwarding, { flag: 'wx', mode: 0o755 });
+      if (name === 'pi.cmd' && unsupportedCmd) {
+        entry.reason = 'Destination cannot be represented in an ASCII .cmd launcher';
+        record('manual', entry.path, entry.reason);
+        continue;
       }
-      if (!dryRun) {
-        const result = probeLauncher(candidate.temp ?? entry.path, { platform, home });
-        if (result.status !== 0 || result.error || result.signal) {
-          const cmd = candidates.find(item => item.name === 'pi.cmd');
-          if (name === 'pi.ps1' && result.policyBlocked && (ready.includes(cmd) || cmd?.entry.status === 'already-forwarding')) {
-            entry.status = 'blocked';
-            entry.reason = 'PowerShell execution policy blocked the --version probe; pi.ps1 was left unchanged';
-            record('manual', entry.path, entry.reason);
-            continue;
-          }
-          const detail = result.policyBlocked ? 'PowerShell execution policy' : result.error?.code || result.signal || `exit ${result.status}`;
-          throw new Error(`Launcher --version probe failed (${detail}); launchers unchanged`);
+      const current = managed && content === forwarding;
+      if (!current) {
+        entry.backup = backup(entry.path);
+        if (!dryRun) {
+          mkdirSync(dirname(entry.path), { recursive: true });
+          temp = join(dirname(entry.path), `.mark-migration-${randomUUID()}-${name}`);
+          writeFileSync(temp, forwarding, { flag: 'wx', mode: 0o755 });
+          renameLauncher(temp, entry.path);
+          installed = true;
         }
       }
-      if (candidate.current) {
-        entry.status = 'already-forwarding';
-        record('alreadyExisted', entry.path, dryRun ? 'managed forwarder; not probed in dry-run' : 'already forwards to Agent');
-      } else ready.push(candidate);
-    }
-    active = undefined;
-    prepareSkills();
-    if (!dryRun) {
-      // Complete all backups before publishing any launcher or skill link.
-      for (const candidate of ready) {
-        active = candidate;
-        candidate.entry.backup = backup(candidate.entry.path, true);
+      if (!dryRun) {
+        let result;
+        try { result = probeLauncher(entry.path, { platform, home }); }
+        catch (error) { result = { error }; }
+        const passed = result.status === 0 && !result.error && !result.signal;
+        entry.probe = passed ? 'passed' : 'failed';
+        if (!passed) {
+          const detail = result.policyBlocked ? 'PowerShell execution policy' : result.error?.code || (result.error ? 'could not run probe' : result.signal || `exit ${result.status}`);
+          entry.reason = `Launcher --version probe failed (${detail})`;
+          if (installed) {
+            try {
+              if (entry.backup) renameLauncher(entry.backup, entry.path);
+              else unlinkSync(entry.path);
+              entry.status = 'rolled-back';
+              entry.backup = null;
+            } catch (error) {
+              entry.status = 'rollback-failed';
+              entry.reason += `; rollback failed (${fail(error)})`;
+            }
+          } else entry.status = 'blocked';
+          const cmdPassed = candidates.some(item => item.name === 'pi.cmd' && item.entry.probe === 'passed');
+          if (!(name === 'pi.ps1' && result.policyBlocked && cmdPassed && entry.status !== 'rollback-failed')) report.error ??= entry.reason;
+          record('manual', entry.path, entry.reason);
+          continue;
+        }
       }
-      active = undefined;
-      cutOverSkills();
-      for (const candidate of ready) {
-        active = candidate;
-        const { entry, temp } = candidate;
-        renameLauncher(temp, entry.path);
-        entry.status = 'converted';
-        swapped.push(candidate);
+      entry.status = current ? 'already-forwarding' : dryRun ? 'planned' : 'converted';
+      record(current ? 'alreadyExisted' : 'copied', entry.path, current ? 'managed Agent launcher' : 'forward to Agent');
+    } catch (error) {
+      entry.status = 'blocked';
+      entry.reason = fail(error);
+      report.error ??= entry.reason;
+      record('manual', entry.path, entry.reason);
+    } finally {
+      if (temp) {
+        try { rmSync(temp, { force: true }); }
+        catch { record('manual', temp, 'Could not remove temporary launcher'); }
       }
-      for (const { entry } of swapped) record('copied', entry.path, `forward to Agent; backup: ${entry.backup}`);
-    }
-    for (const change of skillChanges) record('copied', change.link, skillReason(change));
-  } catch (error) {
-    report.error = error.code || (error instanceof SyntaxError ? 'Invalid settings JSON' : error.message);
-    if (active) {
-      active.entry.status = 'blocked';
-      active.entry.reason = report.error;
-      record('manual', active.entry.path, report.error);
-    }
-    for (const { entry } of swapped.reverse()) {
-      try {
-        renameLauncher(entry.backup, entry.path);
-        entry.backup = null; // The rename consumed the backup and restored the original.
-        entry.status = 'rolled-back';
-      } catch (rollbackError) {
-        entry.status = 'rollback-failed';
-        record('manual', entry.path, `Restore launcher from ${entry.backup} (${rollbackError.code || 'rename failed'})`);
-      }
-    }
-    for (const change of skillChanges.reverse()) {
-      if (!change.restore) continue;
-      try {
-        if (platform === 'win32' && change.installed) renameSync(change.link, change.replacement);
-        renameSync(change.original, change.link);
-      } catch (rollbackError) {
-        preserveSkillStaging = true;
-        record('manual', change.link, `Restore skill link from ${change.saved} (${rollbackError.code || 'rename failed'})`);
-      }
-    }
-  } finally {
-    if (skillStaging && !preserveSkillStaging) {
-      try { rmSync(skillStaging, { recursive: true, force: true }); }
-      catch { record('manual', skillStaging, 'Could not remove staged skill links'); }
-    }
-    for (const { temp } of pending) {
-      if (!temp) continue;
-      try { rmSync(temp, { force: true }); }
-      catch { record('manual', temp, 'Could not remove staged launcher'); }
     }
   }
+  if (!dryRun && !report.launchers.some(entry => entry.probe === 'passed')) report.error ??= 'No Agent forwarding launcher passed --version';
   return report;
 }
