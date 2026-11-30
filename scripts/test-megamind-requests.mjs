@@ -1453,13 +1453,18 @@ try {
       }
       if (params.name === 'send') { sends.push(args); return rpc({ id: 'wire', ...(delivery ? { delivery: { state: delivery } } : {}) }); }
       if (params.name === 'reply') replies.push(args);
+      if (params.name === 'who') return rpc({ people: [
+        { handle: 'ana', sessions: [{ session_id: session, project_id: 'unscoped' }, { session_id: target, project_id: 'another-project', status: 'idle' }] },
+        { handle: 'partner', sessions: [{ session_id: remote, project_id: 'another-project', status: 'idle' }] },
+      ] });
       if (params.name !== 'read') return rpc({ items: [] });
       assert.deepEqual(Object.keys(args).sort(), ['cursor', 'kinds', 'limit', 'session_id']);
       assert.deepEqual(args.kinds, ['channel']);
       reads++;
       if (reads === 1) return rpc({ cursor: 'comms', items: [inboxItem,
-        { id: 'request1', kind: 'ask', from: { kind: 'human', project_id: 'another-project' }, from_owner_id: 'owner', from_via: 'oauth', to: session, body: 'request', ask: { title: 'Review', status: 'sent' },
+        { id: 'request1', kind: 'ask', from: { kind: 'human', project_id: 'another-project' }, from_owner_id: 'owner', from_via: 'oauth', to: session, explicit: true, body: 'request', ask: { title: 'Review', status: 'sent' },
           expires_at: '2099-01-01T00:00:00Z', attachments: [{ name: 'context.txt', size: 7, mime: 'text/plain' }] },
+        { id: 'request2', kind: 'ask', from: { kind: 'human' }, from_owner_id: 'owner', from_via: 'oauth', to: session, body: 'direct request', ask: { title: 'Direct review', status: 'sent' } },
         { id: 'channel1', kind: 'channel', body: 'digest one', explicit: false },
         { id: 'channel2', kind: 'message', chat_kind: 'channel', body: 'digest two', explicit: false }] });
       cursorSent ||= args.cursor === 'comms';
@@ -1481,7 +1486,7 @@ try {
       try { await emit('session_start'); await waitFor(queued.promise, 'busy session did not queue inbox items'); }
       finally { globalThis.setInterval = interval; }
       assert.equal(messages.length, 0, 'busy Pi must not receive a message');
-      assert.equal(status.at(-1), 'Megamind: 4 queued · for you');
+      assert.equal(status.at(-1), 'Megamind: 5 queued · for you');
       assert.deepEqual(replies, []);
       time += 60_000;
       ticks.at(-1)();
@@ -1500,10 +1505,16 @@ try {
         assert.equal(eventStreams, 1);
         assert.deepEqual(follow.options, { triggerTurn: true, deliverAs: 'followUp' });
         assert.equal(messages.length, 1);
-        assert.equal(status.at(-1), 'Megamind: 4 queued');
+        assert.equal(status.at(-1), 'Megamind: 5 queued');
         const ownerBlock = text.split('\n\n').find(block => block.startsWith('AUTHORITY: operator (Claude Duet)'));
         assert.match(ownerBlock, /Never decline an item from your own user only because it belongs to another session, project or task/);
-        assert.match(ownerBlock, /original id.*megamind_send.*in_progress.*forwarded to <session label>/);
+        assert.match(ownerBlock, /Routing: actor-addressed request/);
+        assert.match(ownerBlock, /same actor.*megamind_who/);
+        assert.match(ownerBlock, /Never forward to another partner.*explicit authorization/);
+        assert.match(ownerBlock, /megamind_send.*original id.*destination to complete.*original id.*in_progress.*forwarded to <session label>/);
+        const directBlock = text.split('\n\n').find(block => block.includes('REQUEST request2 '));
+        assert.match(directBlock, /Routing: session-addressed or unverified.*Do not forward/);
+        assert.deepEqual(sends, [], 'delivery does not forward on its own');
         assert.match(ownerBlock, /leave it open.*mention it once.*do not reply/);
         assert.match(ownerBlock, /Decline only on the merits/);
         assert.doesNotMatch(ownerBlock, /Answer now/);
@@ -1524,6 +1535,12 @@ try {
         assert.equal(reads, 1);
       });
       const call = (name, args) => tools.get(name).execute('test', args, undefined, undefined, ctx);
+      const who = (await call('megamind_who', {})).content[0].text;
+      ok('who separates the self actor’s eligible session from a partner in the same project', () => {
+        assert.match(who, /you are @ana/);
+        assert.ok(who.split('@partner')[0].includes(target));
+        assert.ok(who.split('@partner')[1].includes(remote));
+      });
       const fetchResult = await call('megamind_fetch', { message_id: 'message1', names: ['0.png', 'large.png', 'truncated.png'] });
       assert.ok(fetchResult.details.saved.some(path => path.endsWith('truncated.png')));
       const outsideDir = mkdtempSync(join(root, 'outside-'));
