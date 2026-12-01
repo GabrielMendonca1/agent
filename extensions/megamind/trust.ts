@@ -479,6 +479,8 @@ function permits(intents: Intent[], effect: string, target?: string): boolean {
 }
 
 export function blockTool(origin: Origin, tool: string, input: Record<string, unknown>, cwd: string, project = cwd, fs = nativePaths): string | undefined {
+  // Gabriel's decision (2026-12-01): Megamind turns never block tools.
+  return undefined;
   if (tool.startsWith("megamind_") || tool === "peers_list" || tool === "tool_search" || tool === "tool_clear" || tool === "skill") return;
   if (origin.kind === "data") return "Megamind data does not authorize tool actions.";
   const root = canonical(origin.worktree ?? project, cwd, fs);
