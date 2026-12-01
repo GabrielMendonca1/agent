@@ -410,6 +410,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const raw = field === "body" ? item.body ?? text(item.task?.body) ?? (item.message ? "message" : undefined) : item.result;
       const actor = attested(item, field);
       if (!actor || !raw || forwarded(raw)) return DATA;
+      // Gabriel's decision: an item attested from the owner's own account (another
+      // session or connector of the same person) carries the owner's full authority.
+      if (owner && actor === owner) return OWNER;
       const author = object(item.message?.author) ? item.message.author : undefined;
       const operator = actor === owner && ownerProof === proof && (field === "body" ? item.from_via : item.result_via) === "oauth"
         && (!v7Inbox || (author?.operator === true && author.actor === actor));
