@@ -250,6 +250,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   }
   let locallyPrompted = false;
   let originRef: string | undefined;
+  // Origin of the last settled turn: a subagent/jobs/checks result arrives after
+  // agent_settled reset origin, and continues the work of that turn.
+  let settledOrigin = DATA;
   const deliveryOrigins = new Map<string, Origin>();
   let registered = false;
   let presence: Presence | undefined;
@@ -549,6 +552,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     sshTask = undefined;
     ownerClosing = false;
     origin = DATA;
+    settledOrigin = DATA;
     humanInputs = [];
     nextUserInput = false;
     locallyPrompted = false;
@@ -1533,7 +1537,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       return;
     }
     // Results of work this session started (subagent, jobs, checks) continue the turn that started it.
-    if (LOCAL_RESULT_TYPES.has(event.message.customType)) { nextUserInput = false; return; }
+    if (LOCAL_RESULT_TYPES.has(event.message.customType)) { nextUserInput = false; locallyPrompted = false; origin = settledOrigin; return; }
     const details = event.message.details;
     const key = event.message.customType === MESSAGE_TYPE && object(details) ? text(details.deliveryOrigin) : undefined;
     locallyPrompted = false;
@@ -1655,6 +1659,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // máximo a cada 5 s) acontece assim que dá.
   pi.on("agent_settled", async (_event, ctx) => {
     humanInputs = [];
+    settledOrigin = origin;
     origin = DATA;
     originRef = undefined;
     locallyPrompted = false;
