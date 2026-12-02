@@ -7,7 +7,7 @@ export default function (pi: ExtensionAPI) {
   // Relies on Pi 1.4.0 reading options.mode lazily on each loadout.
   // Keep interactive tools declared without removing their script-callable exposure.
   // subagent: its schema exceeds the codemode inline budget, so hiding it left the model without it.
-  // jobs: start waits up to 5 minutes and completion wakes the model, so it stays a direct call too.
+  // jobs: start returns after at most 10 seconds and completion wakes the model, so it stays a direct call too.
   const alwaysDeclared = new Set([
     'ask_user', 'plan', 'subagent', 'jobs',
     'megamind_who', 'megamind_send', 'megamind_reply', 'megamind_ask', 'megamind_read',

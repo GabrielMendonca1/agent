@@ -81,11 +81,11 @@ export default function jobs(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "jobs", label: "jobs",
-    description: "Run background bash commands and manage bash/codemode jobs. Start waits up to 5 minutes, then returns a jobId and output tail. Completion wakes the model when idle. Logs are saved under the session's jobs directory.",
+    description: "Run background bash commands and manage bash/codemode jobs. Start waits up to 10 seconds (short commands return inline), then returns a jobId and output tail while the command keeps running. Completion wakes the model when idle. Logs are saved under the session's jobs directory.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("start"), Type.Literal("status"), Type.Literal("wait"), Type.Literal("output"), Type.Literal("cancel")]),
       command: Type.Optional(Type.String()), jobId: Type.Optional(Type.String()),
-      timeout_s: Type.Optional(Type.Number({ minimum: 0, maximum: 2147483, description: "Wait duration in seconds (default 300); also bounds the initial start wait." })),
+      timeout_s: Type.Optional(Type.Number({ minimum: 0, maximum: 2147483, description: "Wait duration in seconds: start default 10, wait default 300." })),
     }),
     async execute(_id, args, signal, _onUpdate, ctx) {
       context = ctx;
@@ -96,7 +96,7 @@ export default function jobs(pi: ExtensionAPI) {
         if (!args.command?.trim()) throw new Error("command is required for start");
         if (signal?.aborted) throw new Error("Operation aborted");
         job = registry.start(args.command, ctx.cwd, ctx.sessionManager.getSessionDir(), sessionId);
-        await registry.wait(job, args.timeout_s ?? 300, signal);
+        await registry.wait(job, args.timeout_s ?? 10, signal);
       } else {
         if (!args.jobId && args.action === "status") return { content: [{ type: "text", text: registry.list(sessionId).map(job => `${job.jobId} ${job.kind} ${job.status}`).join("\n") || "No jobs" }], details: {} };
         if (!args.jobId) throw new Error("jobId is required");
