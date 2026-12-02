@@ -1,6 +1,6 @@
 ---
 name: megamind
-description: "Megamind: use for partner coordination across machines, incoming messages or requests, and desktop app tasks involving terminals, worktrees, the built-in browser or native GUI via arca/orca."
+description: "Megamind: use for partner coordination across machines, incoming messages or requests, and desktop app tasks involving terminals, opening or handing work to another agent session (always through the app, never Terminal.app or osascript), worktrees, the built-in browser or native GUI via arca/orca."
 ---
 
 # Megamind
