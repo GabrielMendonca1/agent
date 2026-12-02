@@ -2419,6 +2419,78 @@ try {
       else process.env.ARCA_MEGAMIND_CACHE = priorCache;
     }
   }
+  {
+    // An ask_user reply consumed by the tool must not stay pending in the v7
+    // journal: it blocked new intake for a live session until restart.
+    const priorCache = process.env.ARCA_MEGAMIND_CACHE;
+    process.env.ARCA_MEGAMIND_CACHE = join(root, 'askuser-cache');
+    const cwd = join(root, 'askuser-repo');
+    mkdirSync(cwd);
+    execFileSync('git', ['init', '-q', cwd]);
+    execFileSync('git', ['-C', cwd, 'config', 'remote.origin.url', 'https://example.org/team/v7.git']);
+    const session = '019a0000-0000-7000-8000-000000000099';
+    const features = ['inbox_eligible_only', 'hidden_sessions', 'held_delivery', 'inbox_presence', 'inbox_cursor', 'desktop_ack_notifies', 'collab_v7'];
+    const entries = [], inserted = [], reads = [];
+    const registry = (globalThis[Symbol.for('agent.askUser.requests')] ??= new Set());
+    registry.add('askmirror');
+    const queue = [
+      [{ id: 'askecho', kind: 'ask', version: 1, generation: 1, from: { session_id: session }, body: 'Q\n\n[ask_user]\n- a', ask: { title: 'Q', status: 'sent' } }],
+      [{ id: 'askmirror', kind: 'reply', from: { kind: 'human', handle: 'owner' }, result: 'Respondida no terminal: a', ask: { title: 'Q', status: 'done' } }],
+      [{ id: 'later', kind: 'message', version: 1, generation: 1, reply_ref: 'chat:later', from: { handle: 'ana' }, from_owner_id: 'partner', from_via: 'device', body: 'Later item' }],
+    ];
+    globalThis.fetch = async (_url, init) => {
+      if (!init.body) return new Response(null, { status: 404 });
+      const { method, params } = JSON.parse(init.body);
+      const rpc = result => Response.json({ result });
+      if (method === 'initialize') return rpc({ capabilities: { arca: { core: 6, features, inbox_cursor: true, agent_cwd: true } } });
+      const { name, arguments: args } = params;
+      if (name === 'projects_list') return rpc({ items: [{ id: 'proj', repos: ['example.org/team/v7'] }] });
+      if (name === 'hello') return rpc({ session: { owner_id: 'owner' }, you: { handle: 'owner' }, features });
+      if (name === 'read' && !args.v7) {
+        const items = queue.shift() ?? [];
+        reads.push(...items.map(item => item.id));
+        return rpc({ items, cursor: items.length ? `cursor:${items[0].id}` : '' });
+      }
+      if (name === 'acknowledge' && args.cursor === 'cursor:askmirror') return rpc({ acknowledged: ['askmirror'], unknown: [] });
+      if (name === 'acknowledge' && args.cursor) {
+        const id = args.cursor.slice('cursor:'.length);
+        return rpc({ intake: [{ id, kind: id === 'askecho' ? 'request' : 'chat', version: 1, state: 'committed' }] });
+      }
+      return rpc({});
+    };
+    let clock = Date.now();
+    const launch = async () => {
+      resetCore();
+      const handlers = new Map();
+      extension({ on: (name, fn) => handlers.set(name, fn), registerTool() {}, registerCommand() {}, registerMessageRenderer() {},
+        appendEntry: (customType, data) => entries.push({ type: 'custom', customType, data }),
+        sendMessage: message => { if (message.customType === 'arca-megamind-msg') { inserted.push(message.details.inboxInsertion); entries.push({ type: 'custom_message', ...message }); } } }, { now: () => clock });
+      const ctx = { cwd, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => session, getBranch: () => entries, getEntries: () => entries } };
+      await handlers.get('session_start')({}, ctx);
+      return { settle: () => handlers.get('agent_settled')({}, ctx), stop: () => handlers.get('session_shutdown')({ reason: 'reload' }, ctx) };
+    };
+    const settle = async worker => {
+      for (let i = 0; i < 4; i++) { clock += 6_000; await worker.settle(); await new Promise(resolve => setTimeout(resolve, 100)); }
+    };
+    try {
+      let worker = await launch();
+      await settle(worker);
+      await worker.stop();
+      ok('a live v7 session drops its ask_user echo and reply and still takes the next item', () => {
+        assert.deepEqual(reads, ['askecho', 'askmirror', 'later']);
+        assert.deepEqual(inserted, ['message:later:1:']);
+      });
+      registry.delete('askmirror'); // restart loses the in-memory ask_user registry
+      worker = await launch();
+      await settle(worker);
+      await worker.stop();
+      ok('a restart does not replay the consumed ask_user reply', () => assert.deepEqual(inserted, ['message:later:1:']));
+    } finally {
+      registry.delete('askmirror');
+      if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
+      else process.env.ARCA_MEGAMIND_CACHE = priorCache;
+    }
+  }
 
 } finally {
   globalThis.fetch = savedFetch;

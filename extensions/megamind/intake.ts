@@ -57,7 +57,9 @@ export class IntakeJournal {
     } finally { await unlink(temp).catch(() => {}); }
   }
 
-  async recover(inserted: ReadonlySet<string>, signal?: AbortSignal): Promise<CoreItem[]> {
+  /** `drop`: committed items this session consumes without inserting (ask_user
+   * replies). The caller must record them durably, or a restart replays them. */
+  async recover(inserted: ReadonlySet<string>, signal?: AbortSignal, drop?: (item: CoreItem) => boolean): Promise<CoreItem[]> {
     const names = await readdir(this.directory).catch((e: NodeJS.ErrnoException) => {
       if (e.code === "ENOENT") return [];
       throw e;
@@ -85,7 +87,7 @@ export class IntakeJournal {
         if (state !== "committed" && item.version !== undefined) {
           throw new Error("Megamind did not confirm the staged delivery.");
         }
-        if (isOwnRequest(item, stage.session)) continue;
+        if (isOwnRequest(item, stage.session) || drop?.(item)) continue;
         retained = true;
         items.set(key, item);
       }

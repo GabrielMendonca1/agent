@@ -63,6 +63,7 @@ import {
   Inbox,
   formatInboxItem,
   isActorRequest,
+  isAskUserItem,
   MESSAGE_TYPE,
   looksSecret,
   optional,
@@ -118,6 +119,8 @@ const LABEL_MIN = 8;
 const BYE_TIMEOUT_MS = 3_000;
 /** Mensagem custom do aviso de sobreposição (entra no contexto, não dispara turno). */
 const PEER_TYPE = "arca-megamind-peer";
+/** Session receipt for staged intake consumed without insertion. */
+const INTAKE_DROPPED_TYPE = "megamind-intake-dropped";
 const LOCAL_RESULT_TYPES = new Set(["subagent-result", "jobs-result", "checks"]);
 /** Prefixo das tools desta extensão (o hook de resultado só olha as nossas). */
 const TOOL_PREFIX = "megamind_";
@@ -243,8 +246,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   function insertedKeys(ctx?: ExtensionContext, company?: string): Set<string> {
     const keys = new Set<string>();
     for (const entry of ctx?.sessionManager.getEntries?.() ?? ctx?.sessionManager.getBranch?.() ?? []) {
-      if (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE && object(entry.details) && entry.details.intakeCompany === company && Array.isArray(entry.details.intakeKeys)) {
-        for (const key of entry.details.intakeKeys) if (typeof key === "string") keys.add(key);
+      // Consumed without insertion (ask_user replies) counts as taken.
+      const receipt = entry.type === "custom_message" && entry.customType === MESSAGE_TYPE ? entry.details
+        : entry.type === "custom" && entry.customType === INTAKE_DROPPED_TYPE ? entry.data : undefined;
+      if (object(receipt) && receipt.intakeCompany === company && Array.isArray(receipt.intakeKeys)) {
+        for (const key of receipt.intakeKeys) if (typeof key === "string") keys.add(key);
       }
     }
     return keys;
@@ -680,7 +686,20 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         const journal = new IntakeJournal(intakeRoot(), auth, session_id);
         return readScoped(() => withGatewayAuth(auth, async () => {
           const inserted = insertedKeys(priorityContext, auth.company);
-          const recover = () => journal.recover(inserted, lifetime);
+          // The ask_user tool answers its own mirror from the hub. The reply stays
+          // committed in the journal unless the session records it as consumed;
+          // otherwise every poll returns it, new intake never runs, and a restart
+          // (with the in-memory ask_user registry gone) finally inserts it.
+          const drop = (item: CoreItem) => {
+            if (!isAskUserItem(item)) return false;
+            const key = deliveryKey(item);
+            if (!inserted.has(key)) {
+              pi.appendEntry(INTAKE_DROPPED_TYPE, { intakeCompany: auth.company, intakeKeys: [key] });
+              inserted.add(key);
+            }
+            return true;
+          };
+          const recover = () => journal.recover(inserted, lifetime, drop);
           const pending = await recover();
           if (pending.length) return pending;
           const batch = await engine.readInbox?.(session_id, "", limit, lifetime);
