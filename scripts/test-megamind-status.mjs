@@ -51,7 +51,7 @@ try {
   const megamind = mod.default ?? mod;
 
   /** Uma sessão Pi falsa no `cwd`; devolve as escritas do status `megamind`. */
-  async function session(cwd, verify, hasUI = true) {
+  async function session(cwd, verify, hasUI = true, beforeStart) {
     const handlers = new Map(), tools = new Map();
     const pi = {
       on(name, handler) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
@@ -59,6 +59,7 @@ try {
       sendMessage() {}, sendUserMessage() {}, appendEntry() {},
     };
     megamind(pi);
+    beforeStart?.();
     const writes = [];
     const ctx = {
       mode: hasUI ? 'tui' : 'rpc', hasUI, cwd,
@@ -130,6 +131,7 @@ try {
   };
   const lumen = makeCompany(account, 'lumen');
   const foreignPath = makeCompany(other, 'foreign');
+  makeCompany(account, 'rival');
   const legacy = join(root, '.config', 'arca-projects', 'config.json');
   mkdirSync(dirname(legacy), { recursive: true });
   writeFileSync(legacy, JSON.stringify({ endpoint: 'https://mainframe.example/api/arca/mcp', token_file: tokenFile }));
@@ -155,7 +157,7 @@ try {
       return Response.json({ result: acceptActivity ? { event_id: event.event_id } : {} });
     }
     if (!method) return new Response(null, { status: 404 });
-    if (method === 'initialize') return Response.json({ result: { capabilities: { lumen: { core: 6, features: ['collab_v7'] } } } });
+    if (method === 'initialize') return Response.json({ result: { capabilities: { [path.split('/')[2]]: { core: 6, features: ['collab_v7'] } } } });
     if (params.name === 'projects_list') return Response.json({ result: { items: [{ id: 'proj', repos: ['github.com/arca/demo'] }] } });
     if (params.name === 'hello') return Response.json({ result: { session: { owner_id: 'owner' }, you: { handle: 'leo' } } });
     if (params.name === 'who') return Response.json({ result: { people: [{ handle: 'ana', org_role: 'member', sessions: [] }] } });
@@ -236,6 +238,53 @@ try {
   await session(linked, async (tools, ctx) => { assert.match((await who(tools, ctx, 'lumen')).content[0].text, /ana/u); }, false);
   assert.ok(calls.some(({ path }) => path === '/api/lumen/mcp'));
   console.log('ok ARCA_MEGAMIND_CONFIG aliases the selected config path');
+
+  const realInterval = globalThis.setInterval;
+  let heartbeat;
+  globalThis.setInterval = (fn, delay, ...args) => {
+    if (delay === 60_000) heartbeat ??= fn;
+    return realInterval(fn, delay, ...args);
+  };
+  try {
+    for (const id of ['a'.repeat(60) + 'Z0_-', '', 'a'.repeat(65), 'bad.id', 'command\n']) {
+      heartbeat = undefined;
+      calls.length = 0;
+      process.env.MEGAMIND_CONFIG = lumen; // The app passes the account config path.
+      process.env.MEGAMIND_SPAWN_COMMAND = id;
+      await session(linked, async () => {
+        for (let attempt = 0; !heartbeat && attempt < 100; attempt++) await new Promise(r => setTimeout(r, 10));
+        assert.ok(heartbeat, 'company hello did not complete');
+        const hellos = () => calls.filter(call => call.tool === 'hello');
+        assert.deepEqual(hellos().map(call => call.args.spawn_command), [id.length === 64 ? id : undefined]);
+        if (id.length !== 64) return;
+        await heartbeat();
+        process.env.MEGAMIND_CONFIG = 'rival';
+        await heartbeat();
+        process.env.MEGAMIND_CONFIG = lumen;
+        await heartbeat();
+        assert.deepEqual(hellos().map(call => [call.path, call.args.spawn_command]), [
+          ['/api/lumen/mcp', id], ['/api/lumen/mcp', undefined], ['/api/rival/mcp', undefined], ['/api/lumen/mcp', undefined],
+        ]);
+      }, false);
+    }
+    heartbeat = undefined;
+    calls.length = 0;
+    process.env.MEGAMIND_CONFIG = lumen;
+    process.env.MEGAMIND_SPAWN_COMMAND = 'pending_lumen';
+    await session(linked, async () => {
+      for (let attempt = 0; !heartbeat && attempt < 100; attempt++) await new Promise(r => setTimeout(r, 10));
+      assert.ok(heartbeat);
+      process.env.MEGAMIND_CONFIG = lumen;
+      await heartbeat();
+      assert.deepEqual(calls.filter(call => call.tool === 'hello').map(call => [call.path, call.args.spawn_command]), [
+        ['/api/rival/mcp', undefined], ['/api/lumen/mcp', 'pending_lumen'],
+      ]);
+    }, false, () => { process.env.MEGAMIND_CONFIG = 'rival'; });
+    console.log('ok only the first acknowledged company hello carries a valid bounded inbox spawn id');
+  } finally {
+    globalThis.setInterval = realInterval;
+    delete process.env.MEGAMIND_SPAWN_COMMAND;
+  }
 
   for (const state of [{ signed_out: true }, { personal: true }, { account: other }]) {
     calls.length = 0;

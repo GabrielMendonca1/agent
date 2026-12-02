@@ -117,7 +117,7 @@ export type CoreTarget = { kind?: string; label?: string; handle?: string; sessi
 export type DeliveryState = "live" | "queued" | "held";
 export type CoreSent = { delivery?: DeliveryState; id?: string; to?: CoreTarget; woke: Array<{ session_id: string; label?: string }>; held: boolean };
 
-export type HelloArgs = JsonObject & { session_id: string; project_id: string; harness: string; label: string; cwd?: string; last_input_at?: string; inbox_pin?: boolean; open_command_id?: string; pid?: number; pid_birth?: string };
+export type HelloArgs = JsonObject & { session_id: string; project_id: string; harness: string; label: string; cwd?: string; last_input_at?: string; inbox_pin?: boolean; open_command_id?: string; spawn_command?: string; pid?: number; pid_birth?: string };
 export type AskArgs = { title: string; ttl_hours?: number; project_id?: string };
 export type SendArgs = { to: string; body: string; request_id?: string; to_session?: string; ask?: AskArgs; reply_to?: string; hold_without_session?: true };
 export type ReadArgs = { with?: string; since?: string; limit?: number };

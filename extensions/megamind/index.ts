@@ -177,6 +177,14 @@ function parseOverlaps(value: unknown): Overlap[] {
 export type ExtensionOptions = { now?: () => number; inboxDeliveryTimeoutMs?: number; inboxDeliveryRetryMs?: number };
 
 export default function arcaMegamindExtension(pi: ExtensionAPI, options: ExtensionOptions = {}) {
+  // Take the launch handoff once, before it can be inherited by a child or reread on /reload.
+  const spawnId = process.env.MEGAMIND_SPAWN_COMMAND;
+  delete process.env.MEGAMIND_SPAWN_COMMAND;
+  const launchProfile = spawnId && spawnId.length <= 64 && !/[^A-Za-z0-9_-]/u.test(spawnId) ? megamindProfile() : undefined;
+  let spawnCommand = launchProfile?.enrollment ? spawnId : undefined;
+  const spawnEndpoint = launchProfile?.enrollment ? URL.parse(launchProfile.enrollment.endpoint)?.href : undefined;
+  let spawnHello: Promise<unknown> | undefined;
+
   // Register before any other Megamind handler. Only trusted Pi input events
   // can contribute prompt Parts; never reconstruct them from model history.
   let humanInputs: Array<{ type: "text"; text: string } | InboxImage> = [];
@@ -1089,14 +1097,27 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           const { last_input_at, inbox_pin, ...base } = args;
           const openId = engine.features?.has("device_commands") ? process.env.MEGAMIND_OPEN_COMMAND_ID?.trim() : undefined;
           const birth = engine.features?.has("device_commands") ? await selfBirth() : undefined;
+          if (spawnHello) await spawnHello.catch(() => {});
           if (!canUpdateProof()) throw new GatewayCallError("Megamind session changed.");
+          const auth = engine.authContext;
+          const command = engine.core >= CORE_V6 && auth?.company === launchProfile?.id &&
+            auth?.configPath === launchProfile?.configPath && auth?.endpoint === spawnEndpoint ? spawnCommand : undefined;
           const sent = { ...base, ...(repo.repo_key ? { repo_key: repo.repo_key } : {}),
             ...(engine.features?.has("collab_v7") ? { ...(activeTask !== undefined ? { active_task: activeTask } : {}), ...(options.follow ? { follow: options.follow } : {}) } : {}), ...(openId ? { open_command_id: openId } : {}),
+            ...(command ? { spawn_command: command } : {}),
             ...birthFields(birth),
             ...(inboxPresenceSupported && last_input_at ? { last_input_at } : {}),
             ...(inboxPresenceSupported && inbox_pin !== undefined ? { inbox_pin } : {}),
           };
-          const { result: hello, context } = await observeAuth(() => engine.hello(sent));
+          let sending = observeAuth(() => engine.hello(sent));
+          if (command) {
+            sending = sending.then(result => {
+              if (result.context === auth) spawnCommand = undefined;
+              return result;
+            }).finally(() => { spawnHello = undefined; });
+            spawnHello = sending;
+          }
+          const { result: hello, context } = await sending;
           // A config/token change may not have been observed by any other RPC yet.
           if (!context || await currentAuthContext() !== context || discoveryAuth !== context || !canUpdateProof()) {
             throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
