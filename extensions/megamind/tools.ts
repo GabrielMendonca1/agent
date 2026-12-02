@@ -418,7 +418,12 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             });
           }
           if (v7Name === "read" && (['room', 'thread', 'board'].includes(String(wire.view))) !== (wire.id !== undefined)) return toolError("invalid_request");
-          const sender = route && companies && v7Name === "send" ? await companies.sender(route.company, engine, signal, deps.sessionId?.()) : undefined;
+          // Another company has no presence for this pane: its hidden sender is the session for send, read and who.
+          const sender = route && companies && (v7Name === "send" || v7Name === "read" || v7Name === "who") ? await companies.sender(route.company, engine, signal, deps.sessionId?.()) : undefined;
+          if (route && (v7Name === "read" || v7Name === "who") && !sender?.hidden) {
+            if (v7Only) return toolError("unsupported_feature");
+            return execute(id, params, signal, update, ctx);
+          }
           const session_id = sender?.id ?? current?.session_id;
           if (!session_id && v7Name !== "who") return toolError(noPresence);
           const turn = deps.origin?.() ?? { kind: "data" };
