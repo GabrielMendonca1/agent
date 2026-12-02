@@ -88,6 +88,11 @@ export type CoreItem = {
   held?: true;
 };
 
+/** Drop echoed requests, not status updates or requests from the owner's other sessions. */
+export function isOwnRequest(item: CoreItem, sessionId: string): boolean {
+  return item.kind === "ask" && item.from?.session_id?.toLowerCase() === sessionId.toLowerCase();
+}
+
 /** O servidor só marca posts retidos e só mostra a marca à conta autora. */
 export function parseHeld(value: JsonObject): Pick<CoreItem, "held"> {
   return value.held === true ? { held: true } : {};

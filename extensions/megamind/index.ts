@@ -210,6 +210,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let companyReplyTimer: ReturnType<typeof setInterval> | undefined;
   let companyReplyContext: ExtensionContext | undefined;
   let companyReplyPoll: Promise<void> | undefined;
+  let personalHelloTimer: ReturnType<typeof setInterval> | undefined;
 
   function startCompanyReplies(ctx: ExtensionContext): void {
     companyReplyContext = ctx;
@@ -1545,7 +1546,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const key = event.message.customType === MESSAGE_TYPE && object(details) ? text(details.deliveryOrigin) : undefined;
     locallyPrompted = false;
     nextUserInput = false;
-    origin = (key ? deliveryOrigins.get(key) : undefined) ?? DATA;
+    const company = event.message.customType === MESSAGE_TYPE && object(details) ? text(details.intakeCompany) : undefined;
+    origin = (key ? deliveryOrigins.get(key) : undefined) ?? (company ? { kind: "data", company } : DATA);
     if (key) {
       deliveryOrigins.delete(key);
       originRef = object(details) ? text(details.replyRef) : undefined;
@@ -1589,6 +1591,20 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       if (lifetime.aborted) return;
       sessionId = ctx.sessionManager.getSessionId();
       registerTools();
+      if (process.env.ARCA_MEGAMIND_AUTO !== "0" && process.env.ARCA_PROJECTS_AUTO !== "0" && sessionId) {
+        const id = sessionId;
+        let refreshing = false;
+        const refresh = () => {
+          if (refreshing) return;
+          refreshing = true;
+          void runInBackground(async () => {
+            try { await companies.refreshPersonal(id, ctx.cwd); } finally { refreshing = false; }
+          });
+        };
+        refresh();
+        personalHelloTimer = setInterval(refresh, HEARTBEAT_MS);
+        personalHelloTimer.unref?.();
+      }
       startCompanyReplies(ctx);
       return;
     }
@@ -1690,8 +1706,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (companyReplyTimer !== undefined) clearInterval(companyReplyTimer);
     companyReplyTimer = undefined;
     companyReplyContext = undefined;
+    if (personalHelloTimer !== undefined) clearInterval(personalHelloTimer);
+    personalHelloTimer = undefined;
     inbox.reset();
-    await Promise.allSettled([...background, companies.close()]);
+    await Promise.allSettled([...background, companies.close(reason === "reload")]);
     if (sendBye) {
       const summary = [
         currentNote() || "sessão encerrada",
@@ -1734,7 +1752,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     description: `Estado do ${megamindName()} nesta sessão (presença, conexão, pedidos e pares conhecidos)`,
     handler: async (args, ctx) => {
       if (megamindProfile().id === "personal") {
-        ctx.ui.notify("Megamind: personal pane. No company presence or SSH; use company on tools to disambiguate.", "info");
+        ctx.ui.notify("Megamind: personal pane. Uses unscoped presence on v7 enrollments; use company on tools to disambiguate.", "info");
         return;
       }
       if (megamindDisabled()) {

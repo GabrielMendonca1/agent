@@ -419,9 +419,9 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           }
           // board takes an optional room; without it the hub lists every room's Tasks.
           if (v7Name === "read" && wire.view !== "board" && (['room', 'thread'].includes(String(wire.view))) !== (wire.id !== undefined)) return toolError("invalid_request: view room and thread need id; inbox and rooms take none.");
-          // Another company has no presence for this pane: its hidden sender is the session for send, read and who.
+          // Use the selected enrollment’s own registration, not the primary presence.
           const sender = route && companies && (v7Name === "send" || v7Name === "read" || v7Name === "who") ? await companies.sender(route.company, engine, signal, deps.sessionId?.()) : undefined;
-          if (route && (v7Name === "read" || v7Name === "who") && !sender?.hidden) {
+          if (route && (v7Name === "read" || v7Name === "who") && !sender?.presence) {
             if (v7Only) return toolError("unsupported_feature");
             return execute(id, params, signal, update, ctx);
           }
@@ -429,13 +429,13 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           if (!session_id && v7Name !== "who") return toolError(noPresence);
           const turn = deps.origin?.() ?? { kind: "data" };
           if (v7Name === "send") {
-            if (sender && !sender.hidden) {
+            if (sender && !sender.presence) {
               if (v7Only || args.files || route?.crossFrom && turn.kind !== "local_user") return toolError("unsupported_feature");
               return execute(id, params, signal, update, ctx);
             }
             // The local user may answer an item addressed to them by its id (from the
             // app or another pane); other turns only continue threads this pane joined.
-            if (route && wire.reply_to && (!sender?.hidden || typeof wire.reply_to !== "string"
+            if (route && wire.reply_to && (!sender?.presence || typeof wire.reply_to !== "string"
               || !(sender.sent.has(wire.reply_to) || (turn.kind === "local_user" && !route.crossFrom)))) return toolError("not_found");
             if (!session_id) return toolError(noPresence);
             const posted = await bound(() => sendV7(session_id, publicArgs, { company: auth?.company ?? profile.id,
@@ -444,7 +444,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             if (!posted) return toolError("invalid_request");
             if (route) await auditCrossCompany(route, text(wire.to) ?? "", Buffer.byteLength(JSON.stringify(wire.body ?? wire.parts ?? "")));
             if (sender) companies?.track(sender, text(resultRecord(posted.message)?.id) ?? text(posted.id));
-            return toolResult(sender?.hidden === false ? { ...posted, notice: NO_REPLIES } : posted);
+            return toolResult(sender && !sender.presence ? { ...posted, notice: NO_REPLIES } : posted);
           }
           if (v7Name === "task") {
             if (turn.kind !== "local_user" && !(turn.kind === "member" && auth && turn.tenant === auth.company && turn.reply_ref)) {
@@ -712,7 +712,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           });
         }
         const session_id = await sendFrom();
-        const noReply = companySender?.hidden === false;
+        const noReply = companySender !== undefined && !companySender.presence;
         const sent = await sendOnServer(core, session_id, to, body, signal, noReply).catch((error: unknown) => {
           if (noReply) throw new CompanyRoutingError(`No delivery confirmed without a sender session.${NO_REPLIES}`);
           throw error;
@@ -840,7 +840,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         const core = await routeCore(signal);
         if (route) await auditCrossCompany(route, to, Buffer.byteLength(body) + Buffer.byteLength(title));
         const sender = route ? await deps.companies!.sender(route.company, core, signal, deps.sessionId?.()) : undefined;
-        const noReply = sender?.hidden === false;
+        const noReply = sender !== undefined && !sender.presence;
         const sent = await core.send(sender?.id ?? current!.session_id, {
           ...(noReply ? { hold_without_session: true } : {}),
           to,

@@ -2,7 +2,7 @@ import { forwarded } from "./trust.ts";
 // O que chega de fora: formatação de cada item de `read` como bloco fechado e a
 // fila local que entrega um item por vez, quando a sessão está ociosa. Sem
 // dependência de `pi` e sem transporte: o núcleo (v6 ou v5) entra por `InboxDeps`.
-import type { CoreItem, InboxBatch } from "./core.ts";
+import { isOwnRequest, type CoreItem, type InboxBatch } from "./core.ts";
 import { redactBearer, stripControl, text } from "./gateway.ts";
 
 export const INBOX_QUEUE_MAX = 20;
@@ -254,7 +254,7 @@ export class Inbox {
       if (!Array.isArray(items)) {
         // Um lote por vez. Não use `seen` por ID: um status novo do mesmo
         // pedido é outro item para o protocolo versionado.
-        this.queue = items.items.filter((item) => !isAskUserItem(item) && !this.parkedInFlight.has(insertionMarker(item))).map((item) => ({
+        this.queue = items.items.filter((item) => !isAskUserItem(item) && !isOwnRequest(item, session_id) && !this.parkedInFlight.has(insertionMarker(item))).map((item) => ({
           item, id: item.id, key: keyOf(item),
         }));
         this.cursor = items.cursor;
@@ -271,8 +271,8 @@ export class Inbox {
           void this.ack(session_id, key, item.id);
           continue;
         }
-        // Escalação humana: confirma sem enfileirar nem abrir pedido no agente.
-        if (item.version === undefined && isAskUserItem(item)) {
+        // Escalações humanas e ecos: confirma sem abrir pedido no agente.
+        if (isOwnRequest(item, session_id) || (item.version === undefined && isAskUserItem(item))) {
           this.pendingAck.add(key);
           void this.ack(session_id, key, item.id);
           continue;

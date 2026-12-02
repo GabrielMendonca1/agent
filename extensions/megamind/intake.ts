@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join, win32 } from "node:path";
 import { checkedToolCall, object, resultRecord, type AuthContext } from "./gateway.ts";
 import { TOOL } from "./contract.ts";
-import type { CoreItem } from "./core.ts";
+import { isOwnRequest, type CoreItem } from "./core.ts";
 
 export function intakeRoot(platform = process.platform, env = process.env, home = homedir()): string {
   if (env.ARCA_MEGAMIND_CACHE) return env.ARCA_MEGAMIND_CACHE;
@@ -85,6 +85,7 @@ export class IntakeJournal {
         if (state !== "committed" && item.version !== undefined) {
           throw new Error("Megamind did not confirm the staged delivery.");
         }
+        if (isOwnRequest(item, stage.session)) continue;
         retained = true;
         items.set(key, item);
       }

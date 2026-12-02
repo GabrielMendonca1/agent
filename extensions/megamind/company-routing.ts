@@ -16,8 +16,7 @@ export type CompanyRoute = { company: MegamindCompanyId; crossFrom?: MegamindCom
 export type CompanySender = {
   core: MegamindCore;
   id: string;
-  hidden: boolean;
-  cursor: string;
+  presence?: "visible" | "hidden";
   sent: Set<string>;
   polling?: Promise<CoreItem[]>;
 };
@@ -49,6 +48,26 @@ export class CompanyRouting {
   private readonly senders = new Map<MegamindCompanyId, { core: MegamindCore; pending: Promise<CompanySender> }>();
   private readonly confirmedRoutes = new Map<string, { from: unknown; to: unknown }>();
   private lifetime = new AbortController();
+  private personal?: { session_id: string; cwd: string };
+
+  async refreshPersonal(session_id: string, cwd: string): Promise<void> {
+    this.personal = { session_id, cwd };
+    const signal = this.lifetime.signal;
+    await Promise.allSettled(this.configured().map(async company => {
+      const core = await this.engine(company, signal);
+      // Legacy personal routing does not have a fenced inbox. Do not elect a
+      // session there that cannot consume its deliveries.
+      if (!core.features?.has("inbox_eligible_only")) return;
+      const cached = this.senders.get(company)?.core === core;
+      const sender = await this.sender(company, core, signal, session_id);
+      if (cached && sender.presence === "visible") await this.helloPersonal(core, signal);
+    }));
+  }
+
+  private async helloPersonal(core: MegamindCore, signal?: AbortSignal): Promise<void> {
+    if (!this.personal) return;
+    await core.hello({ ...this.personal, harness: "pi", project_id: "unscoped", label: "Personal Pi" }, signal);
+  }
 
   configured(): MegamindCompanyId[] {
     return otherEnrollments({ id: "personal" }).map(company => company.id);
@@ -112,15 +131,22 @@ export class CompanyRouting {
   }
 
   async sender(company: MegamindCompanyId, core: MegamindCore, signal?: AbortSignal, pane?: string): Promise<CompanySender> {
+    const lifetime = this.lifetime.signal;
+    const setupSignal = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
+    setupSignal.throwIfAborted();
     let entry = this.senders.get(company);
     if (entry?.core !== core) {
-      const hidden = core.features?.has("inbox_eligible_only") === true && core.features?.has("hidden_sessions") === true;
+      const v7 = core.features?.has("inbox_eligible_only") === true;
+      const personal = this.personal;
+      const visible = v7 && personal !== undefined && personal.session_id === pane;
+      const hidden = v7 && !visible && core.features?.has("hidden_sessions") === true;
       const hex = pane && core.authContext && createHash("sha256").update(JSON.stringify([pane, company, core.authContext.endpoint, core.authContext.credentialHash])).digest("hex");
-      const id = hidden && hex ? `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}` : randomUUID();
+      const id = visible ? personal.session_id : hidden && hex ? `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}` : randomUUID();
       const pending = (async (): Promise<CompanySender> => {
-        if (hidden) await core.hello({ session_id: id, harness: "pi", project_id: "unscoped", label: "Hidden Pi", hidden: true }, signal);
+        if (visible) await this.helloPersonal(core, setupSignal);
+        else if (hidden) await core.hello({ session_id: id, harness: "pi", project_id: "unscoped", label: "Hidden Pi", hidden: true }, setupSignal);
         else if (!core.features?.has("held_delivery")) throw new CompanyRoutingError(`This company does not support sending without presence.${NO_REPLIES}`);
-        return { core, id, hidden, cursor: "", sent: new Set() };
+        return { core, id, presence: visible ? "visible" : hidden ? "hidden" : undefined, sent: new Set() };
       })();
       entry = { core, pending };
       this.senders.set(company, entry);
@@ -131,7 +157,7 @@ export class CompanyRouting {
   }
 
   track(sender: CompanySender, id?: string): void {
-    if (!sender.hidden || !id) return;
+    if (!sender.presence || !id) return;
     sender.sent.add(id);
     if (sender.sent.size > 500) sender.sent.delete(sender.sent.values().next().value!);
   }
@@ -140,7 +166,7 @@ export class CompanyRouting {
     const entry = this.senders.get(company);
     if (!entry) return [];
     const sender = await entry.pending;
-    if (!sender.hidden) return [];
+    if (!sender.presence) return [];
     // One consumer owns each batch; a manual read never duplicates a background read.
     if (sender.polling) return [];
     const signal = this.lifetime.signal;
@@ -169,14 +195,15 @@ export class CompanyRouting {
 
   usedCompanies(): MegamindCompanyId[] { return [...this.senders.keys()]; }
 
-  async close(): Promise<void> {
+  async close(reload = false): Promise<void> {
     this.lifetime.abort();
+    this.personal = undefined;
     this.confirmedRoutes.clear();
     const entries = [...this.senders];
     this.senders.clear();
     await Promise.allSettled(entries.map(async ([company, entry]) => {
       const sender = await entry.pending;
-      if (!sender.hidden || !sender.core.authContext) return;
+      if (!sender.presence || (reload && sender.presence === "visible") || !sender.core.authContext) return;
       await withGatewayCompany(company, () => withGatewayAuth(sender.core.authContext!, () =>
         checkedToolCall(TOOL.bye, { session_id: sender.id, summary: "Session ended" }, AbortSignal.timeout(3000))));
     }));

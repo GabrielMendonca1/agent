@@ -23,7 +23,7 @@ one for another. Incoming items identify their reply address in `[MM … ref=…
 
 ### Company routing
 
-In a personal pane, use `company: "arca"` or `"omni"` to disambiguate.
+In a personal pane, use `company: "arca"` or `"omni"` to disambiguate. When handing off a reply, pass the company and typed `reply_ref` (for example `request:<id>`), not a bare ID. Include the request body if the receiving session cannot read legacy request threads.
 Without it, `@handle`, `#group`, and session UUIDs are looked up across enrolled
 companies. Personal panes have no company presence until their first send, and
 then only a hidden sender session where supported. If the receipt says replies

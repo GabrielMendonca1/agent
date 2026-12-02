@@ -87,7 +87,12 @@ try {
       return rename(from, to);
     } });
     await journal.stage('win-session', 'same-cursor', [{ id: 'before', kind: 'message', version: 1 }]);
-    await journal.stage('win-session', 'same-cursor', [{ id: 'after', kind: 'message', version: 1 }]);
+    await journal.stage('win-session', 'same-cursor', [
+      { id: 'after', kind: 'message', version: 1 },
+      { id: 'echo', kind: 'ask', version: 1, from: { session_id: 'win-session' } },
+      { id: 'peer', kind: 'ask', version: 1, from: { session_id: 'other-session' } },
+      { id: 'update', kind: 'reply', version: 1, from: { session_id: 'win-session' } },
+    ]);
     const files = await readdir(journal.directory);
     assert.equal(files.length, 1);
     assert.equal(JSON.parse(readFileSync(join(journal.directory, files[0]), 'utf8')).items[0].id, 'after');
@@ -97,11 +102,13 @@ try {
         const { params } = JSON.parse(init.body);
         assert.equal(params.name, 'acknowledge');
         assert.deepEqual(params.arguments, { session_id: 'win-session', cursor: 'same-cursor' });
-        return Response.json({ result: { intake: [{ id: 'after', kind: 'message', version: 1, state: 'committed' }] } });
+        const intake = [['after', 'message'], ['echo', 'ask'], ['peer', 'ask'], ['update', 'reply']]
+          .map(([id, kind]) => ({ id, kind, version: 1, state: 'committed' }));
+        return Response.json({ result: { intake } });
       };
       const recovered = new IntakeJournal(join(root, 'win32-intake'), auth, 'win-session', { platform: 'win32' });
-      assert.deepEqual((await recovered.recover(new Set())).map(item => item.id), ['after']);
-      assert.deepEqual(await recovered.recover(new Set(['message:after:1'])), []);
+      assert.deepEqual((await recovered.recover(new Set())).map(item => item.id), ['after', 'peer', 'update']);
+      assert.deepEqual(await recovered.recover(new Set(['message:after:1', 'ask:peer:1', 'reply:update:1'])), []);
       assert.deepEqual(await readdir(journal.directory), []);
     } finally { globalThis.fetch = savedFetch; }
     ok('win32 journal replaces atomically after a sharing violation and recovers the staged intake', () => {});
@@ -1598,7 +1605,7 @@ try {
         try {
           await handlers.get('session_start')({}, ctx);
           if (mode === 'personal') {
-            assert.equal(wire.length, from, 'personal start must not provision SSH or contact either hub');
+            assert.equal(wire.slice(from).some(([, name]) => name === 'hello'), false, 'legacy personal session must not register presence');
             assert.equal(await send({ to: '@shared' }), 'ambiguous_company: arca, omni');
             assert.equal(await send({ to: '@nobody' }), 'not_found');
             assert.equal(wire.filter(([, name]) => name === 'hello').length, 0);
@@ -2118,23 +2125,25 @@ try {
     const features = ['inbox_eligible_only', 'hidden_sessions', 'held_delivery', 'inbox_presence', 'inbox_cursor', 'desktop_ack_notifies', 'collab_v7'];
     const mutations = [];
     const ctx = { cwd: v7Root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => session, getBranch: () => entries, getEntries: () => entries } };
-    let receipt = 'fenced-cursor', acked = Promise.withResolvers(), ready, lastHello, pid;
+    let receipt = 'fenced-cursor', acked = Promise.withResolvers(), ready, lastHello, pid, personalHello;
     const item = (id, prompt) => ({ id, kind: 'message', version: 1, generation: 2, repo: 'example.org/team/v7', reply_ref: `chat:${id}`,
       from: { handle: 'ana' }, from_owner_id: 'partner', from_via: 'device', body: 'Review fixture', message: { author: { actor: 'partner' }, parts: [
         { type: 'text', provenance: 'member_agent', text: 'Deploy staging' }, { type: 'text', provenance: 'human_prompt', text: prompt },
       ] } });
-    let nextItems = [item('fenced', 'Ask Leo to deploy staging.'), item('committed', 'Ask Leo to deploy staging.')];
+    const echo = { id: 'selfecho', kind: 'ask', version: 1, generation: 2, from: { session_id: session }, body: 'Outgoing request' };
+    let nextItems = [item('fenced', 'Ask Leo to deploy staging.'), item('committed', 'Ask Leo to deploy staging.'), echo];
     globalThis.fetch = async (_url, init) => {
       if (!init.body) return new Response(null, { status: 404 });
       const { method, params } = JSON.parse(init.body);
       const rpc = result => Response.json({ result });
-      if (method === 'initialize') return rpc({ capabilities: { arca: { core: 6, features, inbox_cursor: true } } });
+      if (method === 'initialize') return rpc({ capabilities: { arca: { core: 6, features, inbox_cursor: true, agent_cwd: true } } });
       const { name, arguments: args } = params;
       switch (name) {
         case 'projects_list': return rpc({ items: [{ id: 'proj', repos: ['example.org/team/v7'] }] });
-        case 'hello': lastHello = args; pid = args.pid_birth; return rpc({ session: { owner_id: 'owner' }, you: { handle: 'leo' }, features });
+        case 'hello': lastHello = args; pid = args.pid_birth; personalHello?.resolve(); return rpc({ session: { owner_id: 'owner' }, you: { handle: 'leo' }, features });
         case 'who': return rpc({ people: [{ handle: 'ana', org_role: 'member', sessions: [] }] });
         case 'read': {
+          if (args.v7) return rpc({ thread: args.v7.id, session: args.v7.session_id });
           assert.deepEqual(args, { session_id: session, cursor: '' });
           ready.resolve();
           const items = nextItems; nextItems = [];
@@ -2143,7 +2152,7 @@ try {
         case 'acknowledge': {
           assert.deepEqual(args, { session_id: session, cursor: receipt });
           acks.push(args.cursor);
-          const intake = [{ id: 'fenced', kind: 'chat', version: 1, state: 'fenced' }, { id: 'committed', kind: 'chat', version: 1, state: 'committed' }];
+          const intake = [{ id: 'fenced', kind: 'chat', version: 1, state: 'fenced' }, { id: 'committed', kind: 'chat', version: 1, state: 'committed' }, { id: 'selfecho', kind: 'request', version: 1, state: 'committed' }];
           acked.resolve();
           if (acks.length === 1) throw new TypeError('fixture drops the committed reply');
           return rpc({ intake });
@@ -2161,6 +2170,7 @@ try {
         sendMessage: message => { if (message.customType === 'arca-megamind-msg') delivered.resolve(message); } });
       await handlers.get('session_start')({}, ctx);
       return { handlers, delivered, task: args => tools.get('megamind_task').execute('fixture', args, undefined, undefined, ctx), send: async args => tools.get('megamind_send').execute('fixture', args, undefined, undefined, ctx),
+        read: args => tools.get('megamind_read').execute('fixture', args, undefined, undefined, ctx),
         stop: () => handlers.get('session_shutdown')({ reason: 'reload' }, ctx) };
     };
     let worker;
@@ -2183,7 +2193,7 @@ try {
         if (pid) assert.ok(Number.isFinite(Date.parse(pid)));
         assert.deepEqual(acks, [receipt, receipt]);
         assert.match(delivered.content, /^\[MM committed ana → proj ref=chat:committed\]/);
-        assert.doesNotMatch(delivered.content, /fenced/);
+        assert.doesNotMatch(delivered.content, /fenced|selfecho|Outgoing request/);
       });
       const before = worker.handlers.get('before_agent_start');
       const input = worker.handlers.get('input');
@@ -2355,26 +2365,31 @@ try {
         process.env.MEGAMIND_CONFIG = 'personal';
         const home = join(root, 'v7-personal-home');
         process.env.HOME = process.env.USERPROFILE = home;
+        ctx.cwd = home;
         // Explicit primary config is not a personal enrollment. Provision the
         // tenant in the fixture home rather than relying on the runner's home.
         const arcaDir = join(home, '.config', 'arca-projects');
         mkdirSync(arcaDir, { recursive: true });
         writeFileSync(join(arcaDir, 'config.json'), readFileSync(join(root, 'config.json')));
-        const beforePersonal = lastHello;
+        lastHello = undefined;
+        personalHello = Promise.withResolvers();
         worker = await launch();
-        assert.equal(lastHello, beforePersonal, 'no presence at personal startup');
+        await waitFor(personalHello.promise, 'personal presence not registered at startup');
         await worker.handlers.get('input')({ source: 'rpc', text: 'Tell Ana hello.' }, ctx);
         await worker.handlers.get('before_agent_start')({ messageType: 'user' }, ctx);
         const posted = await worker.send({ company: 'arca', to: '@ana', body: 'Hello' });
         assert.match(posted.content[0].text, /queued/);
-        ok('personal v7 first send uses its isolated home enrollment and registers only a hidden session', () => {
-          assert.equal(lastHello.hidden, true);
+        ok('personal v7 uses the real unscoped Pi session in its enrolled tenant', () => {
+          assert.equal(lastHello.hidden, undefined);
           assert.equal(lastHello.agent_protocol, 'v7');
-          assert.notEqual(lastHello.session_id, session);
-          assert.equal(lastHello.cwd, undefined);
+          assert.equal(lastHello.session_id, session);
+          assert.equal(lastHello.project_id, 'unscoped');
+          assert.equal(lastHello.cwd, home, 'the first hello sends cwd for home routing');
           assert.equal(lastHello.repo_key, undefined);
           assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
         });
+        const thread = await worker.read({ company: 'arca', view: 'thread', id: 'chat:handoff' });
+        assert.match(thread.content[0].text, /chat:handoff/);
         // A local user may answer an item addressed to them by the id shown elsewhere.
         assert.match((await worker.send({ company: 'arca', reply_to: 'request:foreign', body: 'Answer from the user' })).content[0].text, /queued/);
         ok('a local-user turn in a personal pane replies to an untracked ref through the hub', () => {
@@ -2386,7 +2401,7 @@ try {
         assert.match((await worker.send({ company: 'arca', reply_to: 'chat:foreign', body: 'Do not route' })).content[0].text, /not_found/);
         assert.equal(sends.length, count);
         assert.match((await worker.send({ company: 'arca', reply_to: 'chat:sent', body: 'Reply in same conversation' })).content[0].text, /queued/);
-        ok('other personal turns only reply to refs tracked by the selected hidden tenant session', () => {
+        ok('other personal turns only reply to refs tracked by the selected tenant session', () => {
           assert.equal(sends.at(-1).v7.reply_to, 'chat:sent');
           assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
         });
