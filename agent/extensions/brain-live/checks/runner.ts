@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, linkSync, readlinkSync, realpathSync, readdirSync, renameSync, statSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir, hostname, tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, linkSync, readlinkSync, realpathSync, readdirSync, renameSync, statSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { availableParallelism, homedir, hostname, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { userCommandEnv } from "../../../core/child-env.mjs";
 
@@ -24,6 +24,12 @@ export interface Check {
   cmd: string;
   tags?: string[];
   timeoutMs?: number;
+  /**
+   * Globs (relative to the manifest root) of every file the check reads. With them, a check
+   * whose inputs, command and environment are unchanged since a green run reuses that result.
+   * Without them the check always runs.
+   */
+  inputs?: string[];
 }
 export interface Manifest {
   root: string;
@@ -40,6 +46,8 @@ export interface CheckResult {
   ms: number;
   tail: string;
   timedOut?: boolean;
+  /** Not executed now: a stored result with the same input key (same inputs, cmd and environment). */
+  reused?: boolean;
 }
 export interface Comparison {
   newFailures: string[];
@@ -165,13 +173,17 @@ export function parseManifest(root: string, raw: string): Manifest {
     if (typeof check?.name !== "string" || !check.name.trim()) throw new Error("every check needs a name");
     if (typeof check?.cmd !== "string" || !check.cmd.trim()) throw new Error(`check "${check.name}": missing cmd`);
     if (seen.has(check.name)) throw new Error(`duplicate check "${check.name}": the name is what makes a failure attributable`);
+    if (check.inputs !== undefined && (!Array.isArray(check.inputs) || !check.inputs.length || !check.inputs.every((g: unknown) => typeof g === "string" && g.trim()))) {
+      throw new Error(`check "${check.name}": inputs must be a non-empty list of globs`);
+    }
     seen.add(check.name);
   }
   return {
     root,
     checks,
     defaultTimeoutMs: Number(data.defaultTimeoutMs) > 0 ? Number(data.defaultTimeoutMs) : 300_000,
-    parallel: Number(data.parallel) > 0 ? Number(data.parallel) : 4,
+    // "auto" (or absent): one slot per available CPU.
+    parallel: Number(data.parallel) > 0 ? Number(data.parallel) : availableParallelism(),
     link: Array.isArray(data.link) ? data.link : [],
   };
 }
@@ -199,11 +211,23 @@ function runOne(check: Check, cwd: string, timeoutMs: number, signal?: AbortSign
       if (windows) { spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" }); return; }
       try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch {} }
     };
+    const groupAlive = () => {
+      if (!child.pid || windows) return false;
+      try { process.kill(-child.pid, 0); return true; } catch (error: any) { return error?.code === "EPERM"; }
+    };
     const stop = () => {
       if (stopping) return;
       killGroup("SIGTERM");
-      // Mesmo se o shell fechar antes, netos que ignoram TERM recebem KILL.
-      stopping = new Promise((done) => setTimeout(() => { killGroup("SIGKILL"); done(); }, 5000));
+      // Mesmo se o shell fechar antes, netos que ignoram TERM recebem KILL; grupo vazio encerra na hora.
+      stopping = new Promise((done) => {
+        const deadline = Date.now() + 5000;
+        const poll = () => {
+          if (!groupAlive()) return done();
+          if (Date.now() >= deadline) { killGroup("SIGKILL"); return done(); }
+          setTimeout(poll, 50);
+        };
+        setTimeout(poll, 50);
+      });
     };
     const abort = () => stop();
     signal?.addEventListener("abort", abort, { once: true });
@@ -241,6 +265,150 @@ export interface RunOptions {
   onStart?: (check: Check) => void;
   onResult?: (result: CheckResult) => void;
   signal?: AbortSignal;
+  /** Run every selected check, even when a green result with the same input key exists. */
+  full?: boolean;
+  /** Input keys by check name; default: computed from the working tree at manifest.root. */
+  keys?: Map<string, string | null>;
+}
+
+/** Files visible to git under a root, with their blob ids computed on demand. */
+interface InputTree {
+  paths: string[];
+  oid(path: string): string | null;
+}
+
+function blobOid(data: Buffer): string {
+  return createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
+}
+
+/** Working tree: tracked + untracked non-ignored files, hashed like git blobs (comparable with a commit). */
+function workingTree(root: string): InputTree | null {
+  const list = gitRead(root, ["ls-files", "-co", "--exclude-standard", "-z"]);
+  if (!list.ok) return null;
+  const paths = [...new Set(list.out.toString("utf8").split("\0").filter(Boolean))].sort();
+  const memo = new Map<string, string | null>();
+  return {
+    paths,
+    oid(path) {
+      if (memo.has(path)) return memo.get(path)!;
+      let oid: string | null;
+      try {
+        const file = join(root, path);
+        const stat = lstatSync(file);
+        oid = stat.isSymbolicLink() ? blobOid(Buffer.from(readlinkSync(file)))
+          : stat.isFile() ? blobOid(readFileSync(file))
+          : `kind:${stat.mode}`;
+      } catch { oid = null; }
+      memo.set(path, oid);
+      return oid;
+    },
+  };
+}
+
+/** A commit's tree under the root (paths relative to it), straight from git objects: no checkout. */
+function commitTree(root: string, sha: string): InputTree | null {
+  const list = gitRead(root, ["ls-tree", "-r", "-z", sha]);
+  if (!list.ok) return null;
+  const oids = new Map<string, string>();
+  for (const entry of list.out.toString("utf8").split("\0")) {
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const [, type, oid] = entry.slice(0, tab).split(" ");
+    oids.set(entry.slice(tab + 1), type === "blob" ? oid : `${type}:${oid}`);
+  }
+  return { paths: [...oids.keys()].sort(), oid: (path) => oids.get(path) ?? null };
+}
+
+function globRegex(glob: string): RegExp {
+  const source = glob.endsWith("/") ? `${glob}**` : glob;
+  let re = "";
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === "*" && source[i + 1] === "*") {
+      i++;
+      if (source[i + 1] === "/") { i++; re += "(?:.*/)?"; } else re += ".*";
+    } else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+
+/** What else, besides the files, decides a check's outcome: Node and the installed runtime. */
+function keyEnvironment(): Record<string, string | null> {
+  const real = (path: string) => { try { return realpathSync(path); } catch { return null; } };
+  const store = process.env.AGENT_STORE || join(homedir(), ".local", "share", "agent");
+  return {
+    node: process.version, platform: process.platform, arch: process.arch,
+    release: real(join(store, "current")),
+    piRoot: process.env.AGENT_PI_ROOT ? real(process.env.AGENT_PI_ROOT) : null,
+  };
+}
+
+const KEY_VERSION = 1;
+
+/** sha256 over check name, cmd, timeout, environment and (path, blob id) of every matching input. */
+export function inputKey(check: Check, manifest: Manifest, tree: InputTree | null, env = keyEnvironment()): string | null {
+  if (!check.inputs?.length || !tree) return null;
+  const include = check.inputs.filter((g) => !g.startsWith("!")).map(globRegex);
+  const exclude = check.inputs.filter((g) => g.startsWith("!")).map((g) => globRegex(g.slice(1)));
+  const hash = createHash("sha256").update(JSON.stringify([KEY_VERSION, check.name, check.cmd,
+    check.timeoutMs ?? manifest.defaultTimeoutMs, check.inputs, env]));
+  for (const path of tree.paths) {
+    if (!include.some((re) => re.test(path)) || exclude.some((re) => re.test(path))) continue;
+    const oid = tree.oid(path);
+    if (oid) hash.update(`\0${path}\0${oid}`);
+  }
+  return hash.digest("hex");
+}
+
+function inputKeys(manifest: Manifest, checks: Check[], tree: () => InputTree | null): Map<string, string | null> {
+  const keys = new Map<string, string | null>();
+  if (!checks.some((check) => check.inputs?.length)) return keys;
+  const snapshot = tree();
+  const env = keyEnvironment();
+  for (const check of checks) keys.set(check.name, inputKey(check, manifest, snapshot, env));
+  return keys;
+}
+
+/** Input keys of the working tree, taken once before any check runs (checks may write to the tree). */
+export function workingTreeKeys(manifest: Manifest, checks: Check[]): Map<string, string | null> {
+  return inputKeys(manifest, checks, () => workingTree(manifest.root));
+}
+
+const durationsFile = () => join(CACHE_DIR, "durations.json");
+
+function readDurations(): Record<string, number> {
+  try {
+    const data = JSON.parse(readFileSync(durationsFile(), "utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch { return {}; }
+}
+
+/** Scheduling hint only: a lost concurrent update costs ordering, never correctness. */
+function writeDurations(measured: Record<string, number>): void {
+  try { writeFileAtomic(durationsFile(), JSON.stringify({ ...readDurations(), ...measured })); } catch {}
+}
+
+function storedFile(key: string): string {
+  return join(CACHE_DIR, "results", `${key}.json`);
+}
+
+/** Results by input key: content-addressed, so every checkout and worktree of the repo shares them. */
+export function readStoredResult(key: string): CheckResult | null {
+  try {
+    const file = storedFile(key);
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    if (data?.version !== 1 || data.key !== key || typeof data.result?.ok !== "boolean") return null;
+    // Reuse keeps the entry alive past the 14-day prune.
+    try { const now = new Date(); utimesSync(file, now, now); } catch {}
+    return data.result;
+  } catch { return null; }
+}
+
+function writeStoredResult(key: string, result: CheckResult): void {
+  const { reused: _reused, ...plain } = result;
+  try { writeFileAtomic(storedFile(key), JSON.stringify({ version: 1, key, at: new Date().toISOString(), result: plain })); } catch {}
 }
 
 export function selectChecks(manifest: Manifest, filter?: { tags?: string[]; names?: string[] }): Check[] {
@@ -257,8 +425,23 @@ export async function runChecks(
   options?: RunOptions,
 ): Promise<CheckResult[]> {
   const cwd = options?.cwd ?? manifest.root;
-  const queue = selectChecks(manifest, options);
+  const selected = selectChecks(manifest, options);
+  const keys = options?.keys ?? workingTreeKeys(manifest, selected);
   const results: CheckResult[] = [];
+  // Unchanged inputs with a green result: reported as reused, never spawned.
+  const queue: Check[] = [];
+  for (const check of selected) {
+    const key = keys.get(check.name);
+    const stored = key && !options?.full ? readStoredResult(key) : null;
+    if (!stored?.ok) { queue.push(check); continue; }
+    const result = { ...stored, name: check.name, reused: true };
+    results.push(result);
+    options?.onResult?.(result);
+  }
+  // Longest first (by the last recorded duration): the slowest check never starts last.
+  const durations = readDurations();
+  queue.sort((a, b) => (durations[b.cmd] ?? 0) - (durations[a.cmd] ?? 0));
+  const measured: Record<string, number> = {};
   let next = 0;
   const worker = async () => {
     for (;;) {
@@ -268,13 +451,19 @@ export async function runChecks(
       const check = queue[index];
       options?.onStart?.(check);
       const result = await runOne(check, cwd, check.timeoutMs ?? manifest.defaultTimeoutMs, options?.signal);
+      const key = keys.get(check.name);
+      if (!options?.signal?.aborted) {
+        if (key) writeStoredResult(key, result);
+        measured[check.cmd] = result.ms;
+      }
       results.push(result);
       options?.onResult?.(result);
     }
   };
   await Promise.all(Array.from({ length: Math.min(manifest.parallel, queue.length) }, worker));
+  if (Object.keys(measured).length) writeDurations(measured);
   options?.signal?.throwIfAborted();
-  return queue.map((check) => results.find((result) => result.name === check.name)!).filter(Boolean);
+  return selected.map((check) => results.find((result) => result.name === check.name)!).filter(Boolean);
 }
 
 /** Branch de trabalho compara contra o ponto em que saiu do tronco; no tronco, contra o próprio HEAD. */
@@ -360,7 +549,6 @@ export async function baseline(
   const selection = selectChecks(manifest, options);
   const cache = readCache(manifest.root, sha);
   const valid = (check: Check) => !options?.refresh && cache?.results[check.name]?.fp === fingerprint(check, manifest);
-  const missing = selection.filter((check) => !valid(check));
   const selected = new Map<string, CheckResult>();
   for (const check of selection) {
     if (valid(check)) {
@@ -369,6 +557,18 @@ export async function baseline(
       options?.onResult?.(result);
     }
   }
+  // Same input key at the base commit (read from git objects, no checkout): reuse that result, green or red.
+  const unresolved = selection.filter((check) => !valid(check));
+  const keys = inputKeys(manifest, unresolved, () => commitTree(manifest.root, sha));
+  for (const check of unresolved) {
+    const key = keys.get(check.name);
+    const stored = key && !options?.refresh ? readStoredResult(key) : null;
+    if (!stored) continue;
+    const result = { ...stored, name: check.name, reused: true };
+    selected.set(check.name, result);
+    options?.onResult?.(result);
+  }
+  const missing = unresolved.filter((check) => !selected.has(check.name));
   if (!missing.length) return { sha, results: selection.map((c) => selected.get(c.name)!), cached: true };
   options?.onPhase?.("preparando worktree…");
   options?.signal?.throwIfAborted();
@@ -386,7 +586,7 @@ export async function baseline(
       const source = join(manifest.root, entry);
       if (existsSync(source)) { try { symlinkSync(source, join(worktree, entry)); } catch {} }
     }
-    const results = await runChecks(manifest, { ...options, cwd: worktree, names: missing.map((c) => c.name) });
+    const results = await runChecks(manifest, { ...options, cwd: worktree, names: missing.map((c) => c.name), keys, full: true });
     // Relê sob o lock antes de mesclar para preservar entradas escritas durante esta rodada.
     await locked(() => {
       const merged = Object.assign(Object.create(null), readCache(manifest.root, sha)?.results);
@@ -621,7 +821,7 @@ export function formatResults(results: CheckResult[], comparison?: Comparison): 
     if (result.ok) return comparison?.fixed.includes(result.name) ? "✓+" : "✓";
     return comparison?.newFailures.includes(result.name) ? "✗NEW" : "✗";
   };
-  const lines = results.map((result) => `${mark(result).padEnd(6)} ${result.name.padEnd(22)} ${(result.ms / 1000).toFixed(1)}s`);
+  const lines = results.map((result) => `${mark(result).padEnd(6)} ${result.name.padEnd(22)} ${(result.ms / 1000).toFixed(1)}s${result.reused ? " (reused)" : ""}`);
   if (comparison?.newFailures.length) {
     lines.push("", `broke now: ${comparison.newFailures.join(", ")}`);
     for (const name of comparison.newFailures) {

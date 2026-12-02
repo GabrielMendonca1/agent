@@ -33,6 +33,7 @@ const ChecksParams = Type.Object({
   action: Type.Optional(StringEnum(FULL_ACTIONS)),
   tags: Type.Optional(Type.String({ description: 'Comma-separated manifest tags (e.g. "fast").' })),
   only: Type.Optional(Type.String({ description: "Comma-separated check names." })),
+  full: Type.Optional(Type.Boolean({ description: "Run every selected check, even those whose declared inputs are unchanged since a green run." })),
   cwd: cwdParam,
 });
 const ReadonlyChecksParams = Type.Object({
@@ -47,7 +48,8 @@ function split(value?: string): string[] | undefined {
 
 function summary(results: CheckResult[]): string {
   const red = results.filter((result) => !result.ok).length;
-  return `${results.length - red}/${results.length} green`;
+  const reused = results.filter((result) => result.reused).length;
+  return `${results.length - red}/${results.length} green${reused ? `, ${reused} reused (inputs unchanged)` : ""}`;
 }
 
 /** Subagente escritor: sem tags/only, roda só "fast" (o gate completo fica com o integrate). */
@@ -116,7 +118,7 @@ export default function checksExtension(pi: ExtensionAPI) {
       : [
         "Project verification gate declared in .pi/checks.json.",
         "",
-        "gate (default): runs the checks and compares failures with the baseline of the base commit; reports only what THIS change broke.",
+        "gate (default): runs the checks and compares failures with the baseline of the base commit; reports only what THIS change broke. A check whose declared inputs, command and environment are unchanged since a green run reuses that result (marked reused); full: true runs everything.",
         "run: runs without comparing. baseline: shows/computes the base commit state. list: declared checks. last: the last recorded gate/run, fresh or stale against HEAD and the working tree.",
         ...(mode === "writer-child" ? ["", 'In a subagent, gate/run/baseline default to tags "fast" when neither tags nor only is given; the full gate runs at integrate.'] : []),
         "",
@@ -140,7 +142,7 @@ export default function checksExtension(pi: ExtensionAPI) {
       if (readonly && typeof action === "string" && !(READONLY_ACTIONS as readonly string[]).includes(action)) throw new Error(readonlyRefusal(action));
       return args;
     },
-    async execute(_toolCallId, params: { action?: string; tags?: string; only?: string; cwd?: string }, signal, onUpdate, ctx) {
+    async execute(_toolCallId, params: { action?: string; tags?: string; only?: string; full?: boolean; cwd?: string }, signal, onUpdate, ctx) {
       const cwd = params.cwd ?? ctx.cwd;
       const action = params.action ?? (readonly ? "last" : "gate");
       if (readonly && !(READONLY_ACTIONS as readonly string[]).includes(action)) throw new Error(readonlyRefusal(action));
@@ -186,7 +188,7 @@ export default function checksExtension(pi: ExtensionAPI) {
       const before = treeState(manifest.root);
       const currentProgress = progress("", selectChecks(manifest, { tags, names }).length);
       if (action === "run") {
-        const results = await runChecks(manifest, { cwd, tags, names, signal, ...currentProgress });
+        const results = await runChecks(manifest, { cwd, tags, names, full: params.full, signal, ...currentProgress });
         const ok = results.every((result) => result.ok);
         writeLastRun(manifest.root, { action: "run", selection, before, ok, verdict: `${ok ? "OK" : "BLOQUEIA"}: ${summary(results)}`, results });
         return {
@@ -199,7 +201,7 @@ export default function checksExtension(pi: ExtensionAPI) {
       const getBaselineProgress = () => baselineProgress ??= progress(
         `baseline ${baseSha(manifest.root)?.slice(0, 8) ?? "?"}: `, failed.length);
       const verdict = await gate(manifest, {
-        cwd, tags, names, signal,
+        cwd, tags, names, full: params.full, signal,
         onStart: currentProgress.onStart,
         onResult: (result) => { if (!result.ok) failed.push(result); currentProgress.onResult(result); },
         baselineOptions: {
@@ -216,7 +218,7 @@ export default function checksExtension(pi: ExtensionAPI) {
     },
     renderCall(args, theme) {
       const action = args.action ?? "gate";
-      const filter = args.only ? ` ${args.only}` : args.tags ? ` [${args.tags}]` : "";
+      const filter = (args.only ? ` ${args.only}` : args.tags ? ` [${args.tags}]` : "") + (args.full ? " full" : "");
       return new Text(theme.fg("toolTitle", theme.bold(`checks ${action}`)) + theme.fg("dim", filter), 0, 0);
     },
     renderResult(result, { expanded, isPartial }, theme) {
@@ -225,9 +227,11 @@ export default function checksExtension(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("checks", {
-    description: "Portão de verificação do projeto: /checks [gate|run|list|last] [tags]",
+    description: "Portão de verificação do projeto: /checks [gate|run|list|last] [tags] [--full]",
     async handler(args: string, ctx: ExtensionCommandContext) {
-      const [verb = "gate", tags] = args.trim().split(/\s+/).filter(Boolean);
+      const words = args.trim().split(/\s+/).filter(Boolean);
+      const full = words.includes("--full");
+      const [verb = "gate", tags] = words.filter((word) => word !== "--full");
       if (verb === "last") {
         try { pi.sendMessage({ customType: "checks", content: lastRunText(ctx.cwd).text, display: true }); }
         catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
@@ -245,11 +249,11 @@ export default function checksExtension(pi: ExtensionAPI) {
       const before = treeState(manifest.root);
       let text: string;
       if (verb === "gate") {
-        const verdict = await gate(manifest, { cwd: ctx.cwd, tags: split(tags) });
+        const verdict = await gate(manifest, { cwd: ctx.cwd, tags: split(tags), full });
         writeLastRun(manifest.root, { action: "gate", selection, before, ...verdict });
         text = `${verdict.verdict}\n${summary(verdict.results)}\n${formatResults(verdict.results, verdict.comparison)}`;
       } else {
-        const results = await runChecks(manifest, { cwd: ctx.cwd, tags: split(tags) });
+        const results = await runChecks(manifest, { cwd: ctx.cwd, tags: split(tags), full });
         const ok = results.every((r) => r.ok);
         text = `${ok ? "OK" : "BLOQUEIA"}: ${summary(results)}\n${formatResults(results)}`;
         writeLastRun(manifest.root, { action: "run", selection, before, ok, verdict: text.split("\n")[0], results });

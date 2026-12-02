@@ -17,6 +17,12 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const piRoot = process.env.AGENT_PI_ROOT || join(homedir(), '.local/share/agent/current/lib/node_modules/@earendil-works/pi-coding-agent');
 const cli = join(piRoot, 'dist/cli.js');
 assert.ok(existsSync(cli), 'pi instalado');
+// Parts run as separate checks in parallel (no argument = all, in order). Each part starts
+// from the same fresh fixture; state a part needs from an earlier one is set up explicitly.
+const PARTS = ['launch', 'recipe', 'manager', 'timeout', 'worktrees'];
+const PART = process.argv[2];
+assert.ok(!PART || PARTS.includes(PART), `part must be one of ${PARTS.join(', ')}`);
+const part = (name) => !PART || PART === name;
 
 const root = mkdtempSync(join(tmpdir(), 'subagent-dispatch-'));
 const home = join(root, 'home');
@@ -192,6 +198,7 @@ function runPi(extraEnv, env = piEnv(extraEnv)) {
   return r.stdout.trim().split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 }
 
+if (part('launch')) {
 // Installed layout, empty profile: discovery must not depend on checkout or copied personal roles.
 const { createJiti: discoveryJiti } = createRequire(join(piRoot, 'package.json'))('jiti');
 const load = discoveryJiti(import.meta.url, { fsCache: false, alias: { '@earendil-works/pi-coding-agent': join(piRoot, 'dist/index.js') } });
@@ -326,11 +333,13 @@ console.log('ok -p: espera o job, entrega o resultado e o pai reage antes de sai
   assert.ok(messages.some(m => m.role === 'custom' && m.customType === 'subagent-result' && m.details?.jobId === contJob.jobId && m.details.status === 'completed'), '-p espera e entrega o job de continue');
   console.log('ok continue: mesmo JSONL/system/cwd, histórico preservado, job com status normal, handle waiting, concorrência recusada');
 }
+}
 // Receita usada pelos slots de modelo, não pelo prompt do principal.
 mkdirSync(join(root, '.agent'), { recursive: true });
 writeFileSync(join(root, '.agent/workflow.md'), ['# Receita', '', 'versão: v1', '', '## Etapas (complex)',
   ...['worker', 'mutator', 'todoer', 'alltools', 'emptytools'].map((r, i) => `${i + 1}. ${r} · apoio · contrato`), ''].join('\n'));
 
+if (part('launch')) {
 // Runtime: assíncrono como o Pi normal — a chamada volta
 //    com jobId na hora e o pai segue trabalhando; nenhuma flag de opt-in.
 const pilot = runPi({  });
@@ -372,8 +381,10 @@ const t10 = runPi({  }).find(e => e.type === 'tool_execution_end' && e.toolName 
 assert.match(t10, /Models: worker=fg-fake\/cheap/, `slot apoio no assíncrono: ${t10.slice(0, 250)}`);
 console.log('ok assíncrono: slot explícito ainda manda o papel para o apoio');
 rmSync(join(agent, 'agent-preferences.json'));
+}
 
 
+if (part('recipe')) {
 // tasks[] independentes correm em paralelo de verdade: três papéis distintos,
 //     todos nascidos antes do 1º token de qualquer um deles.
 const plog = join(root, 'async-parallel.log'); rmSync(plog, { force: true });
@@ -451,6 +462,8 @@ const childHeaders = readdirSync(sessionsRoot, { recursive: true })
   .map(name => JSON.parse(readFileSync(join(sessionsRoot, name), 'utf8').split('\n')[0]));
 assert.ok(childHeaders.some(h => h.type === 'session' && h.version === 3 && h.parentSession === join(root, `parent-${runIndex}.jsonl`)), 'filho JSONL ligado ao pai por parentSession oficial');
 assert.ok(!existsSync(join(agent, 'durable-sessions')), 'nenhuma sessão durável criada');
+}
+if (part('manager') || part('timeout')) {
 // Prova concreta: bash real no filho, arquivo já sujo e escape offline do detector.
 const sandboxCwd = mkdtempSync(join(repo, '.sandbox-check-'));
 const savedEnv = { ...process.env };
@@ -467,6 +480,14 @@ try {
   const run = () => runner.runSingleAgent({ defaultCwd: sandboxCwd, agents: [role], agentName: role.name, task: 'fixture', dispatchDefaults: { model: 'fg-fake/fake', resources: { slots: {} } }, makeDetails: results => ({ mode: 'single', agentScope: 'user', projectAgentsDir: null, results }) });
   assert.equal(runner.sandboxForTools(['read', 'bash', 'write']), undefined, 'worker não recebe sandbox');
   assert.equal(runner.sandboxForTools([]), undefined, 'tools vazia preserva padrão');
+  const waitUntil = async (condition) => {
+    const deadline = Date.now() + 15000;
+    while (!condition()) {
+      assert.ok(Date.now() < deadline, 'bounded dispatch settled before deadline');
+      await new Promise(r => setTimeout(r, 25));
+    }
+  };
+  if (part('manager')) {
   if (process.platform === 'darwin') {
     process.env.FG_SANDBOX_COMMAND = 'printf depois > dirty.txt; touch novo.txt';
     const blocked = await run();
@@ -639,13 +660,6 @@ try {
   assert.equal(budget.launch({ ...spec, tasks: Array.from({ length: MAX_PARALLEL_TASKS + 1 }, () => spec.tasks[0]) }).ok, false);
   const launched = budget.launch(spec);
   assert.ok(launched.ok, launched.error);
-  const waitUntil = async (condition) => {
-    const deadline = Date.now() + 15000;
-    while (!condition()) {
-      assert.ok(Date.now() < deadline, 'bounded dispatch settled before deadline');
-      await new Promise(r => setTimeout(r, 25));
-    }
-  };
   try {
     await waitUntil(() => existsSync(process.env.FG_LOG) && readFileSync(process.env.FG_LOG, 'utf8').trim().split('\n').length === 2);
     assert.equal(budget.activeChildren(), 2);
@@ -826,7 +840,13 @@ try {
     delete process.env.FG_CHILD_LOG;
     console.log('ok continue (manager): worktree reused, snapshot over changed role, lock live/stale, discard closes, removed worktree, agy and unknown refused');
   }
+  } else {
+    // State the manager part leaves for the parts below it.
+    Object.assign(process.env, { PI_CHECKS_CACHE_DIR: join(root, 'checks-cache'), AGENT_TEST_SANDBOX_NONE: '1' });
+  }
 
+  if (part('timeout')) {
+  const { SubagentJobManager: BudgetManager } = await jiti.import(join(repo, 'agent/extensions/brain-live/subagent/jobs.ts'));
   // Cota: 429 do provedor vira failure "quota"; papel só leitura troca sozinho uma vez no mesmo
   // JSONL; escritor nunca troca sozinho, e só aceita `model` (da allowlist) depois da cota.
   {
@@ -1135,11 +1155,14 @@ try {
     runner.runnerHooks.getPiInvocation = piInvocation;
     await fake.close();
   }
+  }
 } finally {
   for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
   Object.assign(process.env, savedEnv);
   rmSync(sandboxCwd, { recursive: true, force: true });
 }
+}
+if (part('worktrees')) {
 // Escritores no mesmo git: checkout limpo, commits isolados e integração explícita.
 function git(...args) {
   const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
@@ -1280,5 +1303,6 @@ const singleLog = join(root, 'single.log');
 runPi({ FG_WRITE: singleLog, FG_KEEPALIVE: '4' });
 assert.equal(resolve(JSON.parse(readFileSync(singleLog, 'utf8').trim()).cwd).replace(/^\/private/, ''), root.replace(/^\/private/, ''), 'single mantém cwd');
 console.log('ok worktrees: isolamento paralelo, origem limpa, integração explícita e single intacto');
+}
 rmSync(root, { recursive: true, force: true });
 console.log('ok subagent-dispatch: sempre ligado, auditoria, slots, concorrência e isolamento da receita');

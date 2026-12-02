@@ -1,286 +1,61 @@
 {
   "defaultTimeoutMs": 120000,
-  "parallel": 4,
   "checks": [
-    { "name": "mark-migration", "cmd": "node scripts/test-mark-migration.mjs", "tags": ["integration", "agent"] },
-    { "name": "agent-project-context", "cmd": "node scripts/test-agent-project-context.mjs", "tags": ["integration", "agent"] },
-    { "name": "tool-clear", "cmd": "node scripts/test-tool-clear.mjs", "tags": ["integration", "agent"] },
-    {
-      "name": "checks-runner",
-      "cmd": "node scripts/test-checks-runner.mjs",
-      "tags": ["fast"]
-    },
-    {
-      "name": "overlay-layers",
-      "cmd": "node scripts/test-layers.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "agent-skills",
-      "cmd": "node scripts/test-skills.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "overlay-store-lock",
-      "cmd": "node scripts/test-store-lock.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "overlay-internal-packages",
-      "cmd": "node scripts/test-internal-packages.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "overlay-prepare-promote",
-      "cmd": "node scripts/test-prepare-promote.mjs",
-      "tags": ["slow"]
-    },
-    {
-      "name": "overlay-status-gc",
-      "cmd": "node scripts/test-overlay-status-gc.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "agent-web",
-      "cmd": "node scripts/test-agent-web.mjs",
-      "tags": ["fast"]
-    },
-    {
-      "name": "agent-skim",
-      "cmd": "node scripts/test-agent-skim.mjs",
-      "tags": ["integration", "agent"],
-      "timeoutMs": 240000
-    },
-    {
-      "name": "agent-setup",
-      "cmd": "node scripts/test-agent-setup.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "agent-extensions",
-      "cmd": "node scripts/test-extensions.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "megamind-profile",
-      "cmd": "node scripts/test-megamind-profile.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "agent-startup",
-      "cmd": "node scripts/test-agent-startup.mjs",
-      "tags": ["integration", "slow"]
-    },
-    {
-      "name": "agent-dispatch",
-      "cmd": "node scripts/test-agent-dispatch.mjs",
-      "tags": [
-        "runtime",
-        "integration"
-      ]
-    },
-    {
-      "name": "agent-wire",
-      "cmd": "node scripts/test-agent-wire.mjs",
-      "tags": [
-        "runtime",
-        "integration"
-      ]
-    },
-    {
-      "name": "agent-panel",
-      "cmd": "node scripts/test-agent-panel.mjs",
-      "tags": [
-        "runtime",
-        "integration"
-      ]
-    },
-    {
-      "name": "agent-sessions",
-      "cmd": "node scripts/test-agent-sessions.mjs",
-      "tags": [
-        "integration"
-      ]
-    },
-    {
-      "name": "megamind-requests",
-      "cmd": "node scripts/test-megamind-requests.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "megamind-status",
-      "cmd": "node scripts/test-megamind-status.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "subagent-dispatch",
-      "cmd": "node scripts/test-subagent-dispatch.mjs",
-      "tags": ["integration", "slow"]
-    },
-    {
-      "name": "workspace-concurrency",
-      "cmd": "node scripts/test-workspace-concurrency.mjs",
-      "tags": ["integration", "agent"]
-    },
-    {
-      "name": "subagent-swarm",
-      "cmd": "node scripts/test-subagent-swarm.mjs",
-      "tags": ["integration", "agent"]
-    },
-    {
-      "name": "cache-e2e",
-      "cmd": "node scripts/test-cache-e2e.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "cache-prefetch",
-      "cmd": "node scripts/test-cache-prefetch.mjs",
-      "tags": ["slow"]
-    },
-    {
-      "name": "agent-child-env",
-      "cmd": "node scripts/test-agent-child-env.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "agent-tui",
-      "cmd": "node scripts/test-agent-tui.mjs",
-      "tags": ["integration", "slow"]
-    },
-    {
-      "name": "agent-theme-mode",
-      "cmd": "node scripts/test-agent-theme-mode.mjs",
-      "tags": ["integration", "tui"]
-    },
-    {
-      "name": "agent-host",
-      "cmd": "node scripts/test-agent-host.mjs",
-      "tags": [
-        "fast"
-      ]
-    },
-    {
-      "name": "agent-runtime",
-      "cmd": "node scripts/test-agent-runtime.mjs",
-      "tags": ["integration", "agent"],
-      "timeoutMs": 180000
-    },
-    {
-      "name": "agent-resources",
-      "cmd": "node scripts/test-agent-resources.mjs",
-      "tags": ["integration", "runtime", "slow"]
-    },
-    {
-      "name": "agent-installed",
-      "cmd": "node scripts/test-agent-installed.mjs",
-      "tags": ["integration", "agent"],
-      "timeoutMs": 240000
-    },
-    {
-      "name": "agent-notes",
-      "cmd": "node scripts/test-agent-notes.mjs",
-      "tags": ["fast", "agent"]
-    },
-    {
-      "name": "agent-skill-policy",
-      "cmd": "node scripts/test-agent-skill-policy.mjs",
-      "tags": ["fast", "agent"]
-    },
-    {
-      "name": "agent-skill-picker",
-      "cmd": "node scripts/test-agent-skill-picker.mjs",
-      "tags": ["fast", "agent"]
-    },
-    {
-      "name": "agent-editor-chrome",
-      "cmd": "node scripts/test-agent-editor-chrome.mjs",
-      "tags": ["fast"]
-    },
-    {
-      "name": "agent-header-hints",
-      "cmd": "node scripts/test-agent-header-hints.mjs",
-      "tags": ["fast"]
-    },
-    {
-      "name": "peers-status",
-      "cmd": "node scripts/test-peers-status.mjs",
-      "tags": ["fast"]
-    },
-    {
-      "name": "agent-model-roles",
-      "cmd": "node scripts/test-agent-model-roles.mjs",
-      "tags": ["fast", "agent"]
-    },
-    {
-      "name": "agent-compaction",
-      "cmd": "node scripts/test-agent-compaction.mjs",
-      "tags": ["fast", "agent"]
-    },
-    {
-      "name": "agent-media",
-      "cmd": "node scripts/test-agent-media.mjs",
-      "tags": ["integration", "agent"],
-      "timeoutMs": 240000
-    },
-    {
-      "name": "tool-language",
-      "cmd": "node scripts/test-tool-language.mjs",
-      "tags": ["fast", "agent"]
-    },
-    {
-      "name": "agent-headless",
-      "cmd": "node scripts/test-agent-headless.mjs",
-      "tags": ["fast"]
-    },
-    {
-      "name": "loop-guard",
-      "cmd": "node scripts/test-loop-guard.mjs",
-      "tags": ["fast"]
-    },
-    {
-      "name": "agent-checkpoints",
-      "cmd": "node scripts/test-agent-checkpoints.mjs",
-      "tags": ["integration", "agent"],
-      "timeoutMs": 180000
-    },
-    {
-      "name": "cache-keeper",
-      "cmd": "node scripts/test-cache-keeper.mjs",
-      "tags": [
-        "runtime",
-        "fast"
-      ]
-    },
-    {
-      "name": "agent-distribution",
-      "cmd": "node scripts/test-install-artifact.mjs",
-      "tags": ["integration", "agent"],
-      "timeoutMs": 180000
-    },
-    { "name": "bench-dry", "cmd": "node scripts/bench/run.mjs --dry --tasks all", "tags": ["slow"] }
+    {"name": "mark-migration", "cmd": "node scripts/test-mark-migration.mjs", "tags": ["integration", "agent"], "inputs": ["scripts/test-mark-migration.mjs", "scripts/lib/**", "scripts/agent-wrapper.sh", "scripts/import-durable-sessions.mjs", "scripts/migrate-from-mark.mjs"]},
+    {"name": "agent-project-context", "cmd": "node scripts/test-agent-project-context.mjs", "tags": ["integration", "agent"], "inputs": ["scripts/test-agent-project-context.mjs", "agent/**", "scripts/lib/**", ".agent/**", "AGENTS.md"]},
+    {"name": "tool-clear", "cmd": "node scripts/test-tool-clear.mjs", "tags": ["integration", "agent"], "inputs": ["scripts/test-tool-clear.mjs", "agent/**", "scripts/lib/**", "extensions/**"]},
+    {"name": "checks-runner", "cmd": "node scripts/test-checks-runner.mjs", "tags": ["fast"], "inputs": ["scripts/test-checks-runner.mjs", "agent/core/**", "agent/skills/**", "agent/extensions/brain-live/checks/**"]},
+    {"name": "overlay-layers", "cmd": "node scripts/test-layers.mjs", "tags": ["fast"], "inputs": ["scripts/test-layers.mjs", "scripts/lib/**", "overlay/**"]},
+    {"name": "agent-skills", "cmd": "node scripts/test-skills.mjs", "tags": ["fast"], "inputs": ["scripts/test-skills.mjs", "agent/**", "scripts/lib/**", "skills/**"]},
+    {"name": "overlay-store-lock", "cmd": "node scripts/test-store-lock.mjs", "tags": ["fast"], "inputs": ["scripts/test-store-lock.mjs", "scripts/lib/**"]},
+    {"name": "overlay-internal-packages", "cmd": "node scripts/test-internal-packages.mjs", "tags": ["fast"], "inputs": ["scripts/test-internal-packages.mjs", "scripts/lib/**", "agent/**"]},
+    {"name": "overlay-prepare-promote", "cmd": "node scripts/test-prepare-promote.mjs", "tags": ["slow"], "inputs": ["scripts/test-prepare-promote.mjs", "scripts/lib/**", "overlay/**", "scripts/agent-*.mjs", "scripts/agent-wrapper.*", "scripts/import-durable-sessions.mjs", "scripts/migrate-from-mark.mjs"]},
+    {"name": "overlay-status-gc", "cmd": "node scripts/test-overlay-status-gc.mjs", "tags": ["fast"], "inputs": ["scripts/test-overlay-status-gc.mjs", "agent/**", "scripts/lib/**", "overlay/**", "scripts/agent-update.mjs"]},
+    {"name": "agent-web", "cmd": "node scripts/test-agent-web.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-web.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-skim", "cmd": "node scripts/test-agent-skim.mjs", "tags": ["integration", "agent"], "timeoutMs": 240000, "inputs": ["scripts/test-agent-skim.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-setup", "cmd": "node scripts/test-agent-setup.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-setup.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-extensions", "cmd": "node scripts/test-extensions.mjs", "tags": ["fast"], "inputs": ["scripts/test-extensions.mjs", "agent/**", "scripts/lib/**", "extensions/**"]},
+    {"name": "megamind-profile", "cmd": "node scripts/test-megamind-profile.mjs", "tags": ["fast"], "inputs": ["scripts/test-megamind-profile.mjs", "scripts/lib/**", "extensions/**"]},
+    {"name": "agent-startup", "cmd": "node scripts/test-agent-startup.mjs", "tags": ["integration", "slow"], "inputs": ["scripts/test-agent-startup.mjs", "agent/**", "scripts/lib/**", "extensions/**", "skills/**"]},
+    {"name": "agent-dispatch", "cmd": "node scripts/test-agent-dispatch.mjs", "tags": ["runtime", "integration"], "inputs": ["scripts/test-agent-dispatch.mjs", "agent/**", "scripts/lib/**", "AGENTS.md"]},
+    {"name": "agent-wire", "cmd": "node scripts/test-agent-wire.mjs", "tags": ["runtime", "integration"], "inputs": ["scripts/test-agent-wire.mjs"]},
+    {"name": "agent-panel", "cmd": "node scripts/test-agent-panel.mjs", "tags": ["runtime", "integration"], "inputs": ["scripts/test-agent-panel.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-sessions", "cmd": "node scripts/test-agent-sessions.mjs", "tags": ["integration"], "inputs": ["scripts/test-agent-sessions.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "megamind-requests", "cmd": "node scripts/test-megamind-requests.mjs", "tags": ["fast"], "inputs": ["scripts/test-megamind-requests.mjs", "agent/**", "scripts/lib/**", "extensions/**"]},
+    {"name": "megamind-status", "cmd": "node scripts/test-megamind-status.mjs", "tags": ["fast"], "inputs": ["scripts/test-megamind-status.mjs", "agent/**", "scripts/lib/**", "extensions/**"]},
+    {"name": "subagent-dispatch-launch", "cmd": "node scripts/test-subagent-dispatch.mjs launch", "tags": ["integration", "slow"], "inputs": ["scripts/test-subagent-dispatch.mjs", "agent/**", "scripts/lib/**", ".agent/**", "AGENTS.md"]},
+    {"name": "subagent-dispatch-recipe", "cmd": "node scripts/test-subagent-dispatch.mjs recipe", "tags": ["integration", "slow"], "inputs": ["scripts/test-subagent-dispatch.mjs", "agent/**", "scripts/lib/**", ".agent/**", "AGENTS.md"]},
+    {"name": "subagent-dispatch-manager", "cmd": "node scripts/test-subagent-dispatch.mjs manager", "tags": ["integration", "slow"], "inputs": ["scripts/test-subagent-dispatch.mjs", "agent/**", "scripts/lib/**", ".agent/**", "AGENTS.md"]},
+    {"name": "subagent-dispatch-timeout", "cmd": "node scripts/test-subagent-dispatch.mjs timeout", "tags": ["integration", "slow"], "inputs": ["scripts/test-subagent-dispatch.mjs", "agent/**", "scripts/lib/**", ".agent/**", "AGENTS.md"]},
+    {"name": "subagent-dispatch-worktrees", "cmd": "node scripts/test-subagent-dispatch.mjs worktrees", "tags": ["integration", "slow"], "inputs": ["scripts/test-subagent-dispatch.mjs", "agent/**", "scripts/lib/**", ".agent/**", "AGENTS.md"]},
+    {"name": "workspace-concurrency", "cmd": "node scripts/test-workspace-concurrency.mjs", "tags": ["integration", "agent"], "inputs": ["scripts/test-workspace-concurrency.mjs", "agent/**", "scripts/lib/**", "scripts/agent-launch.mjs"]},
+    {"name": "subagent-swarm-loop", "cmd": "node scripts/test-subagent-swarm.mjs loop", "tags": ["integration", "agent"], "inputs": ["scripts/test-subagent-swarm.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "subagent-swarm-board", "cmd": "node scripts/test-subagent-swarm.mjs board", "tags": ["integration", "agent"], "inputs": ["scripts/test-subagent-swarm.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "subagent-swarm-inproc", "cmd": "node scripts/test-subagent-swarm.mjs inproc", "tags": ["integration", "agent"], "inputs": ["scripts/test-subagent-swarm.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "cache-e2e", "cmd": "node scripts/test-cache-e2e.mjs", "tags": ["fast"], "inputs": ["scripts/test-cache-e2e.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "cache-prefetch", "cmd": "node scripts/test-cache-prefetch.mjs", "tags": ["slow"], "inputs": ["scripts/test-cache-prefetch.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-child-env", "cmd": "node scripts/test-agent-child-env.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-child-env.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-tui", "cmd": "node scripts/test-agent-tui.mjs", "tags": ["integration", "slow"], "inputs": ["scripts/test-agent-tui.mjs", "agent/**", "scripts/lib/**", "scripts/prepare-agent-test.mjs"]},
+    {"name": "agent-theme-mode", "cmd": "node scripts/test-agent-theme-mode.mjs", "tags": ["integration", "tui"], "inputs": ["scripts/test-agent-theme-mode.mjs", "agent/**", "scripts/lib/**", "scripts/prepare-agent-test.mjs"]},
+    {"name": "agent-host", "cmd": "node scripts/test-agent-host.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-host.mjs", "agent/**", "scripts/lib/**", "scripts/prepare-agent-test.mjs"]},
+    {"name": "agent-runtime", "cmd": "node scripts/test-agent-runtime.mjs", "tags": ["integration", "agent"], "timeoutMs": 180000, "inputs": ["scripts/test-agent-runtime.mjs", "agent/**", "scripts/lib/**", "overlay/**", "scripts/agent-launch.mjs", "scripts/agent-update.mjs", "scripts/agent-wrapper.*"]},
+    {"name": "agent-resources", "cmd": "node scripts/test-agent-resources.mjs", "tags": ["integration", "runtime", "slow"], "inputs": ["scripts/test-agent-resources.mjs", "agent/**", "scripts/lib/**", "extensions/**"]},
+    {"name": "agent-installed", "cmd": "node scripts/test-agent-installed.mjs", "tags": ["integration", "agent"], "timeoutMs": 240000, "inputs": ["scripts/test-agent-installed.mjs", "agent/**", "scripts/lib/**", "extensions/**", "skills/**", "scripts/agent-launch.mjs"]},
+    {"name": "agent-notes", "cmd": "node scripts/test-agent-notes.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-agent-notes.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-skill-policy", "cmd": "node scripts/test-agent-skill-policy.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-agent-skill-policy.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-skill-picker", "cmd": "node scripts/test-agent-skill-picker.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-agent-skill-picker.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-editor-chrome", "cmd": "node scripts/test-agent-editor-chrome.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-editor-chrome.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-header-hints", "cmd": "node scripts/test-agent-header-hints.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-header-hints.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "peers-status", "cmd": "node scripts/test-peers-status.mjs", "tags": ["fast"], "inputs": ["scripts/test-peers-status.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-model-roles", "cmd": "node scripts/test-agent-model-roles.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-agent-model-roles.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-compaction", "cmd": "node scripts/test-agent-compaction.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-agent-compaction.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-media", "cmd": "node scripts/test-agent-media.mjs", "tags": ["integration", "agent"], "timeoutMs": 240000, "inputs": ["scripts/test-agent-media.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "tool-language", "cmd": "node scripts/test-tool-language.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-tool-language.mjs", "agent/**", "scripts/lib/**", "extensions/**"]},
+    {"name": "agent-headless", "cmd": "node scripts/test-agent-headless.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-headless.mjs", "agent/**", "scripts/lib/**", "extensions/**", "skills/**"]},
+    {"name": "loop-guard", "cmd": "node scripts/test-loop-guard.mjs", "tags": ["fast"], "inputs": ["scripts/test-loop-guard.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-checkpoints", "cmd": "node scripts/test-agent-checkpoints.mjs", "tags": ["integration", "agent"], "timeoutMs": 180000, "inputs": ["scripts/test-agent-checkpoints.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "cache-keeper", "cmd": "node scripts/test-cache-keeper.mjs", "tags": ["runtime", "fast"], "inputs": ["scripts/test-cache-keeper.mjs", "agent/**", "scripts/lib/**"]},
+    {"name": "agent-distribution", "cmd": "node scripts/test-install-artifact.mjs", "tags": ["integration", "agent"], "timeoutMs": 180000, "inputs": ["scripts/test-install-artifact.mjs", "scripts/**", ".gitattributes"]},
+    {"name": "bench-dry", "cmd": "node scripts/bench/run.mjs --dry --tasks all", "tags": ["slow"], "inputs": ["scripts/bench/run.mjs", "scripts/bench/**"]}
   ]
 }

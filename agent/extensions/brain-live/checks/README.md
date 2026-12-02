@@ -21,18 +21,37 @@ teste que exige `bun test`.
 ```json
 {
   "defaultTimeoutMs": 420000,
-  "parallel": 4,
   "link": [],
   "checks": [
     { "name": "estrutura", "cmd": "bin/brain-check", "tags": ["fast"] },
-    { "name": "vault-runtime", "cmd": "bun run test/vault_runtime.test.ts", "tags": ["fast"] }
+    { "name": "vault-runtime", "cmd": "bun run test/vault_runtime.test.ts", "tags": ["fast"],
+      "inputs": ["test/vault_runtime.test.ts", "src/**", "!src/**/*.md"] }
   ]
 }
 ```
 
 `name` é obrigatório e único: é o que torna a falha atribuível ("quebrou `vault-runtime`", não
 "quebrou alguma coisa"). `link` espelha caminhos do checkout real dentro do worktree da baseline
-(`node_modules`, `.venv`) para projetos que precisam deles.
+(`node_modules`, `.venv`) para projetos que precisam deles. `parallel` é opcional: sem ele, um check
+por CPU disponível (`os.availableParallelism()`). A fila começa pelos checks mais lentos da última
+rodada (`durations.json` no diretório de cache, só uma dica de ordem).
+
+## Inputs e reuso
+
+`inputs` lista globs (relativos à raiz; `**` atravessa diretórios, `!` exclui) de tudo que o check lê.
+Antes de rodar qualquer check, o runner tira uma foto do working tree (arquivos rastreados e não
+rastreados não ignorados, com o blob id do git de cada um) e calcula a chave do check: sha256 de
+nome, `cmd`, timeout efetivo, os globs, ambiente (versão do Node, plataforma, release ativa do Agent
+e `AGENT_PI_ROOT`) e os pares (caminho, blob) que casam com os globs. Cada resultado é gravado em
+`results/<chave>.json` no diretório de cache; o endereço é o conteúdo, então checkouts e worktrees do
+mesmo repositório compartilham resultados.
+
+- `gate`/`run`: um check com resultado **verde** na mesma chave não roda; volta marcado `reused`.
+  Vermelho nunca é reusado. `full: true` (tool) ou `--full` (`/checks`) roda tudo.
+- `baseline`: a chave no commit base sai de `git ls-tree`, sem checkout. Resultado gravado na mesma
+  chave (verde ou vermelho) responde a baseline sem worktree.
+- Check sem `inputs` sempre roda. Glob que esquece um arquivo lido faz o check ser reusado quando não
+  devia: declare diretórios inteiros, não arquivos soltos, e prefira sobrar.
 
 ## Baseline
 
@@ -56,8 +75,8 @@ Como o gate consulta apenas falhas atuais, ele não enumera correções (`fixed`
 
 | onde | como |
 |---|---|
-| agente | tool `checks {action:"gate"\|"run"\|"baseline"\|"list"\|"last", tags?, only?, cwd?}` |
-| operador | `/checks [gate\|run\|list\|last] [tags]` |
+| agente | tool `checks {action:"gate"\|"run"\|"baseline"\|"list"\|"last", tags?, only?, full?, cwd?}` |
+| operador | `/checks [gate\|run\|list\|last] [tags] [--full]` |
 | shell, hook e portão de merge | `bin/pi-checks gate [--tags fast] [--cwd DIR] [--json]` |
 
 `bin/pi-checks` sai `0` quando nada novo quebrou, `1` quando há regressão e `2` em erro de

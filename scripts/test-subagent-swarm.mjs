@@ -114,6 +114,12 @@ export default function (pi) {
 }
 `);
 
+// Parts run as separate checks in parallel (no argument = all, in order); each starts from a fresh fixture.
+const PARTS = ['loop', 'board', 'inproc'];
+const PART = process.argv[2];
+assert.ok(!PART || PARTS.includes(PART), `part must be one of ${PARTS.join(', ')}`);
+const part = (name) => !PART || PART === name;
+
 const work = join(root, 'work');
 mkdirSync(work);
 const git = (...args) => {
@@ -165,7 +171,7 @@ function loop(name, extra, args) {
 
 try {
   // A stale preset is refused before launch, even if Pi accepts custom IDs for its provider.
-  {
+  if (part('loop')) {
     writeFileSync(modelsFile, JSON.stringify({ tiers: {}, swarmModels: { writer: choice('missing-model', 'high') } }));
     const before = worktreeCount();
     const events = runPi({ AGENT_SWARM: '1', FG_SCRIPT: JSON.stringify([search, swarmCall()]) });
@@ -178,7 +184,7 @@ try {
   }
 
   // 1. Gate: off by default; the tool is not in the first request and tool_search finds it; the call is refused.
-  {
+  if (part('loop')) {
     const dump = join(root, 'gate.dump');
     const events = runPi({ FG_DUMP: dump, FG_SCRIPT: JSON.stringify([search, swarmCall()]) });
     const requests = readLog(dump);
@@ -195,7 +201,7 @@ try {
   }
 
   // 2. /swarm toggles session state; the system prompt and tools stay byte-identical.
-  {
+  if (part('loop')) {
     const session = join(root, 'toggle.jsonl');
     const dump = join(root, 'toggle.dump');
     // -p takes several messages: the command runs first, then one model turn persists the session.
@@ -218,7 +224,7 @@ try {
   }
 
   // 3. Round 1 APPROVE in an isolated worktree; reviewer reads the worktree; integrate merges.
-  {
+  if (part('loop')) {
     const log = join(root, 'approve.log');
     const events = runPi({ AGENT_SWARM: '1', FG_LOG: log, FG_SCRIPT: JSON.stringify([search, swarmCall(), { text: 'waiting' },
       { tool: 'subagent', args: { action: 'integrate', jobId: '$JOB' } }, { text: 'merged' }]) });
@@ -253,7 +259,7 @@ try {
   }
 
   // 4. REQUEST_CHANGES -> round 2 resumes both sessions with delta-only prompts -> APPROVE.
-  {
+  if (part('loop')) {
     const { record, message, log } = loop('rounds', { FG_VERDICTS: 'REQUEST_CHANGES,APPROVE' });
     assert.equal(record.swarm.outcome, 'approved', record.error);
     assert.equal(record.swarm.rounds.length, 2);
@@ -280,7 +286,7 @@ try {
   }
 
   // 5. Stagnation: the writer changes nothing -> stalled, reviewer never runs.
-  {
+  if (part('loop')) {
     const { record, log } = loop('stalled', { FG_NOOP: '1' });
     assert.equal(record.swarm.outcome, 'stalled');
     assert.equal(record.status, 'failed');
@@ -289,7 +295,7 @@ try {
   }
 
   // 6. Caps: maxRounds and maxUsd.
-  {
+  if (part('loop')) {
     const rounds = loop('max-rounds', { FG_VERDICTS: 'REQUEST_CHANGES', FG_COST: '2' }, { maxRounds: 2 });
     assert.equal(rounds.record.swarm.outcome, 'max_rounds');
     assert.equal(rounds.record.swarm.rounds.length, 2);
@@ -308,7 +314,7 @@ try {
   }
 
   // 6b. Loop presets supply both model and thinking, independently of role allowlists.
-  {
+  if (part('loop')) {
     const writer = choice('writer-model', 'high');
     const reviewer = choice('reviewer-model', 'low');
     const roles = { worker: [choice('board-model', 'medium')], reviewer: [choice('board-model', 'medium')] };
@@ -330,7 +336,7 @@ try {
   }
 
   // 7. Ambiguous verdict: no VERDICT line never approves.
-  {
+  if (part('loop')) {
     const { record } = loop('ambiguous', { FG_VERDICTS: 'NONE' });
     assert.equal(record.swarm.outcome, 'ambiguous');
     assert.equal(record.swarm.rounds[0].verdict, 'none');
@@ -338,7 +344,7 @@ try {
   }
 
   // 7b. discard with taskIndex 2 (the reviewer) still acts on the loop as one unit: worktree gone, both handles closed.
-  {
+  if (part('loop')) {
     const events = runPi({ AGENT_SWARM: '1', FG_VERDICTS: 'NONE', FG_SCRIPT: JSON.stringify([search, swarmCall(), { text: 'waiting' },
       { tool: 'subagent', args: { action: 'discard', jobId: '$JOB', taskIndex: 2, force: true } }, { text: 'discarded' }]) });
     const jobId = /Launched swarm loop job (\S+),/.exec(resultText(toolResults(events, 'swarm')[0]))[1];
@@ -353,7 +359,7 @@ try {
   }
 
   // 8. Isolated writer with a project skill fails at launch, before any job or worktree.
-  {
+  if (part('board')) {
     mkdirSync(join(work, '.pi/skills/local'), { recursive: true });
     writeFileSync(join(work, '.pi/skills/local/SKILL.md'), '---\nname: local\ndescription: project fixture\n---\nbody\n');
     const before = worktreeCount();
@@ -367,7 +373,7 @@ try {
   }
 
   // 9. Role checks: a writer reviewer is refused before launch.
-  {
+  if (part('board')) {
     const events = runPi({ AGENT_SWARM: '1', FG_SCRIPT: JSON.stringify([search, swarmCall({ reviewer: { agent: 'mutator' } })]) });
     assert.match(resultText(toolResults(events, 'swarm')[0]), /Reviewer mutator must be read-only/);
     console.log('ok roles: reviewer with edit refused');
@@ -375,7 +381,7 @@ try {
 
   // 10. Board: two parallel members post concurrently, seq stays monotonic, read with since is incremental,
   // the result ends with the board, and a continue keeps the board tool.
-  {
+  if (part('board')) {
     const log = join(root, 'board.log');
     // Different roles: no shared cache prefix, so both start at once (no staggered fan-out) and post concurrently.
     const members = [['a', 'worker'], ['b', 'builder']].map(([x, role]) => ({ agent: role, brief: { ...brief, objective: `board part ${x}` } }));
@@ -434,7 +440,7 @@ try {
   }
 
   // 11. Board caps (400 chars, refs, 100 entries, 64 KiB; read always works) and env hygiene.
-  {
+  if (part('board')) {
     const { createJiti } = createRequire(join(piRoot, 'package.json'))('jiti');
     const swarm = await createJiti(import.meta.url, { fsCache: false }).import(join(repo, 'agent/extensions/brain-live/subagent/swarm.ts'));
     const file = join(root, 'caps/board.jsonl');
@@ -464,7 +470,7 @@ try {
   }
 
   // 12. Fingerprint sees untracked contents: an in-place writer that only edits an existing untracked file is not stalled.
-  {
+  if (part('board')) {
     writeFileSync(join(work, 'notes.txt'), 'draft\n');
     const { record, log } = loop('untracked', { FG_TOUCH: 'notes.txt' }, { isolate: false });
     assert.equal(record.swarm.outcome, 'approved', record.error);
@@ -482,7 +488,7 @@ try {
   }
 
   // 13. Board maxUsd: finished tasks reach the cap, the running sibling is aborted and its worktree gets a WIP commit.
-  {
+  if (part('board')) {
     const members = [{ agent: 'worker', brief: { ...brief, objective: 'board part fast' } }, { agent: 'builder', brief: { ...brief, objective: 'board part slow' } }];
     const events = runPi({ AGENT_SWARM: '1', FG_COST: '0.2', FG_FAST_WAIT: '1500', FG_SCRIPT: JSON.stringify([search, boardCall(members, { maxUsd: 0.5 }), { text: 'waiting' }]) });
     const jobId = /Launched swarm board job (\S+),/.exec(resultText(toolResults(events, 'swarm')[0]))[1];
@@ -501,7 +507,7 @@ try {
   }
 
   // 14. Verdict parser, locks and AGENT_SWARM outside the TUI, in-process.
-  {
+  if (part('inproc')) {
     const { createJiti } = createRequire(join(piRoot, 'package.json'))('jiti');
     const piRequire = createRequire(join(piRoot, 'package.json'));
     const alias = { '@earendil-works/pi-coding-agent': join(piRoot, 'dist/index.js'), typebox: piRequire.resolve('typebox') };

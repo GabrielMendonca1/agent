@@ -281,14 +281,14 @@ AGENT_STORE="$H/store" \
 AGENT_PI_ROOT="$H/store/current/lib/node_modules/@earendil-works/pi-coding-agent" \
 node --input-type=module -e '
   import { findManifest, gate, formatResults } from "./agent/extensions/brain-live/checks/runner.ts";
-  const result = await gate(findManifest(process.cwd()));
+  const result = await gate(findManifest(process.cwd()), { full: true });
   console.log(result.verdict);
   console.log(formatResults(result.results));
   process.exitCode = result.results.every(check => check.ok) ? 0 : 1;
 '
 ```
 
-O comando exige todos os checks verdes para o pacote, mesmo quando o gate identifica uma falha como herdada. Endpoints de inferência dos checks são fixtures locais; isso não substitui uma validação de login real feita pelo usuário.
+`full: true` roda todos os checks, sem reusar resultados por inputs (ver `agent/extensions/brain-live/checks/README.md`). O comando exige todos os checks verdes para o pacote, mesmo quando o gate identifica uma falha como herdada. Endpoints de inferência dos checks são fixtures locais; isso não substitui uma validação de login real feita pelo usuário.
 
 ## Desenvolvimento por checkout (legado)
 

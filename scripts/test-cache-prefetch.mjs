@@ -128,8 +128,9 @@ const baseEnv = {
   AGENT_RUNTIME_ENABLED: '1', AGENT_JUICE_STATE: ledger, AGENT_JUICE_HOME: root, AGENT_PI_ROOT: piRoot,
   NODE_OPTIONS: `--import=${pathToFileURL(join(repo, 'agent/core/runtime.mjs')).href}`,
 };
-// O processo desta fixture usa dist/cli.js (clássico), não o bundle do pai real.
-for (const k of ['AGENT_JUICE_PI_ENTRY', 'AGENT_JUICE_CHILD', 'AGENT_CHILD', 'AGENT_CACHE_PREFETCH', 'AGENT_CACHE_PREFETCH_NEXT', 'PI_CACHE_RETENTION', 'AGENT_SUBAGENT_CHILD_EXTENSIONS']) delete baseEnv[k];
+// O processo desta fixture usa dist/cli.js (clássico), não o bundle do pai real; rodado de dentro
+// de um subagente, AGENT_NO_DELEGATE herdado impediria a chain.
+for (const k of ['AGENT_JUICE_PI_ENTRY', 'AGENT_JUICE_CHILD', 'AGENT_CHILD', 'AGENT_NO_DELEGATE', 'AGENT_CACHE_PREFETCH', 'AGENT_CACHE_PREFETCH_NEXT', 'PI_CACHE_RETENTION', 'AGENT_SUBAGENT_CHILD_EXTENSIONS']) delete baseEnv[k];
 const run = (cmd, args, env) => new Promise((done) => {
   const p = spawn(cmd, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', err = '';

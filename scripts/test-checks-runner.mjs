@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 const temp = mkdtempSync(join(tmpdir(), "checks-runner-test-"));
 process.env.PI_CHECKS_CACHE_DIR = join(temp, "cache");
-const { baseline, gate, runChecks, compare, resultOk, writeLastRun, lastRun, lastRunLine, repoLockPath, withRepoLock } = await import("../agent/extensions/brain-live/checks/runner.ts");
+const { baseline, gate, runChecks, compare, resultOk, writeLastRun, lastRun, lastRunLine, repoLockPath, withRepoLock, parseManifest } = await import("../agent/extensions/brain-live/checks/runner.ts");
 const root = join(temp, "repo");
 mkdirSync(root);
 const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -68,7 +68,8 @@ try {
   assert.equal(green.baselineSkipped, true);
   assert.match(green.verdict, /baseline skipped/);
   assert.equal(phases, 0);
-  assert.equal(existsSync(process.env.PI_CHECKS_CACHE_DIR), false);
+  const slugDir = join(process.env.PI_CHECKS_CACHE_DIR, root.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, ""));
+  assert.equal(existsSync(slugDir), false, "green gate writes no baseline cache");
   assert.equal(worktrees(), before);
 
   await baseline(manifest, { tags: ["fast"] });
@@ -220,6 +221,62 @@ try {
   assert.equal(JSON.parse(readFileSync(lockFile, "utf8")).token, "live");
   rmSync(lockFile);
   console.log("ok repo lock: serial, dead-owner takeover, live owner respected");
+
+  // Declared inputs: unchanged inputs reuse a green result; red never is; the base commit is read from git objects.
+  const commit = (message) => { git("add", "-A"); git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message); };
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src/a.txt"), "a");
+  writeFileSync(join(root, "src/skip.txt"), "skip");
+  commit("src");
+  const srcCheck = { name: "src", inputs: ["src/**", "!src/skip.txt"], cmd: node(`const fs=require('node:fs'); fs.appendFileSync(${JSON.stringify(events)}, 'src\\n'); process.exit(fs.existsSync('src/fail') ? 1 : 0);`) };
+  const inputs = { ...manifest, checks: [srcCheck, { ...check("plain"), name: "plain" }] };
+  const ran = async (options = {}) => {
+    const count = log().length;
+    const starts = [];
+    const results = await runChecks(inputs, { onStart: (c) => starts.push(c.name), ...options });
+    assert.deepEqual(log().slice(count).sort(), [...starts].sort(), "onStart only for spawned checks");
+    return { starts, results };
+  };
+  assert.deepEqual((await ran()).starts.sort(), ["plain", "src"]);
+  const again = await ran();
+  assert.deepEqual(again.starts, ["plain"], "unchanged inputs reuse; a check without inputs always runs");
+  assert.deepEqual(again.results.map((r) => [r.name, r.ok, !!r.reused]), [["src", true, true], ["plain", true, false]]);
+  writeFileSync(join(root, "src/skip.txt"), "edited");
+  assert.deepEqual((await ran({ names: ["src"] })).starts, [], "excluded glob does not invalidate");
+  writeFileSync(join(root, "src/new.txt"), "untracked");
+  assert.deepEqual((await ran({ names: ["src"] })).starts, ["src"], "untracked file inside the inputs invalidates");
+  assert.deepEqual((await ran({ names: ["src"] })).starts, []);
+  assert.deepEqual((await ran({ names: ["src"], full: true })).starts, ["src"], "full runs everything");
+  rmSync(join(root, "src/new.txt"));
+  writeFileSync(join(root, "src/skip.txt"), "skip");
+  writeFileSync(join(root, "src/fail"), "");
+  for (let i = 0; i < 2; i++) {
+    const red = await ran({ names: ["src"] });
+    assert.deepEqual(red.starts, ["src"], "a red result is never reused");
+    assert.equal(red.results[0].ok, false);
+  }
+  const changedCmd = { ...inputs, checks: [{ ...srcCheck, cmd: srcCheck.cmd + " " }] };
+  const cmdCount = log().length;
+  await runChecks(changedCmd);
+  assert.equal(log().length, cmdCount + 1, "cmd is part of the key");
+  // Base (HEAD) has the same src as the first green run: the baseline is answered without a worktree.
+  let basePhases = 0;
+  const broke = await gate(inputs, { names: ["src"], baselineOptions: { onPhase: () => basePhases++ } });
+  assert.equal(broke.ok, false);
+  assert.deepEqual(broke.comparison.newFailures, ["src"]);
+  assert.equal(basePhases, 0, "baseline by input key needs no worktree");
+  // Red committed: current inputs equal the base's, so the stored red answers the baseline.
+  commit("fail");
+  const inheritedRed = await gate(inputs, { names: ["src"], baselineOptions: { onPhase: () => basePhases++ } });
+  assert.equal(inheritedRed.ok, true);
+  assert.deepEqual(inheritedRed.comparison.stillFailing, ["src"]);
+  assert.equal(basePhases, 0);
+  assert.equal(worktrees().split("\n\n").length, 1, "no baseline worktree was created");
+  rmSync(join(root, "src/fail"));
+  commit("unfail");
+  assert.deepEqual((await ran({ names: ["src"] })).starts, [], "back to known inputs: content-addressed reuse");
+  assert.throws(() => parseManifest(root, JSON.stringify({ checks: [{ name: "x", cmd: "true", inputs: [] }] })), /inputs must be/);
+  console.log("ok inputs: green reused by content key, red/full/changed rerun, baseline from git objects");
   console.log("checks-runner: all passed");
 } finally {
   rmSync(temp, { recursive: true, force: true });
