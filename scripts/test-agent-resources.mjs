@@ -10,7 +10,7 @@
  * Sem SDK instalado essa parte é pulada (e avisada).
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,27 @@ import { applyAgentResources, autoDiscoveredExtensions, agentExtensionCandidates
 const root = mkdtempSync(join(tmpdir(), "agent-resources-test-"));
 let checks = 0;
 function test(name, fn) { fn(); checks++; console.log(`ok ${name}`); }
+/** Node probe of an installed SDK, without blocking: releases are measured a few at a time. */
+function nodeProbe(script, { cwd, env, timeout }) {
+	return new Promise((done) => {
+		const child = spawn(process.execPath, ["--input-type=module", "-e", script], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "", stderr = "";
+		child.stdout.on("data", (chunk) => { stdout += chunk; });
+		child.stderr.on("data", (chunk) => { stderr += chunk; });
+		const timer = setTimeout(() => child.kill("SIGKILL"), timeout);
+		child.on("close", (status) => {
+			clearTimeout(timer);
+			assert.equal(status, 0, `${stdout}\n${stderr}`);
+			done(JSON.parse(stdout.trim().split("\n").pop()));
+		});
+	});
+}
+async function inPool(items, width, fn) {
+	let next = 0;
+	await Promise.all(Array.from({ length: Math.min(width, items.length) }, async () => {
+		while (next < items.length) await fn(items[next++]);
+	}));
+}
 
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -639,7 +660,7 @@ try {
 		applyAgentResources({ plan: sdkPlan, backupDir: sdk.backupDir });
 		const cwd = join(sdk.base, "cwd");
 		mkdirSync(cwd, { recursive: true });
-		const probe = (dist) => {
+		const probe = async (dist) => {
 			const script = [
 				`const dist = ${JSON.stringify(dist)};`,
 				`const { DefaultResourceLoader } = await import(dist + "/core/resource-loader.js");`,
@@ -661,14 +682,12 @@ try {
 				"console.log(JSON.stringify({ classic }));",
 			].join("\n");
 			const env = { PATH: process.env.PATH, HOME: sdk.home, USERPROFILE: sdk.home, TMPDIR: sdk.base, PI_CODING_AGENT_DIR: sdk.agentDir, PI_ACCOUNTS_MIRROR: "0" };
-			const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd, env, encoding: "utf8", timeout: 120_000 });
-			assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-			return JSON.parse(run.stdout.trim().split("\n").pop());
+			return nodeProbe(script, { cwd, env, timeout: 120_000 });
 		};
 
-		for (const dist of releases) {
+		await inPool(releases, 4, async (dist) => {
 			const release = dist.split("/releases/")[1].split("/")[0];
-			const measured = probe(dist);
+			const measured = await probe(dist);
 			for (const [host, result] of Object.entries(measured)) {
 				test(`SDK ${release} (${host}): Agent carrega uma única vez, sem duplicar tool nem erro`, () => {
 					assert.deepEqual(result.errors, [], JSON.stringify(result.errors));
@@ -690,12 +709,12 @@ try {
 				assert.equal(classicShared.path, join(sdk.agentRoot, "skills", "system", "renamed-shared", "SKILL.md"));
 				assert.equal(measured.classic.skills.filter((skill) => skill.name === "shared").length, 1);
 			});
-		}
+		});
 
 		// ---- atalhos no SDK real: reservados por app.thinking.cycle/toggle antes, livres depois ----
 		// Mede `ExtensionRunner.getShortcuts(keybindings.getEffectiveConfig())`, o mesmo caminho que a
 		// TUI usa, com o `KeybindingsManager` lendo o keybindings.json do agentDir da fixture.
-		const shortcutProbe = (dist, fixture) => {
+		const shortcutProbe = async (dist, fixture) => {
 			const script = [
 				`const dist = ${JSON.stringify(dist)};`,
 				`const cwd = ${JSON.stringify(fixture.cwd)};`,
@@ -717,14 +736,12 @@ try {
 				"}));",
 			].join("\n");
 			const env = { PATH: process.env.PATH, HOME: fixture.home, USERPROFILE: fixture.home, TMPDIR: fixture.base, PI_CODING_AGENT_DIR: fixture.agentDir, PI_ACCOUNTS_MIRROR: "0" };
-			const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: fixture.cwd, env, encoding: "utf8", timeout: 120_000 });
-			assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-			return JSON.parse(run.stdout.trim().split("\n").pop());
+			return nodeProbe(script, { cwd: fixture.cwd, env, timeout: 120_000 });
 		};
 
-		for (const dist of releases) {
+		await inPool(releases, 4, async (dist) => {
 			const release = dist.split("/releases/")[1].split("/")[0];
-			const f = makeFixture(`shortcut-${release.slice(0, 12)}`, { settings: {} });
+			const f = makeFixture(`shortcut-${release}`, { settings: {} }); // one fixture per release: they run concurrently
 			f.cwd = join(f.base, "cwd");
 			mkdirSync(f.cwd, { recursive: true });
 			// Extensão do artefato que registra o atalho do modo, como agent/extensions/brain-live/project-prompt.ts.
@@ -742,10 +759,11 @@ try {
 			// exatamente o que o launcher real fazia sem esta gestão.
 			const planWithoutKeybindings = { ...plan, changes: { ...plan.changes, keybindings: [] }, cas: { ...plan.cas, keybindings: [] } };
 			applyAgentResources({ plan: planWithoutKeybindings, backupDir: f.backupDir });
-			const before = shortcutProbe(dist, f);
+			const before = await shortcutProbe(dist, f);
 			const applied = applyAgentResources({ plan, backupDir: f.backupDir });
-			const after = shortcutProbe(dist, f);
+			const after = await shortcutProbe(dist, f);
 			const rolledBack = rollbackAgentResources({ receiptPath: applied.receiptPath });
+			const restored = await shortcutProbe(dist, f);
 
 			test(`SDK ${release}: Shift+Tab é liberado para o modo; Ctrl+T permanece nativo`, () => {
 				assert.deepEqual(before.thinkingCycle, ["shift+tab"], "default do SDK deixou de ser shift+tab");
@@ -768,13 +786,12 @@ try {
 				// Rollback devolve o estado original (ausência do arquivo) e os dois atalhos nativos voltam.
 				assert.deepEqual(rolledBack.conflicts, []);
 				assert.ok(!existsSync(join(f.agentDir, "keybindings.json")));
-				const restored = shortcutProbe(dist, f);
 				assert.deepEqual(restored.thinkingCycle, ["shift+tab"]);
 				assert.deepEqual(restored.thinkingToggle, ["ctrl+t"]);
 				// O mesmo rollback tira o registro das extensões do artefato: nenhum atalho de extensão resta.
 				assert.deepEqual(restored.shortcuts, []);
 			});
-		}
+		});
 	}
 
 	console.log(`${checks} checks passed`);

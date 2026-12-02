@@ -11,7 +11,7 @@
  * importa é a mensagem de sistema, que o Pi emite antes de falar com o provider.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -37,7 +37,19 @@ const agentStore = join(root, "store");
 mkdirSync(agentDir, { recursive: true });
 mkdirSync(agentStore, { recursive: true });
 let checks = 0;
-function test(name, fn) { fn(); checks++; console.log(`ok ${name}`); }
+async function test(name, fn) { await fn(); checks++; console.log(`ok ${name}`); }
+/** spawnSync's result shape, without blocking: the three probes run at the same time. */
+function run(command, args, { timeout, ...options }) {
+	return new Promise((done) => {
+		const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "", stderr = "", error;
+		child.stdout.on("data", (chunk) => { stdout += chunk; });
+		child.stderr.on("data", (chunk) => { stderr += chunk; });
+		const timer = setTimeout(() => { error = new Error(`timeout after ${timeout}ms`); child.kill("SIGKILL"); }, timeout);
+		child.on("error", (err) => { error = err; });
+		child.on("close", (status) => { clearTimeout(timer); done({ status, stdout, stderr, error }); });
+	});
+}
 
 try {
 	syncAgentSkills({ sourceRoot: repo, store: agentStore, agentDir, homeDir: home, log: () => {}, warn: () => {} });
@@ -61,18 +73,18 @@ try {
 	};
 	// Entradas `-…`/`builtin:` são diretivas do settings (o Pi filtra antes do loader), não caminhos.
 	const paths = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8")).extensions.filter((p) => !p.startsWith("-") && !/^\+?builtin:/.test(p));
-	test("o loader isolado carrega as extensões registradas sem erro", () => {
+	const probes = [test("o loader isolado carrega as extensões registradas sem erro", async () => {
 		const script = `
 			const { loadExtensions } = await import(${JSON.stringify(join(agentPackage, "dist/core/extensions/loader.js"))});
 			const loaded = await loadExtensions(${JSON.stringify(paths)}, ${JSON.stringify(root)});
 			console.log(JSON.stringify(loaded.errors));
 			process.exit(loaded.errors.length || loaded.extensions.length !== ${paths.length} ? 1 : 0);
 		`;
-		const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: root, env, encoding: "utf8", timeout: 30_000 });
+		const result = await run(process.execPath, ["--input-type=module", "-e", script], { cwd: root, env, timeout: 30_000 });
 		assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-	});
+	}),
 
-	test("o loader do Pi não acha tema inválido na pasta de temas instalada", () => {
+	test("o loader do Pi não acha tema inválido na pasta de temas instalada", async () => {
 		// Duas leituras, porque o Pi tem duas: a auto-descoberta de `<agent-dir>/themes` (que pula
 		// arquivo oculto) e o caminho de diretório pedido em `themes[]`/`--theme`, que carrega *todo*
 		// `*.json` do diretório, inclusive oculto. Nessa segunda, um marcador `.json` do setup virava
@@ -96,19 +108,18 @@ try {
 			`const dir = await read(${JSON.stringify(probeAgentDir)}, [${JSON.stringify(probe)}]);`,
 			"console.log(JSON.stringify({ auto, dir }));",
 		].join("\n");
-		const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: root, env, encoding: "utf8", timeout: 60_000 });
-		assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-		const loaded = JSON.parse(run.stdout.trim().split("\n").pop());
+		const themeRun = await run(process.execPath, ["--input-type=module", "-e", script], { cwd: root, env, timeout: 60_000 });
+		assert.equal(themeRun.status, 0, `${themeRun.stdout}\n${themeRun.stderr}`);
+		const loaded = JSON.parse(themeRun.stdout.trim().split("\n").pop());
 		for (const [where, result] of Object.entries(loaded)) {
 			assert.deepEqual(result.diagnostics, [], `diagnósticos de tema (${where}): ${JSON.stringify(result.diagnostics)}`);
 			for (const name of setup.themes) assert.ok(result.themes.includes(name), `tema ausente no loader (${where}): ${name}`);
 		}
-	});
+	}),
 
-	test("pi -p sobe na HOME limpa com as tools das extensões", () => {
-		const result = spawnSync(pi, ["--mode", "json", "-p", "oi"], {
+	test("pi -p sobe na HOME limpa com as tools das extensões", async () => {
+		const result = await run(pi, ["--mode", "json", "-p", "oi"], {
 			cwd: root,
-			encoding: "utf8",
 			timeout: 180_000,
 			env,
 		});
@@ -127,7 +138,9 @@ try {
 		assert.ok(!system.includes('"name":"todo"'), "todo must be merged into plan, not registered separately");
 		// Papéis de subagente achados em <agent-dir>/agents.
 		for (const role of ["planner", "reviewer", "scout", "visual", "worker"]) assert.ok(system.includes(`${role} —`), `papel ausente: ${role}`);
-	});
+	})];
+	const failed = (await Promise.allSettled(probes)).find((outcome) => outcome.status === "rejected");
+	if (failed) throw failed.reason;
 
 	console.log(`${checks} checks passed`);
 } finally {
