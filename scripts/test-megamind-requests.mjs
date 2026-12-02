@@ -2420,8 +2420,9 @@ try {
     }
   }
   {
-    // An ask_user reply consumed by the tool must not stay pending in the v7
-    // journal: it blocked new intake for a live session until restart.
+    // An ask_user reply consumed by the tool, or an item parked after failed
+    // insertions, must not stay pending in the v7 journal: it blocked new
+    // intake for a live session until restart.
     const priorCache = process.env.ARCA_MEGAMIND_CACHE;
     process.env.ARCA_MEGAMIND_CACHE = join(root, 'askuser-cache');
     const cwd = join(root, 'askuser-repo');
@@ -2436,6 +2437,7 @@ try {
     const queue = [
       [{ id: 'askecho', kind: 'ask', version: 1, generation: 1, from: { session_id: session }, body: 'Q\n\n[ask_user]\n- a', ask: { title: 'Q', status: 'sent' } }],
       [{ id: 'askmirror', kind: 'reply', from: { kind: 'human', handle: 'owner' }, result: 'Respondida no terminal: a', ask: { title: 'Q', status: 'done' } }],
+      [{ id: 'stuck', kind: 'message', version: 1, generation: 1, reply_ref: 'chat:stuck', from: { handle: 'ana' }, from_owner_id: 'partner', from_via: 'device', body: 'Never inserted' }],
       [{ id: 'later', kind: 'message', version: 1, generation: 1, reply_ref: 'chat:later', from: { handle: 'ana' }, from_owner_id: 'partner', from_via: 'device', body: 'Later item' }],
     ];
     globalThis.fetch = async (_url, init) => {
@@ -2464,27 +2466,31 @@ try {
       const handlers = new Map();
       extension({ on: (name, fn) => handlers.set(name, fn), registerTool() {}, registerCommand() {}, registerMessageRenderer() {},
         appendEntry: (customType, data) => entries.push({ type: 'custom', customType, data }),
-        sendMessage: message => { if (message.customType === 'arca-megamind-msg') { inserted.push(message.details.inboxInsertion); entries.push({ type: 'custom_message', ...message }); } } }, { now: () => clock });
+        sendMessage: message => { if (message.customType === 'arca-megamind-msg' && message.details.inboxInsertion !== 'message:stuck:1:') { inserted.push(message.details.inboxInsertion); entries.push({ type: 'custom_message', ...message }); } } }, { now: () => clock });
       const ctx = { cwd, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => session, getBranch: () => entries, getEntries: () => entries } };
       await handlers.get('session_start')({}, ctx);
       return { settle: () => handlers.get('agent_settled')({}, ctx), stop: () => handlers.get('session_shutdown')({ reason: 'reload' }, ctx) };
     };
     const settle = async worker => {
-      for (let i = 0; i < 4; i++) { clock += 6_000; await worker.settle(); await new Promise(resolve => setTimeout(resolve, 100)); }
+      for (let i = 0; i < 10; i++) { clock += 31_000; await worker.settle(); await new Promise(resolve => setTimeout(resolve, 100)); }
     };
     try {
       let worker = await launch();
       await settle(worker);
       await worker.stop();
       ok('a live v7 session drops its ask_user echo and reply and still takes the next item', () => {
-        assert.deepEqual(reads, ['askecho', 'askmirror', 'later']);
+        assert.deepEqual(reads, ['askecho', 'askmirror', 'stuck', 'later']);
         assert.deepEqual(inserted, ['message:later:1:']);
+      });
+      ok('a parked v7 item is recorded as consumed with its reason', () => {
+        const dropped = entries.filter(entry => entry.customType === 'megamind-intake-dropped').map(entry => [entry.data.intakeKeys[0], entry.data.reason.split(':')[0]]);
+        assert.deepEqual(dropped, [['reply:askmirror:0', 'ask_user'], ['chat:stuck:1', 'parked']]);
       });
       registry.delete('askmirror'); // restart loses the in-memory ask_user registry
       worker = await launch();
       await settle(worker);
       await worker.stop();
-      ok('a restart does not replay the consumed ask_user reply', () => assert.deepEqual(inserted, ['message:later:1:']));
+      ok('a restart replays neither the consumed ask_user reply nor the parked item', () => assert.deepEqual(inserted, ['message:later:1:']));
     } finally {
       registry.delete('askmirror');
       if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;

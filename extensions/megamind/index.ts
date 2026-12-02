@@ -694,7 +694,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
             if (!isAskUserItem(item)) return false;
             const key = deliveryKey(item);
             if (!inserted.has(key)) {
-              pi.appendEntry(INTAKE_DROPPED_TYPE, { intakeCompany: auth.company, intakeKeys: [key] });
+              pi.appendEntry(INTAKE_DROPPED_TYPE, { intakeCompany: auth.company, intakeKeys: [key], reason: "ask_user" });
               inserted.add(key);
             }
             return true;
@@ -783,6 +783,13 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     },
     onDiscarded: (count) => pi.appendEntry("megamind-inbox-discarded", { count }),
     onDelivered: (item) => trackDelivered(item),
+    // A parked v7 item stays committed in the journal; without this receipt every
+    // poll recovers it again and new intake never runs.
+    onParked: (item, reason) => {
+      const company = itemContext.get(item)?.company;
+      if (!v7Inbox || !company) return;
+      pi.appendEntry(INTAKE_DROPPED_TYPE, { intakeCompany: company, intakeKeys: [deliveryKey(item)], reason: `parked: ${reason}` });
+    },
     itemAuthority,
     canDeliver: () => isIdle?.() === true,
     megamind: () => inboxLabel(),

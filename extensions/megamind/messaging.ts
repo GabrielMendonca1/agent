@@ -142,6 +142,8 @@ export type InboxDeps = {
   warn: (error: unknown, category?: "malformed" | "parked") => void;
   /** Item entregue: o chamador atualiza o estado do pedido. */
   onDelivered?: (item: CoreItem) => void;
+  /** Item gave up automatic delivery; a staged v7 item must be recorded as consumed or it blocks intake. */
+  onParked?: (item: CoreItem, reason: string) => void;
   itemAuthority?: ResolveItemAuthority;
   canDeliver?: () => boolean;
   /** Empresa do Megamind quando não é a padrão: vai na primeira linha do bloco. */
@@ -306,12 +308,12 @@ export class Inbox {
   releaseExpiredReservations(at: number): void {
     for (const entry of this.queue) {
       if (entry.insertionDeadline !== undefined && entry.insertionDeadline <= at) {
-        this.releaseReservation(entry);
+        this.releaseReservation(entry, "not inserted into the session");
       }
     }
   }
 
-  private releaseReservation(entry: Entry): void {
+  private releaseReservation(entry: Entry, reason: string): void {
     entry.insertionDeadline = undefined;
     entry.awaitingInsertion = false;
     if ((entry.deliveryAttempts ?? 0) < 2 || !this.queue.includes(entry)) return;
@@ -319,6 +321,16 @@ export class Inbox {
     // The cursor covers all items in a batch, so hold it until manual delivery or late insertion.
     entry.manualDelivery = true;
     this.parked.push(entry);
+    this.parkedItem(entry, `${reason} after ${entry.deliveryAttempts} attempts`);
+  }
+
+  private parkedItem(entry: Entry, reason: string, warn = true): void {
+    try {
+      this.deps.onParked?.(entry.item, reason);
+    } catch (error) {
+      this.deps.warn(error);
+    }
+    if (warn) this.deps.warn(new Error(`Megamind inbox item ${entry.id} parked: ${reason}`), "parked");
   }
 
   /** Reconhece inserções tardias, inclusive após timeout ou estacionamento. */
@@ -375,6 +387,7 @@ export class Inbox {
           this.pendingAck.add(entry.key);
           void this.ack(session_id, entry.key, entry.id);
         }
+        this.parkedItem(entry, `delivery failed after ${failures} attempts`, false);
         this.deps.warn(new Error(`Megamind inbox item ${entry.id} parked after ${failures} attempts; use megamind_read`), "parked");
         return;
       }
@@ -430,8 +443,15 @@ export class Inbox {
     } catch (error) {
       if (this.delivering !== attempt) return;
       for (const entry of entries) {
-        this.releaseReservation(entry);
+        this.releaseReservation(entry, "follow-up failed");
         const failures = entry.failures = (entry.failures ?? 0) + 1;
+        if (failures >= MAX_DELIVERY_ATTEMPTS && this.queue.includes(entry)) {
+          this.queue = this.queue.filter(queued => queued !== entry);
+          entry.manualDelivery = true;
+          this.parked.push(entry);
+          this.parkedItem(entry, `delivery failed after ${failures} attempts`);
+          continue;
+        }
         entry.retryAt = (this.deps.now ?? Date.now)() + (this.deps.deliveryRetryMs ?? DELIVERY_RETRY_MS[Math.min(failures, DELIVERY_RETRY_MS.length) - 1]!);
       }
       this.deps.warn(error);
