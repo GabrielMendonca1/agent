@@ -2375,11 +2375,18 @@ try {
           assert.equal(lastHello.repo_key, undefined);
           assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
         });
+        // A local user may answer an item addressed to them by the id shown elsewhere.
+        assert.match((await worker.send({ company: 'arca', reply_to: 'request:foreign', body: 'Answer from the user' })).content[0].text, /queued/);
+        ok('a local-user turn in a personal pane replies to an untracked ref through the hub', () => {
+          assert.equal(sends.at(-1).v7.reply_to, 'request:foreign');
+          assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
+        });
+        await worker.handlers.get('before_agent_start')({ messageType: 'custom', message: { customType: 'arca-megamind-msg', details: {} } }, ctx);
         const count = sends.length;
         assert.match((await worker.send({ company: 'arca', reply_to: 'chat:foreign', body: 'Do not route' })).content[0].text, /not_found/);
         assert.equal(sends.length, count);
         assert.match((await worker.send({ company: 'arca', reply_to: 'chat:sent', body: 'Reply in same conversation' })).content[0].text, /queued/);
-        ok('personal replies only use refs tracked by the selected hidden tenant session', () => {
+        ok('other personal turns only reply to refs tracked by the selected hidden tenant session', () => {
           assert.equal(sends.at(-1).v7.reply_to, 'chat:sent');
           assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
         });

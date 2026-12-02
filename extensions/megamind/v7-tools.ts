@@ -22,7 +22,8 @@ const props = {
   send: { company, to: opt(string), thread: opt(string), reply_to: opt(string), repo: opt(string), body: opt(string), parts: opt(parts),
     files: opt(Type.Array(string, { maxItems: 10 })), refs: opt(refs), include_user_request: opt(Type.Boolean()) },
   who: { company, room: opt(string), ...page },
-  read: { company, view: oneOf("inbox", "rooms", "room", "thread", "board"), id: opt(string), ...page },
+  read: { company, view: oneOf("inbox", "rooms", "room", "thread", "board"),
+    id: opt(Type.String({ minLength: 1, description: "room for view room (required) or board (optional: all rooms); reply_ref or message id for view thread" })), ...page },
   follow: { kind: oneOf("room", "thread", "task"), id: string, on: Type.Boolean() },
   fetch: { company, message: Type.String({ pattern: "^(chat|direct|request):[A-Za-z0-9_-]+$" }), name: string },
 };

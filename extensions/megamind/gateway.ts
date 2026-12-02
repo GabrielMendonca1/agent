@@ -341,7 +341,7 @@ export async function checkedToolCall(name: string, args: JsonObject, signal?: A
   const result = await toolCall(name, args, signal);
   const failure = gatewayError(result);
   if (failure) {
-    const message = coreErrorMessage(failure.code);
+    const message = coreErrorMessage(failure.code, failure.detail);
     const hint = failure.code === "invalid_request" && /\bidle\b/iu.test(failure.message ?? "") ? "invalid_request idle" : message;
     throw new GatewayCallError(message, undefined, hint);
   }

@@ -249,7 +249,7 @@ export function formatCoreError(error: unknown, profile: MegamindProfile = megam
       ...formatCandidates(error.candidates),
     ].join("\n");
   }
-  const message = coreErrorMessage(error.code);
+  const message = coreErrorMessage(error.code, error.detail);
   if (error.code !== "not_found") return message;
   const others = otherEnrollments(profile).map(megamindName);
   return [
@@ -417,7 +417,8 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
               return files.entries[0] ? toolResult(files.entries[0]) : toolError("not_found");
             });
           }
-          if (v7Name === "read" && (['room', 'thread', 'board'].includes(String(wire.view))) !== (wire.id !== undefined)) return toolError("invalid_request");
+          // board takes an optional room; without it the hub lists every room's Tasks.
+          if (v7Name === "read" && wire.view !== "board" && (['room', 'thread'].includes(String(wire.view))) !== (wire.id !== undefined)) return toolError("invalid_request: view room and thread need id; inbox and rooms take none.");
           // Another company has no presence for this pane: its hidden sender is the session for send, read and who.
           const sender = route && companies && (v7Name === "send" || v7Name === "read" || v7Name === "who") ? await companies.sender(route.company, engine, signal, deps.sessionId?.()) : undefined;
           if (route && (v7Name === "read" || v7Name === "who") && !sender?.hidden) {
@@ -432,7 +433,10 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
               if (v7Only || args.files || route?.crossFrom && turn.kind !== "local_user") return toolError("unsupported_feature");
               return execute(id, params, signal, update, ctx);
             }
-            if (route && wire.reply_to && (!sender?.hidden || typeof wire.reply_to !== "string" || !sender.sent.has(wire.reply_to))) return toolError("not_found");
+            // The local user may answer an item addressed to them by its id (from the
+            // app or another pane); other turns only continue threads this pane joined.
+            if (route && wire.reply_to && (!sender?.hidden || typeof wire.reply_to !== "string"
+              || !(sender.sent.has(wire.reply_to) || (turn.kind === "local_user" && !route.crossFrom)))) return toolError("not_found");
             if (!session_id) return toolError(noPresence);
             const posted = await bound(() => sendV7(session_id, publicArgs, { company: auth?.company ?? profile.id,
               origin: turn, prompts: deps.userPrompt?.() ?? [], repo: route ? undefined : deps.repoKey?.(), cwd,
