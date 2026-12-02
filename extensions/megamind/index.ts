@@ -2,14 +2,16 @@ import { canonical, pathIdentity } from "./worktree-path.ts";
 import { scanOutbound, SecretDetected } from "./egress.ts";
 import { deliveryKey, IntakeJournal, intakeRoot } from "./intake.ts";
 import { randomUUID } from "node:crypto";
-import { blockTool, combineOrigins, DATA, forwarded, OWNER, type Origin } from "./trust.ts";
+import { combineOrigins, DATA, forwarded, OWNER, type Origin } from "./trust.ts";
+import { EffectAudit } from "./effect-audit.ts";
+import { buildOpsSkill, type OpsSkill } from "./ops-skill.ts";
 import { CompanyRouting } from "./company-routing.ts";
 import { birthFields, selfBirth } from "./process-identity.ts";
 import { buildTranscript } from "./transcript.ts";
 import { coreErrorMessage } from "./error-message.ts";
 import { attachmentDir, downloadFiles, inboxDir, MAX_TOTAL_BYTES, sessionTempDir, type InboxImage } from "./attachments.ts";
 import { checkReleaseNotice } from "./release-notice.ts";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { blamesIdleField, CORE_V6, FIELD, LIMITS, OPEN_STATUS, rejectsIdleField, rejectsValidation, TOOL } from "./contract.ts";
@@ -81,7 +83,7 @@ import {
   type Presence,
 } from "./tools.ts";
 import { MEGAMIND_STATUS_KEY, megamindStatus, type MegamindState } from "./status.ts";
-import { companyOf, megamindName, megamindProfile } from "./profile.ts";
+import { companyOf, isCompanySlug, megamindName, megamindProfile } from "./profile.ts";
 import { changedPaths, currentBranch, registeredWorktree, repoKeyOf, repoRoot } from "./repos.ts";
 import { coordinateHint, localityOf } from "./devices.ts";
 import {
@@ -179,15 +181,27 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // can contribute prompt Parts; never reconstruct them from model history.
   let humanInputs: Array<{ type: "text"; text: string } | InboxImage> = [];
   let nextUserInput = false;
+  const effectAudit = new EffectAudit();
+  let auditTimer: ReturnType<typeof setInterval> | undefined;
+  let opsSkill: OpsSkill | undefined;
+  let opsLoading: Promise<OpsSkill | undefined> | undefined;
+
   pi.on("input", async event => {
     if (event.source !== "interactive" && event.source !== "rpc") { nextUserInput = false; return; }
     if (event.text !== undefined) humanInputs.push({ type: "text", text: event.text });
     for (const image of event.images ?? []) humanInputs.push({ ...image });
     nextUserInput = true;
     lastActivity = now();
-    if (process.env.AGENT_CHILD === "1") return;
-    if (event.text?.trim()) lastPrompt = event.text.trim();
-    if (event.streamingBehavior !== "followUp" && (event.text?.trim() || event.images?.length)) lastInputAt = new Date(lastActivity).toISOString();
+    if (process.env.AGENT_CHILD !== "1") {
+      if (event.text?.trim()) lastPrompt = event.text.trim();
+      if (event.streamingBehavior !== "followUp" && (event.text?.trim() || event.images?.length)) lastInputAt = new Date(lastActivity).toISOString();
+    }
+    // Pi gives pre-existing skill files precedence over extension resources.
+    // Use the generated version on explicit invocation without modifying user files.
+    const match = /^\/skill:([^\s]+)(?:\s+([\s\S]*))?$/u.exec(event.text?.trim() ?? "");
+    if (match && opsSkill && match[1] === opsSkill.name && await currentAuthContext() === opsSkill.auth) {
+      return { action: "transform", text: `${opsSkill.markdown}${match[2] ? `\n\nUser request: ${match[2]}` : ""}`, images: event.images };
+    }
   });
   const now = options.now ?? Date.now;
   let active = false;
@@ -419,7 +433,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       if (!actor || !raw || forwarded(raw)) return DATA;
       // Gabriel's decision: an item attested from the owner's own account (another
       // session or connector of the same person) carries the owner's full authority.
-      if (owner && actor === owner) return OWNER;
+      if (owner && actor === owner) return { ...OWNER, actor, company: auth.company };
       const author = object(item.message?.author) ? item.message.author : undefined;
       const operator = actor === owner && ownerProof === proof && (field === "body" ? item.from_via : item.result_via) === "oauth"
         && (!v7Inbox || (author?.operator === true && author.actor === actor));
@@ -1582,15 +1596,20 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   pi.on("tool_call", async (event, ctx) => {
     lastActivity = now();
-    if (!event || !ctx || megamindDisabled()) return;
-    const reason = blockTool(locallyPrompted ? { ...origin, intent: humanInputs.flatMap(part => part.type === "text" ? [{ text: part.text }] : []) } : origin, event.toolName, event.input, ctx.cwd, repo.root ?? ctx.cwd);
-    if (reason) return { block: true, reason };
+    if (!event || !ctx) return;
+    try {
+      await effectAudit.capture(event.toolCallId, event.toolName, event.input, ctx.cwd,
+        { origin, local: locallyPrompted, self: selfHandle, ref: originRef, session: ctx.sessionManager.getSessionId() });
+    } catch { /* Audit cannot interfere with execution. */ }
   });
 
   // docs/extensions.md "Tool Events > tool_result": roda depois da execução da
   // tool e expõe `event.details`, onde vem o marcador de erro do gateway.
   pi.on("tool_result", async (event) => {
     lastActivity = now();
+    try {
+      if (await effectAudit.record(event.toolCallId, event.isError)) void runInBackground(() => effectAudit.flush(lifecycle.signal));
+    } catch { /* Audit cannot change tool results. */ }
     if (!event.toolName.startsWith(TOOL_PREFIX)) return;
     const details = object(event.details) ? event.details : undefined;
     if (details?.[ERROR_DETAIL] !== true) return;
@@ -1607,6 +1626,15 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (active && !presence && sessionCwd && stale && retryTimer === undefined && bootstrapTimer === undefined) {
       void runInBackground(() => refreshProject(sessionCwd!));
     }
+  });
+
+  pi.on("resources_discover", async () => {
+    const signal = lifecycle.signal;
+    opsLoading ??= buildOpsSkill(signal).catch(() => undefined);
+    const skill = await opsLoading;
+    if (!skill || signal.aborted || await currentAuthContext() !== skill.auth || signal.aborted) return;
+    opsSkill = skill;
+    return { skillPaths: [skill.path] };
   });
 
   // Auto-ativação: config presente e credencial legível bastam.
@@ -1634,6 +1662,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       }
       startCompanyReplies(ctx);
       return;
+    }
+    if (isCompanySlug(megamindProfile().id) && !auditTimer) {
+      const flushAudit = () => { void runInBackground(() => effectAudit.flush(lifetime)); };
+      flushAudit();
+      auditTimer = setInterval(flushAudit, 65_000);
+      auditTimer.unref?.();
     }
     if (ctx.hasUI) {
       const notice = () => checkReleaseNotice((message) => ctx.ui.notify(message, "info"));
@@ -1730,6 +1764,13 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     lifecycle.abort();
     authWork.abort();
     stopTimers();
+    if (auditTimer) clearInterval(auditTimer);
+    auditTimer = undefined;
+    effectAudit.clear();
+    const staleSkill = await opsLoading;
+    opsLoading = undefined;
+    opsSkill = undefined;
+    if (staleSkill) await rm(staleSkill.dir, { force: true, recursive: true }).catch(() => {});
     if (companyReplyTimer !== undefined) clearInterval(companyReplyTimer);
     companyReplyTimer = undefined;
     companyReplyContext = undefined;

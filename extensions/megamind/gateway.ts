@@ -232,6 +232,38 @@ export async function gatewayAuth() {
   return auth;
 }
 
+/** Bound streamed JSON, even when the peer omitted Content-Length. */
+export async function readBoundedJson(response: Response, maxBytes: number, signal?: AbortSignal): Promise<unknown> {
+  const length = response.headers.get("content-length");
+  if (length !== null && (!/^\d+$/u.test(length) || Number(length) > maxBytes)) {
+    throw new Error("gateway response is too large");
+  }
+  if (!response.body) throw new Error("gateway returned an empty response");
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      signal?.throwIfAborted();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > maxBytes) throw new Error("gateway response is too large");
+      chunks.push(next.value);
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
 /** `signal` do chamador cancela junto com o timeout próprio da chamada. */
 export async function callGateway(method: string, params: JsonObject, signal?: AbortSignal): Promise<unknown> {
   const lifetime = sessionSignal.getStore();
@@ -271,33 +303,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
     });
     signal?.throwIfAborted();
     if (!response.ok) throw statusError(response.status);
-    const length = response.headers.get("content-length");
-    if (length !== null && (!/^\d+$/u.test(length) || Number(length) > MAX_RESPONSE)) {
-      throw new Error("gateway response is too large");
-    }
-    if (!response.body) throw new Error("gateway returned an empty response");
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        const next = await reader.read();
-        signal?.throwIfAborted();
-        if (next.done) break;
-        total += next.value.byteLength;
-        if (total > MAX_RESPONSE) throw new Error("gateway response is too large");
-        chunks.push(next.value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    const rpc: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const rpc = await readBoundedJson(response, MAX_RESPONSE, signal);
     if (!object(rpc)) throw new Error("gateway returned invalid JSON");
     // Keep the numeric RPC code for compatibility checks, not the remote prose.
     if (object(rpc.error)) {

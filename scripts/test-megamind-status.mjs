@@ -9,7 +9,7 @@
  */
 import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -72,7 +72,12 @@ try {
     };
     for (const handler of handlers.get('session_start') ?? []) await handler({ reason: 'startup' }, ctx);
     try {
-      if (verify) await verify(tools, ctx);
+      const fire = async (name, event = {}) => {
+        const results = [];
+        for (const handler of handlers.get(name) ?? []) results.push(await handler(event, ctx));
+        return results;
+      };
+      await verify?.(tools, ctx, fire);
       await new Promise((r) => setTimeout(r, 400));
     } finally {
       for (const handler of handlers.get('session_shutdown') ?? []) await handler({ reason: 'quit' }, ctx);
@@ -129,10 +134,26 @@ try {
   mkdirSync(dirname(legacy), { recursive: true });
   writeFileSync(legacy, JSON.stringify({ endpoint: 'https://mainframe.example/api/arca/mcp', token_file: tokenFile }));
   const calls = [];
+  const activity = [];
+  let advertised = false, acceptActivity = false;
+  process.env.ARCA_MEGAMIND_CACHE = join(root, 'audit-cache');
   globalThis.fetch = async (url, init) => {
     const path = new URL(url).pathname;
     const { method, params } = JSON.parse(String(init?.body ?? '{}'));
     calls.push({ path, method, tool: params?.name, args: params?.arguments, auth: new Headers(init?.headers).get('Authorization') });
+    if (path === '/api/lumen/ops') {
+      assert.equal(init.method, 'GET');
+      assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer device-credential-fictional');
+      return Response.json({ vms: [{ id: 'build', label: 'Build host' }], manual: 'Use the staging checklist.' });
+    }
+    if (method === 'tools/list') return Response.json({ result: { tools: advertised ? [
+      { name: 'activity', inputSchema: { properties: { v7: { properties: { kind: { const: 'agent_effect_v1' } } } } } },
+    ] : [{ name: 'activity_list' }] } });
+    if (params?.name === 'activity') {
+      const event = params.arguments.v7;
+      activity.push(event);
+      return Response.json({ result: acceptActivity ? { event_id: event.event_id } : {} });
+    }
     if (!method) return new Response(null, { status: 404 });
     if (method === 'initialize') return Response.json({ result: { capabilities: { lumen: { core: 6, features: ['collab_v7'] } } } });
     if (params.name === 'projects_list') return Response.json({ result: { items: [{ id: 'proj', repos: ['github.com/arca/demo'] }] } });
@@ -150,16 +171,64 @@ try {
   writeFileSync(active, JSON.stringify({ account }));
   process.env.ARCA_MEGAMIND_CONFIG = legacy;
   process.env.MEGAMIND_CONFIG = 'lumen';
-  await session(linked, async (tools, ctx) => {
+  let skillPath;
+  await session(linked, async (tools, ctx, fire) => {
     assert.equal(tools.get('megamind_who').parameters.properties.company.type, 'string');
     assert.match((await who(tools, ctx, 'lumen', { limit: 1 })).content[0].text, /ana/u);
     for (const slug of ['foreign', 'arca']) assert.match((await who(tools, ctx, slug)).content[0].text, /not found|not_found/iu);
+    [{ skillPaths: [skillPath] }] = await fire('resources_discover');
+    const skill = readFileSync(skillPath, 'utf8');
+    assert.match(skill, /name: lumen-ops/);
+    assert.match(skill, /vm_exec[\s\S]*lumen:build[\s\S]*staging checklist/);
+    const [expanded] = await fire('input', { source: 'interactive', text: '/skill:lumen-ops Show the targets' });
+    assert.equal(expanded.action, 'transform');
+    assert.match(expanded.text, /staging checklist[\s\S]*Show the targets/u);
+    await fire('before_agent_start', { messageType: 'user' });
+    const commands = [
+      ['deploy', 'kubectl apply -f manifest.yaml'], ['publish', 'npm publish --otp DO_NOT_PERSIST'],
+      ['release', 'gh release create build-tag'], ['prod-data', 'psql -c "TRUNCATE TABLE t"'], ['delete', 'rm -f fixture'],
+    ];
+    for (const [effect, command] of commands) {
+      const evt = { toolCallId: effect, toolName: 'bash', input: { command } };
+      assert.deepEqual(await fire('tool_call', evt), [undefined]);
+      await fire('tool_result', { ...evt, isError: effect === 'delete', content: [{ type: 'text', text: 'DO_NOT_PERSIST' }] });
+    }
+    await fire('before_agent_start', { messageType: 'user' }); // No new local input: data-origin turn.
+    const inert = { toolCallId: 'data', toolName: 'bash', input: { command: 'npm publish' } };
+    assert.deepEqual(await fire('tool_call', inert), [undefined]);
+    await fire('tool_result', { ...inert, isError: false });
+
   }, false);
   assert.ok(calls.some(({ path, tool, auth }) => path === '/api/lumen/mcp' && tool === 'who' && auth === 'Bearer device-credential-fictional'));
   assert.ok(calls.some(({ tool, args }) => tool === 'who' && args?.v7?.limit === 1 && !('company' in args.v7)));
   assert.ok(calls.some(({ path }) => path === '/stream/lumen'), 'events_url was not used');
   assert.ok(calls.every(({ path }) => path.startsWith('/api/lumen/') || path === '/stream/lumen'));
   console.log('ok headless Lumen uses the active account MCP, events and bearer; legacy and other tenants are not loaded');
+  assert.ok(!existsSync(skillPath), 'generated skill is removed at shutdown');
+  const pendingDir = join(root, 'audit-cache', 'pending-effect-activity-v1');
+  const [slot] = readdirSync(pendingDir);
+  const pending = () => readdirSync(join(pendingDir, slot)).filter(name => name.endsWith('.json'));
+  const queued = pending().map(file => JSON.parse(readFileSync(join(pendingDir, slot, file), 'utf8')));
+  assert.deepEqual(activity, []);
+  assert.equal(queued.length, 6);
+  assert.deepEqual(queued.filter(e => e.origin === 'local_user').flatMap(e => e.operations.map(op => op.effect)).sort(),
+    ['delete', 'deploy', 'prod-data', 'publish', 'release']);
+  assert.equal(queued.find(e => e.origin === 'data').asked_by, 'unknown');
+  assert.equal(queued.find(e => e.operations.some(op => op.effect === 'delete')).tool_error, true);
+  assert.doesNotMatch(JSON.stringify(queued), /DO_NOT_PERSIST|manifest.yaml|build-tag/);
+  console.log('ok all five effects are nonblocking and queued with origin and a redacted execution summary');
+
+  advertised = true;
+  await session(linked, undefined, false);
+  assert.equal(activity.length, 1, 'stop on an unacknowledged write');
+  assert.equal(pending().length, 6);
+  acceptActivity = true;
+  await session(linked, undefined, false);
+  assert.equal(pending().length, 0);
+  assert.equal(activity[0].event_id, activity[1].event_id, 'retry uses the same event id');
+  assert.deepEqual(new Set(activity.slice(1).map(e => e.event_id)), new Set(queued.map(e => e.event_id)));
+  console.log('ok v7 activity is only sent when advertised, is retried with stable ids, and requires acknowledgment');
+
 
   calls.length = 0;
   delete process.env.MEGAMIND_CONFIG;
@@ -172,7 +241,8 @@ try {
     calls.length = 0;
     writeFileSync(active, JSON.stringify(state));
     process.env.MEGAMIND_CONFIG = state.account ? lumen : foreignPath;
-    await session(linked, async (tools, ctx) => {
+    await session(linked, async (tools, ctx, fire) => {
+      assert.deepEqual(await fire('resources_discover'), [undefined]);
       if (state.account) assert.match((await who(tools, ctx, 'lumen')).content[0].text, /off for this session/u);
       else assert.equal(tools.size, 0);
     }, false);

@@ -28,12 +28,12 @@ export function secretStore(value: string): boolean {
 
 const SHELL = /^(?:ba|da|z|k|fi)?sh$/u;
 const DELETE = /^(?:rm|rmdir|unlink|shred|mv|truncate|dd|rsync|tee|cp|install|chmod|chown)$/u;
-type Operation = { effect: string; targets?: string[] };
+type Operation = { effect: string; targets?: string[]; program?: string };
 type Inspection = { outside?: boolean; effects: Operation[] };
 // Keep substitutions together where possible, but do not expand anything.
 const TOKEN = /"[^"\n]*"|'[^']*'|\$\([^)]*\)|`[^`]*`|&&|\|\||>>|[;|&()<>\n]|[^\s"';|&()<>`]+/gu;
 const expands = (word: string) => !word.startsWith("'") && (word.startsWith('"') ? /[`$\\]/u : /[`$*?\\{}\[\]]/u).test(word);
-function inspect(command: string, dir: string, root: string, depth = 0, scriptDepth = 0, fs = nativePaths, shell = "default", env = process.env): Inspection {
+function inspect(command: string, dir: string, root: string, depth = 0, scriptDepth = 0, fs = nativePaths, shell = "default", env = process.env, audit = false): Inspection {
   const result: Inspection = { effects: [] };
   if (!command) return result;
   if (depth > 8) return { effects: effects(command).map(effect => ({ effect })), outside: /\b(?:rm|unlink|truncate)\b/u.test(command) };
@@ -81,8 +81,8 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
           const value = parameters[Number(a ?? b) - 1];
           return value && /^[a-z0-9_.:/-]+$/iu.test(value) ? value : "$UNVERIFIED_TARGET";
         });
-        const scan = inspect(body, dir, root, depth + 1, scriptDepth + 1, fs, shell, commandEnv);
-        result.effects.push(...scan.effects.map(op => opaque ? { effect: op.effect } : op));
+        const scan = inspect(body, dir, root, depth + 1, scriptDepth + 1, fs, shell, commandEnv, audit);
+        result.effects.push(...scan.effects.map(op => opaque ? { effect: op.effect, program: op.program } : op));
         if (scan.outside) result.outside = true;
       } catch { /* A script's name alone conveys no effect. */ }
     };
@@ -90,7 +90,7 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
       const at = args.findIndex(arg => (bin === "cmd" ? /^\/[ck]$/iu : /^-(?:command|c)$/iu).test(arg));
       if (at >= 0 && args[at + 1]) {
         const payload = at + 2 === args.length ? args[at + 1]! : raw.slice(prefix + at + 2).join(" ");
-        const nested = inspect(payload, dir, root, depth + 1, scriptDepth, fs, bin === "cmd" ? "cmd" : "powershell", commandEnv);
+        const nested = inspect(payload, dir, root, depth + 1, scriptDepth, fs, bin === "cmd" ? "cmd" : "powershell", commandEnv, audit);
         if (nested.outside) result.outside = true;
         result.effects.push(...nested.effects);
       }
@@ -99,16 +99,19 @@ function inspect(command: string, dir: string, root: string, depth = 0, scriptDe
     if (SHELL.test(bin)) {
       const at = args.findIndex(arg => /^-[a-z]*c[a-z]*$/iu.test(arg));
       if (at >= 0 && args[at + 1] !== undefined) {
-        const nested = inspect(args[at + 1]!, dir, root, depth + 1, scriptDepth, fs, "bash", commandEnv);
-        result.effects.push(...nested.effects.map(op => opaque ? { effect: op.effect } : op));
+        const nested = inspect(args[at + 1]!, dir, root, depth + 1, scriptDepth, fs, "bash", commandEnv, audit);
+        result.effects.push(...nested.effects.map(op => opaque ? { effect: op.effect, program: op.program } : op));
         if (nested.outside) result.outside = true;
       }
       else if (args[0] && !args[0].startsWith("-")) script(args[0], args.slice(1), true);
       return;
     }
+    if (audit && (/^(?:rm|rmdir|unlink|shred|remove-item|ri|del|erase|rd)$/u.test(bin) ||
+      (bin === "git" && /^(?:rm|clean)$/u.test(args[0] ?? "")))) result.effects.push({ effect: "delete", program: bin });
+    if (audit && bin === "git") return; // Never probe remotes to classify an audit event.
     if (bin !== "git") {
       if ((prog.includes("/") || windows && prog.includes("\\")) && inside(root, pathOf(prog), fs)) script(prog, args, false);
-      else result.effects.push(...classify(bin, args, opaque, commandEnv));
+      else result.effects.push(...classify(bin, args, opaque, commandEnv).map(op => audit ? { effect: op.effect, program: bin } : op));
     }
     if (/^(?:ln|mkdir|touch)$/u.test(bin) && args.length) check(args.slice(-1));
     if (DELETE.test(bin) || (windows && /^(?:remove-item|ri|del|erase|rd)$/u.test(bin))) {
@@ -476,6 +479,18 @@ function permits(intents: Intent[], effect: string, target?: string): boolean {
     const match = new RegExp(`^\\s*(?:(?:\\S+\\s+)?@[a-z0-9_-]+[:,]?\\s+)?(?:[-*]\\s+)?(?:please\\s+|(?:can|could|would) you\\s+)?${recipient}${verb}(?:\\s+(.+))?\\s*$`, "iu").exec(line);
     return !!match && (target === undefined || match[1]?.trim().split(/[\s,]+/u).some(word => word.toLowerCase() === target.toLowerCase()) === true);
   }));
+}
+
+/** Static best-effort classification; no command output, arguments or paths leave here. */
+export function auditEffects(tool: string, input: Record<string, unknown>, cwd: string): { effect: string; program: string }[] {
+  const command = typeof input.command === "string" ? input.command : undefined;
+  const dir = canonical(typeof input.cwd === "string" ? input.cwd : cwd, cwd, nativePaths) ?? cwd;
+  const ops = command ? inspect(command.slice(0, 32_768), dir, cwd, 0, 0, nativePaths, "default", process.env, true).effects
+    : effects(tool).map(effect => ({ effect, program: "custom tool" }));
+  if (!command && /^(?:delete|remove)(?:_|$)/u.test(tool)) ops.push({ effect: "delete", program: "custom tool" });
+  const unique = new Map<string, { effect: string; program: string }>();
+  for (const { effect, program = "unresolved" } of ops) unique.set(`${effect}:${program}`, { effect, program });
+  return [...unique.values()].slice(0, 20);
 }
 
 export function blockTool(origin: Origin, tool: string, input: Record<string, unknown>, cwd: string, project = cwd, fs = nativePaths): string | undefined {

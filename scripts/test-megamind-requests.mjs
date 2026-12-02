@@ -7,7 +7,7 @@ import childProcess, { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, symlinkSync, unlinkSync, statSync, writeFileSync, rmSync, readFileSync, existsSync, truncateSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, symlinkSync, unlinkSync, statSync, writeFileSync, rmSync, readFileSync, existsSync, truncateSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 const repo = resolve(import.meta.dirname, '..');
@@ -2121,6 +2121,11 @@ try {
     execFileSync('git', ['init', '-q', v7Root]);
     execFileSync('git', ['-C', v7Root, 'config', 'remote.origin.url', 'https://example.org/team/v7.git']);
     const priorCache = process.env.ARCA_MEGAMIND_CACHE;
+    const priorConfig = process.env.ARCA_MEGAMIND_CONFIG;
+    const v7Config = join(root, 'arca-projects', 'config.json');
+    mkdirSync(join(root, 'arca-projects'), { recursive: true });
+    writeFileSync(v7Config, readFileSync(priorConfig));
+    process.env.ARCA_MEGAMIND_CONFIG = v7Config;
     process.env.ARCA_MEGAMIND_CACHE = join(root, 'v7-cache');
     const entries = [], sends = [], acks = [];
     const session = '019a0000-0000-7000-8000-000000000007';
@@ -2208,6 +2213,18 @@ try {
       }
       assert.equal(mutations.length, 0);
       await before({ messageType: 'custom', message: delivered }, ctx);
+      const audited = { toolCallId: 'attested-deploy', toolName: 'bash', input: { command: 'helm upgrade test-fixture' } };
+      assert.equal(await worker.handlers.get('tool_call')(audited, ctx), undefined);
+      await worker.handlers.get('tool_result')({ ...audited, isError: false }, ctx);
+      const pending = join(process.env.ARCA_MEGAMIND_CACHE, 'pending-effect-activity-v1');
+      const bank = join(pending, readdirSync(pending)[0]);
+      const event = JSON.parse(readFileSync(join(bank, readdirSync(bank)[0]), 'utf8'));
+      ok('effect audit binds an attested sender and reference without blocking', () => {
+        assert.equal(event.asked_by, 'partner');
+        assert.equal(event.origin, 'member');
+        assert.equal(event.reply_ref, 'chat:committed');
+        assert.deepEqual(event.operations, [{ effect: 'deploy', program: 'helm' }]);
+      });
       await worker.task({ op: 'claim', id: 'task1', revision: 1 });
       ok('Task mutations reject data turns and accept an attested member of this tenant', () => assert.equal(mutations.length, 1));
       writeFileSync(join(v7Root, 'deploy'), '#!/bin/sh\nkubectl apply -f "$1"\n', { mode: 0o700 });
@@ -2417,6 +2434,7 @@ try {
       }
     } finally {
       await worker?.stop();
+      process.env.ARCA_MEGAMIND_CONFIG = priorConfig;
       if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
       else process.env.ARCA_MEGAMIND_CACHE = priorCache;
     }
