@@ -81,7 +81,7 @@ import {
   type Presence,
 } from "./tools.ts";
 import { MEGAMIND_STATUS_KEY, megamindStatus, type MegamindState } from "./status.ts";
-import { companyOf, DEFAULT_COMPANY, megamindName, megamindProfile } from "./profile.ts";
+import { companyOf, megamindName, megamindProfile } from "./profile.ts";
 import { changedPaths, currentBranch, registeredWorktree, repoKeyOf, repoRoot } from "./repos.ts";
 import { coordinateHint, localityOf } from "./devices.ts";
 import {
@@ -354,7 +354,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   /** Marca da empresa dentro do bloco da caixa: só quando não é a padrão. */
   function inboxLabel(): string | undefined {
     const profile = megamindProfile();
-    return profile.id === DEFAULT_COMPANY.id ? undefined : profile.label;
+    return profile.id === "arca" ? undefined : profile.label;
   }
 
   async function readScoped<T extends CoreItem[] | InboxBatch>(read: () => Promise<T>): Promise<T> {
@@ -1613,6 +1613,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   pi.on("session_start", async (_event, ctx) => {
     const lifetime = lifecycle.signal;
     if (megamindProfile().id === "personal") {
+      if (megamindDisabled()) return;
       if (ctx.hasUI) await loadRender();
       if (lifetime.aborted) return;
       sessionId = ctx.sessionManager.getSessionId();
@@ -1778,7 +1779,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     description: `Estado do ${megamindName()} nesta sessão (presença, conexão, pedidos e pares conhecidos)`,
     handler: async (args, ctx) => {
       if (megamindProfile().id === "personal") {
-        ctx.ui.notify("Megamind: personal pane. Uses unscoped presence on v7 enrollments; use company on tools to disambiguate.", "info");
+        ctx.ui.notify(megamindDisabled() ? "Megamind: personal only (no company connection)." :
+          "Megamind: personal pane. Uses unscoped presence on v7 enrollments; use company on tools to disambiguate.", "info");
         return;
       }
       if (megamindDisabled()) {

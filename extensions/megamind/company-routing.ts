@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { resolveCore, type CoreItem, type CorePerson, type MegamindCore } from "./core.ts";
 import { TOOL } from "./contract.ts";
 import { checkedToolCall, currentAuthContext, withGatewayAuth, withGatewayCompany } from "./gateway.ts";
-import { companyOf, megamindProfile, otherEnrollments, type MegamindCompanyId } from "./profile.ts";
+import { isCompanySlug, megamindProfile, otherEnrollments, type MegamindCompanyId } from "./profile.ts";
 export class CompanyRoutingError extends Error {}
 
 export const NO_REPLIES = " Replies cannot come back to this terminal.";
@@ -80,13 +80,16 @@ export class CompanyRouting {
   async select(explicit: unknown, target: string, sending: boolean, confirmed: boolean | ((company: MegamindCompanyId) => boolean),
     primaryCore: () => Promise<MegamindCore>, signal?: AbortSignal): Promise<CompanyRoute | undefined> {
     const profile = megamindProfile();
-    const primary = companyOf(profile.id)?.id;
+    const primary = isCompanySlug(profile.id) ? profile.id : undefined;
     const personal = profile.id === "personal";
-    if (!personal && !primary) return undefined;
+    if (!personal && !primary) {
+      if (explicit !== undefined) throw new CompanyRoutingError("not_found");
+      return undefined;
+    }
     const available = personal ? this.configured() : otherEnrollments(profile).map(company => company.id);
     let company: MegamindCompanyId | undefined;
     if (explicit !== undefined) {
-      if (explicit !== "arca" && explicit !== "omni") throw new CompanyRoutingError("invalid_request: company must be arca or omni");
+      if (!isCompanySlug(explicit)) throw new CompanyRoutingError("invalid_request: company must be an enrolled slug");
       if (explicit === primary) return undefined;
       if (!available.includes(explicit)) throw new CompanyRoutingError("not_found");
       company = explicit;

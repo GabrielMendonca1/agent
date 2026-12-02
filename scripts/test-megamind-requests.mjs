@@ -24,6 +24,8 @@ const savedFetch = globalThis.fetch;
 let checks = 0;
 function ok(name, fn) { fn(); checks++; console.log(`ok ${name}`); }
 try {
+  process.env.HOME = process.env.USERPROFILE = root;
+  delete process.env.MEGAMIND_CONFIG;
   writeFileSync(join(root, 'token'), 'fictional-device-credential', { mode: 0o600 });
   writeFileSync(join(root, 'config.json'), JSON.stringify({ endpoint: 'https://mainframe.example/api/arca/mcp', token_file: join(root, 'token') }));
   process.env.ARCA_MEGAMIND_CONFIG = join(root, 'config.json');

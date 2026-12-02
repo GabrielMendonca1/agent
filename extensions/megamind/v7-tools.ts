@@ -9,7 +9,6 @@ const string = Type.String({ minLength: 1 });
 const opt = Type.Optional;
 const exact = { additionalProperties: false };
 const oneOf = <T extends string>(...values: T[]) => Type.Union(values.map(value => Type.Literal(value)));
-const company = opt(oneOf("arca", "omni"));
 const page = { limit: opt(Type.Integer({minimum: 1, maximum: 50})), next: opt(string) };
 const refs = Type.Array(Type.Object({ type: oneOf("pr", "commit", "branch", "file", "url"),
   value: Type.Union([string, Type.Object({ message: string, name: string }, exact)]) }, exact));
@@ -19,13 +18,13 @@ const parts = Type.Array(Type.Union([
   Type.Object({ type: Type.Literal("data"), value: Type.Unknown() }, exact),
 ]));
 const props = {
-  send: { company, to: opt(string), thread: opt(string), reply_to: opt(string), repo: opt(string), body: opt(string), parts: opt(parts),
+  send: { to: opt(string), thread: opt(string), reply_to: opt(string), repo: opt(string), body: opt(string), parts: opt(parts),
     files: opt(Type.Array(string, { maxItems: 10 })), refs: opt(refs), include_user_request: opt(Type.Boolean()) },
-  who: { company, room: opt(string), ...page },
-  read: { company, view: oneOf("inbox", "rooms", "room", "thread", "board"),
+  who: { room: opt(string), ...page },
+  read: { view: oneOf("inbox", "rooms", "room", "thread", "board"),
     id: opt(Type.String({ minLength: 1, description: "room for view room (required) or board (optional: all rooms); reply_ref or message id for view thread" })), ...page },
   follow: { kind: oneOf("room", "thread", "task"), id: string, on: Type.Boolean() },
-  fetch: { company, message: Type.String({ pattern: "^(chat|direct|request):[A-Za-z0-9_-]+$" }), name: string },
+  fetch: { message: Type.String({ pattern: "^(chat|direct|request):[A-Za-z0-9_-]+$" }), name: string },
 };
 const revision = Type.Integer({ minimum: 0 });
 const open = { op: Type.Literal("open"), room: string, title: string, body: string, thread: opt(string), repo: opt(string), to: opt(string), include_user_request: opt(Type.Boolean()) };

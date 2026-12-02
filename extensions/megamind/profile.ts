@@ -1,128 +1,149 @@
-// Qual Megamind esta sessão usa. O enrollment é por empresa (ARCA, Omni) e mora
-// em `~/.config/<empresa>/config.json`: é o caminho da config que diz de quem é
-// o servidor, e é isso que a barra de status e o `/megamind` mostram.
-// Módulo puro: nada de `pi`, nada de rede.
-import { existsSync } from "node:fs";
+// Local enrollment discovery. The app's active account is authoritative; the
+// old desktop configs are only used on machines without an active.json marker.
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-/**
- * Empresa → enrollment, rótulo, app, pasta da config e canal do servidor.
- * Empresa nova é uma linha aqui; a primeira é a padrão (a que o nome do
- * produto já diz, e a que vale sem enrollment nenhum).
- */
-const COMPANY_LIST = [
-  { id: "arca", label: "ARCA", app: "ARCA Desktop", dir: "arca-projects", group: "arca", setup: "INSTALAR.md, seção 6" },
-  { id: "omni", label: "Omni", app: "Omni", dir: "omni-megamind", group: "omni", env: "OMNI_MEGAMIND_CONFIG" },
-] as const;
+export type MegamindCompanyId = string;
+export type MegamindProfileId = string;
 
-export type MegamindCompanyId = (typeof COMPANY_LIST)[number]["id"];
-export type MegamindProfileId = MegamindCompanyId | "none" | "personal" | "custom";
+type LegacyCompany = { id: MegamindCompanyId; label: string; app: string; dir: string; env?: string; setup?: string };
+const LEGACY_COMPANIES: readonly LegacyCompany[] = [
+  { id: "arca", label: "ARCA", app: "ARCA Desktop", dir: "arca-projects", setup: "INSTALAR.md, seção 6" },
+  { id: "omni", label: "Omni", app: "Omni", dir: "omni-megamind", env: "OMNI_MEGAMIND_CONFIG" },
+];
 
-export type MegamindCompany = {
-  id: MegamindCompanyId;
-  /** Nome da empresa para a UI. */
-  label: string;
-  /** App da empresa, para quando o peers não alcança a outra sessão. */
-  app: string;
-  /** Pasta do enrollment em `~/.config/`. */
-  dir: string;
-  /** Canal de grupo do chat e chave de `capabilities` deste servidor. */
-  group: string;
-  /** Env que move a config desta empresa, como no app dela. */
-  env?: string;
-  /** Onde o setup desta empresa está documentado, quando há documento. */
-  setup?: string;
-};
-
-export const COMPANIES: readonly MegamindCompany[] = COMPANY_LIST;
-
-/** Empresa padrão: a primeira linha da tabela. */
-export const DEFAULT_COMPANY: MegamindCompany = COMPANY_LIST[0];
+export type Enrollment = { endpoint: string; eventsUrl: string; tokenFile: string };
+export type MegamindCompany = Omit<LegacyCompany, "dir" | "env"> & { configPath: string; enrollment?: Enrollment };
 
 export type MegamindProfile = {
   id: MegamindProfileId;
-  /** Nome da empresa para a UI; `none` não tem. */
   label?: string;
-  /** Config do enrollment, como o chamador a declarou (sem resolver links). */
   configPath?: string;
+  enrollment?: Enrollment;
 };
 
-/** Sentinela de "este projeto não fala com Megamind nenhum". */
-export const MEGAMIND_NONE = "none";
-
-/** Empresa deste perfil; `none` e `custom` não estão na tabela. */
-export function companyOf(profile: MegamindProfileId): MegamindCompany | undefined {
-  return COMPANIES.find((company) => company.id === profile);
+const PERSONAL: MegamindProfile = { id: "personal", label: "Personal" };
+const RESERVED_SLUGS = new Set(["www", "api", "app", "id", "personal", "none", "custom"]);
+export function isCompanySlug(value: unknown): value is MegamindCompanyId {
+  return typeof value === "string" && /^[a-z][a-z0-9-]{1,30}$/u.test(value) && !RESERVED_SLUGS.has(value);
 }
 
-/** Nome deste Megamind em texto de gente: `ARCA Megamind`, `Omni Megamind`. */
-export function megamindName(profile: MegamindProfile = megamindProfile()): string {
-  return profile.label ? `${profile.label} Megamind` : "Megamind";
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** App da empresa deste perfil, por onde se combina fora do peers. */
-export function megamindApp(profile: MegamindProfile = megamindProfile()): string {
-  return companyOf(profile.id)?.app ?? (profile.label ? `app ${profile.label}` : "o app da empresa");
-}
-
-export function defaultConfigPath(home = homedir()): string {
-  return join(home, ".config", DEFAULT_COMPANY.dir, "config.json");
-}
-
-/** Config do enrollment desta empresa; a env dela a move, como no app. */
-export function companyConfigPath(company: MegamindCompany, env: NodeJS.ProcessEnv | Record<string, string | undefined>, home: string): string {
-  const declared = ((company.env ? env[company.env] : undefined) ?? "").trim();
-  return declared ? absolute(declared, home) : join(home, ".config", company.dir, "config.json");
-}
-
-/** Outros enrollments no disco, sem ler config ou credenciais. */
-export function otherEnrollments(profile: MegamindProfile, env = process.env, home = homedir()): MegamindCompany[] {
-  return COMPANIES.filter((company) => company.id !== profile.id && existsSync(companyConfigPath(company, env, home)));
+/** Undefined means the marker is absent; an unreadable marker fails closed. */
+function appCompanies(home: string): MegamindCompany[] | undefined {
+  const root = join(home, ".config", "megamind");
+  const marker = join(root, "active.json");
+  let markerInfo;
+  try { markerInfo = lstatSync(marker); } catch (error) {
+    return record(error) && error.code === "ENOENT" ? undefined : [];
+  }
+  try {
+    if (!markerInfo.isFile()) return [];
+    const active: unknown = JSON.parse(readFileSync(marker, "utf8"));
+    if (!record(active) || active.signed_out === true || active.personal === true ||
+        typeof active.account !== "string" || !/^acc_[a-z2-7]{20}$/u.test(active.account)) return [];
+    const accounts = join(root, "accounts");
+    const accountDir = join(accounts, active.account);
+    const dir = join(accountDir, "companies");
+    if (![accounts, accountDir, dir].every(path => lstatSync(path).isDirectory())) return [];
+    const entries = readdirSync(dir, { withFileTypes: true });
+    const companies: MegamindCompany[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+      const slug = entry.name.slice(0, -5);
+      if (!isCompanySlug(slug)) continue;
+      const configPath = join(dir, entry.name);
+      try {
+        const config: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+        if (!record(config) || config.account !== active.account || config.slug !== slug ||
+            typeof config.name !== "string" || !config.name.trim() || typeof config.mcp_url !== "string" ||
+            typeof config.events_url !== "string" || typeof config.token_file !== "string" || !isAbsolute(config.token_file) ||
+            outsideActiveAccount(config.token_file, accounts, active.account)) continue;
+        companies.push({ id: slug, label: config.name, app: `app ${config.name}`, configPath,
+          enrollment: { endpoint: config.mcp_url, eventsUrl: config.events_url, tokenFile: config.token_file } });
+      } catch { /* A bad enrollment must not hide its siblings. */ }
+    }
+    return companies.sort((a, b) => a.id.localeCompare(b.id));
+  } catch { return []; }
 }
 
 /** `~/…` no env vira caminho real; relativo resolve contra o cwd. */
 function absolute(value: string, home: string): string {
   const expanded = value === "~" || value.startsWith(`~${sep}`) || value.startsWith("~/")
-    ? join(home, value.slice(1))
-    : value;
+    ? join(home, value.slice(1)) : value;
   return resolve(expanded);
 }
 
-/** `true` quando o caminho está dentro do diretório (nunca em um irmão de nome parecido). */
 function inside(path: string, directory: string): boolean {
-  return path.startsWith(directory.endsWith(sep) ? directory : `${directory}${sep}`);
+  const fromDirectory = relative(directory, path);
+  return Boolean(fromDirectory) && !isAbsolute(fromDirectory) && fromDirectory !== ".." && !fromDirectory.startsWith(`..${sep}`);
 }
 
-/**
- * Perfil desta sessão a partir de `ARCA_MEGAMIND_CONFIG`: sem a variável vale o
- * enrollment que a máquina tem (a ordem da tabela decide o empate), e sem
- * enrollment nenhum fica a empresa padrão inerte — sem credencial não há rede.
- * Caminho dentro da pasta de uma empresa conhecida é dela; qualquer outro é um
- * Megamind próprio, nomeado pela pasta da config. A pasta vale fora do HOME
- * também (teste, HOME alternativo): é ela que o setup cria por empresa.
- */
-export function megamindProfile(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env, home = homedir()): MegamindProfile {
-  const selection = env.MEGAMIND_CONFIG?.trim();
-  const raw = (selection || env.ARCA_MEGAMIND_CONFIG || "").trim();
-  if (raw.toLowerCase() === "personal") return { id: "personal", label: "Personal" };
-  if (raw.toLowerCase() === MEGAMIND_NONE) return { id: "none" };
-  if (!raw) {
-    for (const company of COMPANIES) {
-      const path = companyConfigPath(company, env, home);
-      if (existsSync(path)) return { id: company.id, label: company.label, configPath: path };
-    }
-    const fallback = companyConfigPath(DEFAULT_COMPANY, env, home);
-    return { id: DEFAULT_COMPANY.id, label: DEFAULT_COMPANY.label, configPath: fallback };
+function legacyCompanies(env: NodeJS.ProcessEnv, home: string): MegamindCompany[] {
+  return LEGACY_COMPANIES.map(({ dir, env: key, ...company }) => {
+    const path = key ? env[key]?.trim() : undefined;
+    return { ...company, configPath: path ? absolute(path, home) : join(home, ".config", dir, "config.json") };
+  });
+}
+
+// Explicit paths and token files may live elsewhere, but never in the app's
+// account tree outside the active account (including via a legacy symlink).
+function outsideActiveAccount(path: string, accounts: string, account?: string): boolean {
+  const foreign = (file: string, root: string) => inside(file, root) && (!account || !inside(file, join(root, account)));
+  if (foreign(path, accounts)) return true;
+  try { return foreign(realpathSync(path), realpathSync(accounts)); } catch { return false; }
+}
+
+function legacyPathAllowed(path: string, home: string): boolean {
+  return !outsideActiveAccount(path, join(home, ".config", "megamind", "accounts"));
+}
+
+export function enrolledCompanies(env = process.env, home = homedir()): MegamindCompany[] {
+  return appCompanies(home) ?? legacyCompanies(env, home).filter(({ configPath }) =>
+    legacyPathAllowed(configPath, home) && existsSync(configPath));
+}
+
+export function companyOf(id: MegamindProfileId): MegamindCompany | undefined {
+  return (appCompanies(homedir()) ?? legacyCompanies(process.env, homedir())).find(company => company.id === id);
+}
+
+export function megamindName(profile = megamindProfile()): string {
+  return profile.label ? `${profile.label} Megamind` : "Megamind";
+}
+
+export function megamindApp(profile = megamindProfile()): string {
+  return companyOf(profile.id)?.app ?? (profile.label ? `app ${profile.label}` : "o app da empresa");
+}
+
+export function otherEnrollments(profile: MegamindProfile, env = process.env, home = homedir()): MegamindCompany[] {
+  return enrolledCompanies(env, home).filter(company => company.id !== profile.id);
+}
+
+function toProfile({ id, label, configPath, enrollment }: MegamindCompany): MegamindProfile {
+  return { id, label, configPath, ...(enrollment ? { enrollment } : {}) };
+}
+
+export function megamindProfile(env = process.env, home = homedir()): MegamindProfile {
+  const raw = env.MEGAMIND_CONFIG?.trim() || env.ARCA_MEGAMIND_CONFIG?.trim() || "";
+  if (raw.toLowerCase() === "none") return { id: "none" };
+  if (raw.toLowerCase() === "personal") return PERSONAL;
+  const path = raw ? absolute(raw, home) : undefined;
+  const app = appCompanies(home);
+  if (app !== undefined) {
+    const selected = path ? app.find(company => company.id === raw || company.configPath === path) : app[0];
+    return selected ? toProfile(selected) : app.length ? { id: "none" } : PERSONAL;
   }
-  const path = absolute(raw, home);
-  const config = join(home, ".config");
+  if (!path) {
+    const selected = legacyCompanies(env, home).find(company => legacyPathAllowed(company.configPath, home) && existsSync(company.configPath));
+    return selected ? toProfile(selected) : PERSONAL;
+  }
+  if (!legacyPathAllowed(path, home)) return PERSONAL;
   const folder = basename(dirname(path));
-  for (const company of COMPANIES) {
-    if (inside(path, join(config, company.dir)) || folder === company.dir) {
-      return { id: company.id, label: company.label, configPath: raw };
-    }
-  }
-  // Enrollment fora dos conhecidos: a pasta que guarda a config dá o nome.
-  return { id: "custom", label: folder, configPath: raw };
+  const legacy = legacyCompanies(env, home).find(company => company.configPath === path) ??
+    LEGACY_COMPANIES.find(company => inside(path, join(home, ".config", company.dir)) || folder === company.dir);
+  return legacy ? { id: legacy.id, label: legacy.label, configPath: path } : { id: "custom", label: folder, configPath: path };
 }

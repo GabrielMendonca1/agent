@@ -23,11 +23,14 @@ const piRoot = findTestPiRoot();
 const { createJiti } = createRequire(join(piRoot, "package.json"))("jiti");
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const load = (name) => jiti.import(join(repo, "extensions", "megamind", `${name}.ts`));
-const { COMPANIES, megamindApp, megamindName, megamindProfile, defaultConfigPath } = await load("profile");
+const { megamindApp, megamindName, megamindProfile } = await load("profile");
 const { chatGroup, eventsUrl, groupAddress, serverProfile } = await load("contract");
 const { resetCore, resolveCore } = await load("core");
 
 const root = mkdtempSync(join(tmpdir(), "agent-megamind-profile-"));
+process.env.HOME = process.env.USERPROFILE = root;
+delete process.env.MEGAMIND_CONFIG;
+const arcaPath = dir => join(dir, ".config", "arca-projects", "config.json");
 let checks = 0;
 function test(name, fn) { fn(); checks++; console.log(`ok ${name}`); }
 async function atest(name, fn) { await fn(); checks++; console.log(`ok ${name}`); }
@@ -57,11 +60,11 @@ try {
 	});
 
 	test("as duas presentes: a ARCA continua na frente", () => {
-		assert.deepEqual(megamindProfile({}, both), { id: "arca", label: "ARCA", configPath: defaultConfigPath(both) });
+		assert.deepEqual(megamindProfile({}, both), { id: "arca", label: "ARCA", configPath: arcaPath(both) });
 	});
 
-	test("sem enrollment nenhum: ARCA padrão, inerte sem credencial", () => {
-		assert.deepEqual(megamindProfile({}, empty), { id: "arca", label: "ARCA", configPath: defaultConfigPath(empty) });
+	test("sem enrollment nenhum: sessão pessoal sem config", () => {
+		assert.deepEqual(megamindProfile({}, empty), { id: "personal", label: "Personal" });
 	});
 
 	test("OMNI_MEGAMIND_CONFIG move a config da Omni, como no app", () => {
@@ -70,13 +73,13 @@ try {
 		writeFileSync(moved, "{}");
 		assert.deepEqual(megamindProfile({ OMNI_MEGAMIND_CONFIG: moved }, empty), { id: "omni", label: "Omni", configPath: moved });
 		// Caminho declarado que não existe não vale enrollment.
-		assert.equal(megamindProfile({ OMNI_MEGAMIND_CONFIG: join(root, "nada", "config.json") }, omniOnly).id, "arca");
+		assert.equal(megamindProfile({ OMNI_MEGAMIND_CONFIG: join(root, "nada", "config.json") }, omniOnly).id, "personal");
 	});
 
 	test("ARCA_MEGAMIND_CONFIG explícito e o sentinela não mudam", () => {
 		const omni = join(omniOnly, ".config", "omni-megamind", "config.json");
 		assert.deepEqual(megamindProfile({ ARCA_MEGAMIND_CONFIG: omni }, empty), { id: "omni", label: "Omni", configPath: omni });
-		assert.deepEqual(megamindProfile({ ARCA_MEGAMIND_CONFIG: defaultConfigPath(empty) }, empty), { id: "arca", label: "ARCA", configPath: defaultConfigPath(empty) });
+		assert.deepEqual(megamindProfile({ ARCA_MEGAMIND_CONFIG: arcaPath(empty) }, empty), { id: "arca", label: "ARCA", configPath: arcaPath(empty) });
 		assert.equal(megamindProfile({ ARCA_MEGAMIND_CONFIG: "~/.config/omni-megamind/config.json" }, empty).id, "omni");
 		const outro = join(root, "etc", "acme-megamind", "config.json");
 		assert.deepEqual(megamindProfile({ ARCA_MEGAMIND_CONFIG: outro }, empty), { id: "custom", label: "acme-megamind", configPath: outro });
@@ -149,24 +152,10 @@ try {
 		}
 	});
 
-	test("empresa nova é uma linha da tabela: tudo sai dela", () => {
-		COMPANIES.push({ id: "acme", label: "Acme", app: "Acme Desktop", dir: "acme-megamind", group: "acme", env: "ACME_MEGAMIND_CONFIG" });
-		try {
-			const acmeOnly = home("acme-only", ["acme-megamind"]);
-			const acme = megamindProfile({}, acmeOnly);
-			assert.deepEqual(acme, { id: "acme", label: "Acme", configPath: join(acmeOnly, ".config", "acme-megamind", "config.json") });
-			assert.equal(megamindName(acme), "Acme Megamind");
-			assert.equal(megamindApp(acme), "Acme Desktop");
-			assert.equal(chatGroup("acme"), "acme");
-			assert.deepEqual(serverProfile({ acme: { core: 6 } }, "acme"), { server: { core: 6 }, group: "acme", alias: "acme" });
-			assert.deepEqual(serverProfile({ arca: { core: 6 } }, "acme"), { server: { core: 6 }, group: "arca", alias: "acme" });
-			assert.equal(groupAddress("#acme", "arca", "acme"), "#arca");
-			assert.equal(megamindProfile({ ACME_MEGAMIND_CONFIG: acme.configPath }, empty).id, "acme");
-			assert.equal(megamindProfile({}, both).id, "arca");
-			assert.equal(megamindProfile({}, empty).configPath, defaultConfigPath(empty));
-		} finally {
-			COMPANIES.pop();
-		}
+	test("as capabilities e o grupo de uma empresa nova usam o slug", () => {
+		assert.deepEqual(serverProfile({ lumen: { core: 6 } }, "lumen"), { server: { core: 6 }, group: "lumen", alias: "lumen" });
+		assert.deepEqual(serverProfile({ arca: { core: 6 } }, "lumen"), { server: { core: 6 }, group: "arca", alias: "lumen" });
+		assert.equal(groupAddress("#lumen", "arca", "lumen"), "#arca");
 	});
 
 	await atest("probe que falhou não fica em cache: a próxima chamada sonda de novo", async () => {

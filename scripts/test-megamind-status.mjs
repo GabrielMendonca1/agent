@@ -9,7 +9,7 @@
  */
 import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -33,7 +33,8 @@ try {
   const config = join(root, 'config.json');
   writeFileSync(config, JSON.stringify({ endpoint: 'https://mainframe.example/api/arca/mcp', token_file: tokenFile }));
   process.env.ARCA_MEGAMIND_CONFIG = config;
-  process.env.HOME = root;
+  process.env.HOME = process.env.USERPROFILE = root;
+  delete process.env.MEGAMIND_CONFIG;
   delete process.env.ARCA_MEGAMIND_AUTO;
   delete process.env.ARCA_PROJECTS_AUTO;
 
@@ -50,17 +51,17 @@ try {
   const megamind = mod.default ?? mod;
 
   /** Uma sessão Pi falsa no `cwd`; devolve as escritas do status `megamind`. */
-  async function session(cwd) {
-    const handlers = new Map();
+  async function session(cwd, verify, hasUI = true) {
+    const handlers = new Map(), tools = new Map();
     const pi = {
       on(name, handler) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
-      registerTool() {}, registerCommand() {}, registerFlag() {}, getFlag() {}, registerMessageRenderer() {},
+      registerTool(tool) { tools.set(tool.name, tool); }, registerCommand() {}, registerFlag() {}, getFlag() {}, registerMessageRenderer() {},
       sendMessage() {}, sendUserMessage() {}, appendEntry() {},
     };
     megamind(pi);
     const writes = [];
     const ctx = {
-      mode: 'tui', hasUI: true, cwd,
+      mode: hasUI ? 'tui' : 'rpc', hasUI, cwd,
       isIdle: () => true,
       sessionManager: { getSessionId: () => '019a0000-0000-7000-8000-00000000abcd' },
       ui: {
@@ -70,8 +71,12 @@ try {
       },
     };
     for (const handler of handlers.get('session_start') ?? []) await handler({ reason: 'startup' }, ctx);
-    await new Promise((r) => setTimeout(r, 400));
-    for (const handler of handlers.get('session_shutdown') ?? []) await handler({ reason: 'quit' }, ctx);
+    try {
+      if (verify) await verify(tools, ctx);
+      await new Promise((r) => setTimeout(r, 400));
+    } finally {
+      for (const handler of handlers.get('session_shutdown') ?? []) await handler({ reason: 'quit' }, ctx);
+    }
     return writes;
   }
 
@@ -105,7 +110,75 @@ try {
   assert.ok(shown.length > 0 && shown.every((v) => /megamind/.test(v)), `projeto vinculado sem ícone: ${JSON.stringify(shown)}`);
   console.log('ok repo de projeto vinculado mostra o status megamind');
 
-  console.log('megamind-status: 3 checks');
+  const directory = join(root, '.config', 'megamind');
+  const active = join(directory, 'active.json');
+  const account = `acc_${'a'.repeat(20)}`;
+  const other = `acc_${'b'.repeat(20)}`;
+  const makeCompany = (owner, slug) => {
+    const dir = join(directory, 'accounts', owner, 'companies');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${slug}.json`);
+    writeFileSync(path, JSON.stringify({ account: owner, slug, name: slug,
+      mcp_url: `https://mainframe.example/api/${slug}/mcp`,
+      events_url: `https://mainframe.example/stream/${slug}`, token_file: tokenFile }));
+    return path;
+  };
+  const lumen = makeCompany(account, 'lumen');
+  const foreignPath = makeCompany(other, 'foreign');
+  const legacy = join(root, '.config', 'arca-projects', 'config.json');
+  mkdirSync(dirname(legacy), { recursive: true });
+  writeFileSync(legacy, JSON.stringify({ endpoint: 'https://mainframe.example/api/arca/mcp', token_file: tokenFile }));
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const path = new URL(url).pathname;
+    const { method, params } = JSON.parse(String(init?.body ?? '{}'));
+    calls.push({ path, method, tool: params?.name, args: params?.arguments, auth: new Headers(init?.headers).get('Authorization') });
+    if (!method) return new Response(null, { status: 404 });
+    if (method === 'initialize') return Response.json({ result: { capabilities: { lumen: { core: 6, features: ['collab_v7'] } } } });
+    if (params.name === 'projects_list') return Response.json({ result: { items: [{ id: 'proj', repos: ['github.com/arca/demo'] }] } });
+    if (params.name === 'hello') return Response.json({ result: { session: { owner_id: 'owner' }, you: { handle: 'leo' } } });
+    if (params.name === 'who') return Response.json({ result: { people: [{ handle: 'ana', org_role: 'member', sessions: [] }] } });
+    return Response.json({ result: { items: [] } });
+  };
+  const who = (tools, ctx, company, args = {}) => tools.get('megamind_who').execute('fixture', { ...args, company }, undefined, undefined, ctx);
+  delete process.env.ARCA_MEGAMIND_CONFIG;
+  await session(linked, async (tools, ctx) => { await who(tools, ctx, 'arca'); }, false);
+  assert.ok(calls.some(({ path }) => path === '/api/arca/mcp'));
+  console.log('ok legacy ARCA connects with no active marker');
+
+  calls.length = 0;
+  writeFileSync(active, JSON.stringify({ account }));
+  process.env.ARCA_MEGAMIND_CONFIG = legacy;
+  process.env.MEGAMIND_CONFIG = 'lumen';
+  await session(linked, async (tools, ctx) => {
+    assert.equal(tools.get('megamind_who').parameters.properties.company.type, 'string');
+    assert.match((await who(tools, ctx, 'lumen', { limit: 1 })).content[0].text, /ana/u);
+    for (const slug of ['foreign', 'arca']) assert.match((await who(tools, ctx, slug)).content[0].text, /not found|not_found/iu);
+  }, false);
+  assert.ok(calls.some(({ path, tool, auth }) => path === '/api/lumen/mcp' && tool === 'who' && auth === 'Bearer device-credential-fictional'));
+  assert.ok(calls.some(({ tool, args }) => tool === 'who' && args?.v7?.limit === 1 && !('company' in args.v7)));
+  assert.ok(calls.some(({ path }) => path === '/stream/lumen'), 'events_url was not used');
+  assert.ok(calls.every(({ path }) => path.startsWith('/api/lumen/') || path === '/stream/lumen'));
+  console.log('ok headless Lumen uses the active account MCP, events and bearer; legacy and other tenants are not loaded');
+
+  calls.length = 0;
+  delete process.env.MEGAMIND_CONFIG;
+  process.env.ARCA_MEGAMIND_CONFIG = lumen;
+  await session(linked, async (tools, ctx) => { assert.match((await who(tools, ctx, 'lumen')).content[0].text, /ana/u); }, false);
+  assert.ok(calls.some(({ path }) => path === '/api/lumen/mcp'));
+  console.log('ok ARCA_MEGAMIND_CONFIG aliases the selected config path');
+
+  for (const state of [{ signed_out: true }, { personal: true }, { account: other }]) {
+    calls.length = 0;
+    writeFileSync(active, JSON.stringify(state));
+    process.env.MEGAMIND_CONFIG = state.account ? lumen : foreignPath;
+    await session(linked, async (tools, ctx) => {
+      if (state.account) assert.match((await who(tools, ctx, 'lumen')).content[0].text, /off for this session/u);
+      else assert.equal(tools.size, 0);
+    }, false);
+    assert.deepEqual(calls, [], JSON.stringify(state));
+  }
+  console.log('ok signed out and personal make zero calls, and a path from another account cannot be selected');
 } finally {
   globalThis.fetch = realFetch;
   for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];

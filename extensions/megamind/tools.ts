@@ -83,7 +83,7 @@ export type ToolDeps = {
   selfHandle: () => string | undefined;
   /** Empresa do Megamind quando não é a padrão (primeira linha do bloco da caixa). */
   megamindLabel?: () => string | undefined;
-  /** `ARCA_MEGAMIND_CONFIG=none`: as tools existem, mas recusam sem tocar a rede. */
+  /** Sem conexão com uma empresa: as tools recusam sem tocar a rede. */
   disabled?: () => boolean;
   companies?: CompanyRouting;
   canConfirmCompany?: () => boolean;
@@ -369,11 +369,11 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     const execute = tool.execute;
     const v7Name = tool.name.slice("megamind_".length) as V7Tool;
     const v7Props = Object.hasOwn(v7Params, v7Name) ? v7Params[v7Name] : undefined;
-    const company = Type.Optional(Type.Union([Type.Literal("arca"), Type.Literal("omni")], {
+    const company = Type.Optional(Type.String({
       description: "Company to use. In personal panes, omit it to look up @handle, #group or UUID across enrollments.",
     }));
     tool = { ...tool, exposure: DIRECT_TOOLS.has(tool.name) ? "direct" : "deferred",
-      description: `${tool.description} Optional company: arca or omni.${sending ? " Set confirm_cross_company only after the user explicitly confirms this company pair in this session." : ""}`,
+      description: `${tool.description} Optional company: an enrolled company slug.${sending ? " Set confirm_cross_company only after the user explicitly confirms this company pair in this session." : ""}`,
       parameters: Type.Object({ ...tool.parameters.properties, ...v7Props, ...(v7Name === "read" ? { view: Type.Optional(v7Params.read.view) } : {}), ...(v7Name === "fetch" ? { message: Type.Optional(v7Params.fetch.message), name: Type.Optional(v7Params.fetch.name) } : {}), company, ...(sending ? {
         confirm_cross_company: Type.Optional(Type.Boolean({ description: "Set true only after the user explicitly confirms this company pair in this session." })),
       } : {}) }, { additionalProperties: false }),
@@ -400,10 +400,9 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             if (sending && route?.crossFrom && deps.origin?.().kind !== "local_user") return toolError("unsupported_feature");
             return execute(id, params, signal, update, ctx);
           }
-          const { confirm_cross_company: _confirm, ...rawArgs } = args;
-          const publicArgs = v7Name === "read" && !rawArgs.view ? { ...rawArgs, view: "inbox" } : rawArgs;
-          if (!v7Valid(v7Name, publicArgs)) return toolError("invalid_request");
-          const { company: _company, ...wire } = publicArgs;
+          const { confirm_cross_company: _confirm, company: _company, ...rawArgs } = args;
+          const wire = v7Name === "read" && !rawArgs.view ? { ...rawArgs, view: "inbox" } : rawArgs;
+          if (!v7Valid(v7Name, wire)) return toolError("invalid_request");
           const cwd = ctx?.cwd ?? process.cwd();
           const auth = engine.authContext;
           const current = route ? undefined : deps.presence();
@@ -438,7 +437,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             if (route && wire.reply_to && (!sender?.presence || typeof wire.reply_to !== "string"
               || !(sender.sent.has(wire.reply_to) || (turn.kind === "local_user" && !route.crossFrom)))) return toolError("not_found");
             if (!session_id) return toolError(noPresence);
-            const posted = await bound(() => sendV7(session_id, publicArgs, { company: auth?.company ?? profile.id,
+            const posted = await bound(() => sendV7(session_id, wire, { company: auth?.company ?? profile.id,
               origin: turn, prompts: deps.userPrompt?.() ?? [], repo: route ? undefined : deps.repoKey?.(), cwd,
               cross: !!route?.crossFrom, filenameRunes: has("filename_runes") }, signal));
             if (!posted) return toolError("invalid_request");

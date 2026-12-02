@@ -1,7 +1,7 @@
 // Contrato com o Mainframe num lugar só: nome de tool, nome de campo, kinds da
 // inbox e tetos. Quando `docs/ARCA-MEGAMIND-CONTRACT.md` do servidor divergir,
 // só este arquivo muda.
-import { companyOf, type MegamindProfileId } from "./profile.ts";
+import { isCompanySlug, type MegamindProfileId } from "./profile.ts";
 
 /** Tools do gateway MCP (device Bearer). Nunca viram tool do modelo. */
 export const TOOL = {
@@ -53,12 +53,11 @@ export const OPEN_STATUS: readonly string[] = ["sent", "accepted", "in_progress"
 export const CHAT_GROUP = "arca";
 
 /**
- * Nome do grupo neste perfil (a tabela de empresas dá o canal). Sem o canal
+ * Nome do grupo neste perfil (o slug da empresa dá o canal). Sem o canal
  * anunciado vale o do servidor antigo, que só conhece `arca`.
  */
 export function chatGroup(profile: MegamindProfileId, announced = true): string {
-  const company = companyOf(profile);
-  return company && announced ? company.group : CHAT_GROUP;
+  return announced && isCompanySlug(profile) ? profile : CHAT_GROUP;
 }
 
 /**

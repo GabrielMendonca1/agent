@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { URL } from "node:url";
 import { eventsUrl, FIELD } from "./contract.ts";
-import { companyConfigPath, companyOf, defaultConfigPath, megamindName, megamindProfile, type MegamindCompanyId } from "./profile.ts";
+import { enrolledCompanies, megamindName, megamindProfile, type MegamindCompanyId, type MegamindProfile } from "./profile.ts";
 
 const PROTOCOL = "2025-03-26";
 const TIMEOUT_MS = 15_000;
@@ -37,18 +37,15 @@ export function optional<K extends string>(source: JsonObject, field: K): { [P i
   return (value === undefined ? {} : { [field]: value }) as { [P in K]?: string };
 }
 
-// Caminho da config do enrollment (diretório interno do contrato de enrollment);
-// ARCA_MEGAMIND_CONFIG aponta outro perfil (Omni, próprio) ou existe para testes.
-export function configPath(): string {
-  return megamindProfile().configPath ?? defaultConfigPath();
+export function configPath(): string | undefined {
+  return megamindProfile().configPath;
 }
 
-/** Mensagem única do sentinela: a sessão não fala com Megamind nenhum. */
-export const MEGAMIND_OFF = "Megamind is off for this project (ARCA_MEGAMIND_CONFIG=none)";
+export const MEGAMIND_OFF = "Megamind is off for this session";
 
-/** `ARCA_MEGAMIND_CONFIG=none`: projeto sem Megamind, nada de rede nesta sessão. */
 export function megamindDisabled(): boolean {
-  return megamindProfile().id === "none";
+  const { id } = megamindProfile();
+  return id === "none" || (id === "personal" && enrolledCompanies().length === 0);
 }
 
 // Cache local (marcadores, varredura); ARCA_MEGAMIND_CACHE existe para testes.
@@ -59,11 +56,12 @@ export function cacheDir(): string {
 export type Metadata = { endpoint: string; tokenFile: string; eventsUrl?: string };
 
 export async function metadata(): Promise<Metadata> {
-  return readMetadata(configPath(), megamindDisabled());
+  return readMetadata(megamindProfile());
 }
 
-async function readMetadata(path: string, disabled: boolean): Promise<Metadata> {
-  if (disabled) throw new Error(MEGAMIND_OFF);
+async function readMetadata({ configPath: path, enrollment }: MegamindProfile): Promise<Metadata> {
+  if (!path) throw new Error(MEGAMIND_OFF);
+  if (enrollment) return enrollment;
   const raw: unknown = JSON.parse(await readFile(path, "utf8"));
   if (!object(raw) || typeof raw.endpoint !== "string" || typeof raw.token_file !== "string") {
     throw new Error(`${megamindName()} config is invalid`);
@@ -153,13 +151,13 @@ export function assertSafeUrl(value: string): URL {
 
 // The identity object changes even when a previously observed account or hub returns.
 export type AuthContext = Readonly<{ company: string; configPath: string; endpoint: string; credentialHash: string }>;
-const observedSecrets = new Map<string, string>();
+const observedSecrets = new Map<string | undefined, string>();
 export function configuredSecretValues(): string[] {
   return [...observedSecrets.values(), ...Object.entries(process.env).flatMap(([key, value]) => /(?:TOKEN|API_KEY|PASSWORD|SECRET|PRIVATE_KEY)$/iu.test(key) && value ? [value] : [])];
 }
-const observedAuth = new Map<string, AuthContext>();
+const observedAuth = new Map<string | undefined, AuthContext>();
 const companyScope = new AsyncLocalStorage<MegamindCompanyId>();
-export const gatewayScope = () => companyScope.getStore() ?? "default";
+export const gatewayScope = () => companyScope.getStore();
 export function withGatewayCompany<T>(company: MegamindCompanyId, run: () => T): T {
   return companyScope.run(company, run);
 }
@@ -175,15 +173,16 @@ const authObservation = new AsyncLocalStorage<Set<AuthContext>>();
 async function loadAuth() {
   const profile = megamindProfile();
   const scope = gatewayScope();
-  const company = scope === "default" ? undefined : companyOf(scope);
-  const path = resolve(company && company.id !== profile.id
-    ? companyConfigPath(company, process.env, homedir()) : profile.configPath ?? defaultConfigPath());
   try {
-    const config = await readMetadata(path, profile.id === "none" || (!company && profile.id === "personal"));
+    if (profile.id === "none") throw new Error(MEGAMIND_OFF);
+    const selected = scope === undefined || scope === profile.id ? profile : enrolledCompanies().find(company => company.id === scope);
+    if (!selected?.configPath) throw new Error(MEGAMIND_OFF);
+    const path = resolve(selected.configPath);
+    const config = await readMetadata(selected);
     const url = assertSafeUrl(config.endpoint);
     const endpoint = url.href;
     // A custom config file can still be enrolled at a canonical tenant MCP route.
-    const id = company?.id ?? (profile.id === "custom" ? /\/api\/(arca|omni)\/mcp\/?$/u.exec(url.pathname)?.[1] ?? profile.id : profile.id);
+    const id = selected.id === "custom" ? /\/api\/(arca|omni)\/mcp\/?$/u.exec(url.pathname)?.[1] ?? selected.id : selected.id;
     const bearer = await token(config.tokenFile);
     observedSecrets.set(scope, bearer);
     const credentialHash = createHash("sha256").update(bearer).digest("hex");

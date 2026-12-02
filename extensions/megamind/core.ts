@@ -580,7 +580,7 @@ export async function probeCore(signal?: AbortSignal): Promise<CoreProbe> {
   const record = object(result) ? result : undefined;
   const capabilities = record && object(record.capabilities) ? record.capabilities : undefined;
   const scope = gatewayScope();
-  const { server, group, alias } = serverProfile(capabilities, scope === "default" ? megamindProfile().id : scope);
+  const { server, group, alias } = serverProfile(capabilities, scope ?? megamindProfile().id);
   const info = record && object(record.serverInfo) ? record.serverInfo : undefined;
   const core = server ? integer(server.core) : undefined;
   // Servidor antigo não anuncia os campos opcionais e pode recusar o argumento desconhecido.
@@ -599,7 +599,7 @@ export async function probeCore(signal?: AbortSignal): Promise<CoreProbe> {
 
 // AuthContext is interned by endpoint, tenant and credential hash. Replacing the
 // context (even on a return to a prior hub) deliberately invalidates discovery.
-const cores = new Map<string, { auth: AuthContext; lifetime?: AbortSignal; pending: Promise<MegamindCore> }>();
+const cores = new Map<string | undefined, { auth: AuthContext; lifetime?: AbortSignal; pending: Promise<MegamindCore> }>();
 
 function bindCore(core: MegamindCore, auth: AuthContext, signal?: AbortSignal): MegamindCore {
   const scope = gatewayScope();
@@ -611,7 +611,7 @@ function bindCore(core: MegamindCore, auth: AuthContext, signal?: AbortSignal): 
       return (...args: unknown[]) => {
         const call = () => withGatewayAuth(auth, () => Reflect.apply(value, target, args));
         const run = () => signal ? withGatewayLifetime(signal, call) : call();
-        return scope === "default" ? run() : withGatewayCompany(scope, run);
+        return scope === undefined ? run() : withGatewayCompany(scope, run);
       };
     },
   });
@@ -627,7 +627,7 @@ export async function resolveCore(signal?: AbortSignal, requireProbe = false, au
   const scope = gatewayScope();
   let cached = cores.get(scope);
   if (cached?.auth !== context || cached.lifetime !== lifetime) {
-    const awaitingHello = scope === "default" && (reconnect || cached !== undefined);
+    const awaitingHello = scope === undefined && (reconnect || cached !== undefined);
     const pending = withGatewayAuth(context, async () => {
       const probe = await probeCore(signal);
       lifetime?.throwIfAborted();
@@ -653,7 +653,7 @@ export async function resolveCore(signal?: AbortSignal, requireProbe = false, au
     lifetime?.throwIfAborted();
     // Falha transitória não autoriza ler a caixa por um protocolo que confirma por ID.
     if (requireProbe && !(error instanceof GatewayCallError && error.rpcCode === -32601)) throw error;
-    const names = serverProfile(undefined, scope === "default" ? megamindProfile().id : scope);
+    const names = serverProfile(undefined, scope ?? megamindProfile().id);
     const { CoreV5 } = await import("./core-v5.ts");
     lifetime?.throwIfAborted();
     return bindCore(new CoreV5(names), context, lifetime);
