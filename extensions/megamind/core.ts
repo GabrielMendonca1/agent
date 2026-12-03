@@ -6,6 +6,7 @@ import { coreErrorMessage } from "./error-message.ts";
 import { randomUUID } from "node:crypto";
 import { CHAT_GROUP, CORE_V6, INBOX_KINDS, SESSION_UUID, TOOL, groupAddress, serverProfile, type InboxKind } from "./contract.ts";
 import { megamindProfile } from "./profile.ts";
+import { agentClient } from "./release-notice.ts";
 import {
   callGateway,
   checkedToolCall,
@@ -417,7 +418,8 @@ export class CoreV6 implements MegamindCore {
     const { cwd, repo_key, hidden, follow, active_task, ...legacy } = args;
     const send = async () => {
       const v7 = this.features.has("inbox_eligible_only");
-      const base = { ...legacy, ...(this.features.has("collab_v7") ? { ...(follow ? { follow } : {}), ...(active_task !== undefined ? { active_task } : {}) } : {}), ...(v7 ? { agent_protocol: "v7", ...(repo_key ? { repo_key } : {}) } : {}),
+      const client = this.features.has("agent_client") ? await agentClient() : undefined;
+      const base = { ...legacy, ...(client ? { client } : {}), ...(this.features.has("collab_v7") ? { ...(follow ? { follow } : {}), ...(active_task !== undefined ? { active_task } : {}) } : {}), ...(v7 ? { agent_protocol: "v7", ...(repo_key ? { repo_key } : {}) } : {}),
         ...(v7 && hidden === true && this.features.has("hidden_sessions") ? { hidden: true } : {}) };
       const workingDir = cwd?.trim();
       const payload = !this.awaitingHello && this.agentCwd && workingDir !== undefined && !/\p{Cc}/u.test(workingDir) && [...workingDir].length <= 512

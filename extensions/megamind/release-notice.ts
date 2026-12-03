@@ -24,16 +24,44 @@ function newer(current: Identity | undefined, loaded: Identity | undefined): boo
   return left.length > right.length;
 }
 
+// The launcher passes the physical package path; /reload does not re-run it.
+async function loadedRelease(): Promise<{ loaded: string; store: string } | undefined> {
+  const pinned = process.env.AGENT_PI_ROOT || process.env.AGENT_JUICE_PI_ROOT;
+  if (!pinned) return undefined;
+  let loaded = await realpath(pinned);
+  while (dirname(loaded) !== loaded && basename(dirname(loaded)) !== "releases") loaded = dirname(loaded);
+  return basename(dirname(loaded)) === "releases" ? { loaded, store: dirname(dirname(loaded)) } : undefined;
+}
+
+// Keys are release directories as the updater wrote them (absolute; older stores: basenames).
+function identityOf(identities: Record<string, Identity>, dir: string): Identity | undefined {
+  return identities[dir] ?? Object.entries(identities).find(([key]) => basename(key) === basename(dir))?.[1];
+}
+
+let client: Promise<string> | undefined;
+
+/** Runtime/version this process runs (not `current`), e.g. `agent/v0.6.9`; reported on hello. */
+export function agentClient(): Promise<string> {
+  return client ??= (async () => {
+    try {
+      const release = await loadedRelease();
+      if (!release) return "agent/unknown";
+      const identities: Record<string, Identity> = JSON.parse(await readFile(join(release.store, "release-identities.json"), "utf8"));
+      const tag = identityOf(identities, release.loaded)?.tag;
+      return typeof tag === "string" && /^[0-9A-Za-z.+-]{1,64}$/u.test(tag) ? `agent/${tag}` : "agent/unknown";
+    } catch {
+      return "agent/unknown";
+    }
+  })();
+}
+
 export async function checkReleaseNotice(notify: (message: string) => void): Promise<void> {
   const shared = globalThis as Record<symbol, unknown>;
-  const pinned = process.env.AGENT_PI_ROOT || process.env.AGENT_JUICE_PI_ROOT;
-  if (!pinned || shared[noticeKey]) return;
+  if (shared[noticeKey]) return;
   try {
-    // The launcher passes the physical package path; /reload does not re-run it.
-    let loaded = await realpath(pinned);
-    while (dirname(loaded) !== loaded && basename(dirname(loaded)) !== "releases") loaded = dirname(loaded);
-    if (basename(dirname(loaded)) !== "releases") return;
-    const store = dirname(dirname(loaded));
+    const release = await loadedRelease();
+    if (!release) return;
+    const { loaded, store } = release;
     const current = await realpath(join(store, "current"));
     if (loaded === current || dirname(current) !== dirname(loaded)) return;
     const identities: Record<string, Identity> = JSON.parse(await readFile(join(store, "release-identities.json"), "utf8"));

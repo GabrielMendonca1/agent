@@ -1,5 +1,9 @@
 # Native Windows bootstrap. No profile or permanent PATH changes.
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 renders download/extract progress even when hidden, which can push the
+# unattended app install past its timeout, and its .NET default may still exclude TLS 1.2.
+$ProgressPreference = 'SilentlyContinue'
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 $version = 'v24.22.3'
 # https://nodejs.org/dist/v24.22.3/SHASUMS256.txt; see lib/portable-node.mjs.
 $sha = 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
