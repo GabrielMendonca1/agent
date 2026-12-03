@@ -147,6 +147,8 @@ export type InboxDeps = {
   onParked?: (item: CoreItem, reason: string) => void;
   itemAuthority?: ResolveItemAuthority;
   canDeliver?: () => boolean;
+  /** Cheap pre-check: may this item steer a running turn? followUp verifies the authority again. */
+  steerable?: (item: CoreItem) => boolean;
   /** Empresa do Megamind quando não é a padrão: vai na primeira linha do bloco. */
   megamind?: () => string | undefined;
 };
@@ -427,16 +429,17 @@ export class Inbox {
   }
 
   private async queueFollowUps(idle: boolean): Promise<void> {
-    if (!idle || this.polling || this.delivering || this.queue.some(entry => entry.awaitingInsertion)) return;
+    // While a turn runs only items the owner sent may go in, as steering.
+    if ((!idle && !this.deps.steerable) || this.polling || this.delivering || this.queue.some(entry => entry.awaitingInsertion)) return;
     const now = (this.deps.now ?? Date.now)();
-    let entries = this.queue.filter((entry) => (entry.retryAt ?? 0) <= now);
+    let entries = this.queue.filter((entry) => (entry.retryAt ?? 0) <= now && (idle || this.deps.steerable!(entry.item)));
     if (entries.some(entry => entry.item.version !== undefined)) entries = entries.slice(0, 1);
     if (!entries.length) return;
     const controller = new AbortController();
     const attempt = this.delivering = { entry: entries[0]!, entries, controller };
     const items = entries.map((entry) => entry.item);
     try {
-      if (this.deps.canDeliver?.() === false) return;
+      if (idle && this.deps.canDeliver?.() === false) return;
       await this.deps.followUp!(items, items.map(insertionMarker), controller.signal, () => {
         // Reserve at enqueue, not during downloads or authority verification.
         const deadline = (this.deps.now ?? Date.now)() + INSERTION_DEADLINE_MS;

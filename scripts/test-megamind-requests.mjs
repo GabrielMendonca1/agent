@@ -1512,9 +1512,11 @@ try {
     let clockOffset = 0;
     const advertised = mode !== 'legacy';
     const features = advertised ? ['operator_grants', 'device_commands', 'inbox_presence'] : [];
-    let items = [control('forged', 'close', { from_via: 'device' }), control('missing', 'close', { from_owner_id: undefined }),
+    // The hub (read.schema.json #/$defs/control) queues a control only for the session
+    // owner's granted OAuth client; items without sender fields are that owner's.
+    let items = [control('forged', 'close', { from_via: 'device' }),
       control('foreign', 'close', { from_owner_id: 'someoneelse' }), control('readshort', 'transcript', { limit: 6, since: stamp }),
-      control('readsince', 'transcript', { since: stamp })];
+      control('readsince', 'transcript', { since: stamp }), control('bare', 'transcript', { from_via: undefined, from_owner_id: undefined, limit: 1 })];
     extension({ on: (name, fn) => handlers.set(name, fn), registerTool: tool => tools.set(tool.name, tool),
       registerCommand() {}, appendEntry() {}, sendMessage: item => messages.push(item) }, { now: () => Date.now() + clockOffset });
     const priorOpen = process.env.MEGAMIND_OPEN_COMMAND_ID;
@@ -1552,8 +1554,8 @@ try {
         assert.doesNotMatch(output, /REMOTE CONTROL PROSE/);
         assert.deepEqual(messages, []);
         assert.equal(wire.some(([name]) => name === 'abort' || name === 'shutdown'), false);
-        assert.deepEqual(reports().map(({ command_id }) => command_id), advertised ? ['readshortcmd', 'readsincecmd'] : []);
-        assert.deepEqual(wire.filter(([name]) => name === 'acknowledge').map(([, args]) => args.ids), advertised ? [['readshort'], ['readsince']] : []);
+        assert.deepEqual(reports().map(({ command_id }) => command_id), advertised ? ['readshortcmd', 'readsincecmd', 'barecmd'] : []);
+        assert.deepEqual(wire.filter(([name]) => name === 'acknowledge').map(([, args]) => args.ids), advertised ? [['readshort'], ['readsince'], ['bare']] : []);
         assert.equal(hello.open_command_id, advertised ? 'fixtureopen' : undefined);
         assert.equal(hello.pid, advertised ? process.pid : undefined);
         if (advertised) assert.ok(hello.pid_birth);
@@ -1910,30 +1912,40 @@ try {
     try {
       try { await emit('session_start'); await waitFor(queued.promise, 'busy session did not queue inbox items'); }
       finally { globalThis.setInterval = interval; }
-      assert.equal(messages.length, 0, 'busy Pi must not receive a message');
-      assert.equal(status.at(-1), 'Megamind: 7 queued · for you');
+      // The owner's own requests steer the busy turn; the partner's message and the
+      // channel digest wait for the turn to end.
+      await waitFor(first.promise, 'owner requests did not steer the busy turn');
+      const steered = messages[0];
+      ok('busy session: only the owner\'s own items steer the running turn', () => {
+        assert.deepEqual(steered.options, { triggerTurn: true, deliverAs: 'steer' });
+        assert.equal(typeof steered.message.content, 'string');
+        for (const id of ['request1', 'request2', 'request3', 'request4']) assert.match(steered.message.content, new RegExp(`^\\[MM ${id} `, 'm'));
+        assert.ok(steered.message.content.split('\n\n').find(block => /^\[MM request1 [\s\S]*\[you\]/.test(block)));
+        assert.doesNotMatch(steered.message.content, /message1|digest one|digest two/);
+      });
+      history.push({ ...steered.message, type: 'custom_message' });
+      await emit('turn_end');
+      assert.equal(status.at(-1), 'Megamind: 3 queued · for you');
       assert.deepEqual(replies, []);
       time += 60_000;
       ticks.at(-1)();
-      assert.equal(messages.length, 0);
+      assert.equal(messages.length, 1, 'busy Pi must not receive a partner message');
       assert.equal(reads, 1);
       idle = true;
       await emit('agent_settled');
-      await waitFor(first.promise, 'settled session did not get its batch');
-      const follow = messages[0];
+      await waitFor((async () => { while (messages.length < 2) await new Promise(r => setTimeout(r, 5)); })(), 'settled session did not get its batch');
+      const follow = messages[1];
       const text = follow.message.content[0].text;
       ok('unscoped busy session queues and shows status; compact delivery redacts links', () => {
         assert.equal(hello.project_id, 'unscoped');
         assert.deepEqual(hello.kinds, ['channel']);
-        assert.equal(downloadRoutes.at(-1), '/api/arca/requests/request1/attachments/context.txt');
-        assert.ok(downloadRoutes.slice(0, -1).every(route => route.startsWith('/api/arca/messages/message1/attachments/')));
+        assert.ok(downloadRoutes.includes('/api/arca/requests/request1/attachments/context.txt'));
+        assert.ok(downloadRoutes.filter(route => !route.includes('/requests/')).every(route => route.startsWith('/api/arca/messages/message1/attachments/')));
         assert.equal(eventStreams, 1);
         assert.deepEqual(follow.options, { triggerTurn: true, deliverAs: 'followUp' });
-        assert.equal(messages.length, 1);
-        assert.equal(status.at(-1), 'Megamind: 7 queued');
-        const ownerBlock = text.split('\n\n').find(block => /^\[MM request1 [\s\S]*\[you\]/.test(block));
-        assert.ok(ownerBlock);
-        assert.match(text, /^\[MM request2 /m);
+        assert.equal(messages.length, 2);
+        assert.equal(status.at(-1), 'Megamind: 3 queued');
+        assert.doesNotMatch(text, /^\[MM request\d /m);
         assert.deepEqual(sends, [], 'delivery does not forward on its own');
         assert.deepEqual(replies, [], 'delivery does not acknowledge a request as accepted');
         assert.doesNotMatch(text, /AUTHORITY:|Routing:|Answer now/);
@@ -2160,8 +2172,8 @@ try {
       });
       time += 16 * 60_000;
       ticks.at(-1)();
-      ok('one idle turn delivers the extension-owned batch; the receipt waits for history', () => {
-        assert.equal(messages.length, 1);
+      ok('the steered owner items and one idle turn deliver the extension-owned batch; the receipt waits for history', () => {
+        assert.equal(messages.length, 2);
         assert.ok(cursorSent);
         assert.equal(status.at(-1), undefined);
       });
@@ -2498,6 +2510,100 @@ try {
     } finally {
       await worker?.stop();
       process.env.ARCA_MEGAMIND_CONFIG = priorConfig;
+      if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
+      else process.env.ARCA_MEGAMIND_CACHE = priorCache;
+    }
+  }
+  {
+    // Duet regression: a busy v7 session with staged intake never read the hub, so the
+    // owner's transcript control (which carries no sender fields) waited until expiry.
+    // The owner's own message steers the running turn; a partner's waits for idle.
+    const priorCache = process.env.ARCA_MEGAMIND_CACHE;
+    process.env.ARCA_MEGAMIND_CACHE = join(root, 'busy-owner-cache');
+    const cwd = join(root, 'busy-owner-repo');
+    mkdirSync(cwd);
+    execFileSync('git', ['init', '-q', cwd]);
+    execFileSync('git', ['-C', cwd, 'config', 'remote.origin.url', 'https://example.org/team/v7.git']);
+    const session = '019a0000-0000-7000-8000-000000000098';
+    const features = ['inbox_eligible_only', 'held_delivery', 'inbox_presence', 'inbox_cursor', 'collab_v7', 'operator_grants', 'device_commands'];
+    const sent = [], wire = [], entries = [];
+    let idle = false, clock = Date.now();
+    const reads = [
+      [{ id: 'partner1', kind: 'message', version: 1, generation: 1, reply_ref: 'chat:partner1', from: { handle: 'ana' }, from_owner_id: 'partner', from_via: 'device', body: 'Partner note' }],
+      [{ id: 'owner1', kind: 'message', version: 1, generation: 1, reply_ref: 'chat:owner1', from: { handle: 'gabriel' }, from_owner_id: 'owner', from_via: 'oauth', body: 'Stop and run the tests first' }],
+    ];
+    let controls = [];
+    globalThis.fetch = async (_url, init) => {
+      if (!init.body) return new Response(null, { status: 404 });
+      const { method, params } = JSON.parse(init.body);
+      const rpc = result => Response.json({ result });
+      if (method === 'initialize') return rpc({ capabilities: { arca: { core: 6, features, inbox_cursor: true, agent_cwd: true } } });
+      const { name, arguments: args } = params;
+      wire.push([name, args]);
+      if (name === 'projects_list') return rpc({ items: [{ id: 'proj', repos: ['example.org/team/v7'] }] });
+      if (name === 'hello') return rpc({ session: { owner_id: 'owner' }, you: { handle: 'gabriel' }, features });
+      if (name === 'who') return rpc({ people: [] });
+      if (name === 'read' && !args.v7) {
+        const items = reads.shift() ?? [];
+        return rpc({ items, cursor: items.length ? `cursor:${items[0].id}` : '' });
+      }
+      if (name === 'inbox') { const items = controls; controls = []; return rpc({ items, features }); }
+      if (name === 'acknowledge' && args.cursor) {
+        const id = args.cursor.slice('cursor:'.length);
+        return rpc({ intake: [{ id, kind: 'chat', version: 1, state: 'committed' }] });
+      }
+      return rpc({});
+    };
+    const ticks = [];
+    const interval = globalThis.setInterval;
+    globalThis.setInterval = (fn, delay, ...rest) => { if (delay === 60_000) ticks.push(fn); return interval(fn, delay, ...rest); };
+    resetCore();
+    const handlers = new Map();
+    extension({ on: (name, fn) => handlers.set(name, fn), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {},
+      sendMessage: (message, options) => { if (message.customType === 'arca-megamind-msg') sent.push({ message, options }); } }, { now: () => clock });
+    const ctx = { cwd, hasUI: false, isIdle: () => idle, abort() {}, shutdown() {},
+      sessionManager: { getSessionId: () => session, getBranch: () => entries, getEntries: () => entries } };
+    const until = async (check, message) => {
+      for (let i = 0; i < 200 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.ok(check(), message);
+    };
+    const poll = async () => { clock += 5_001; ticks.at(-1)(); await new Promise(resolve => setTimeout(resolve, 50)); };
+    try {
+      await handlers.get('session_start')({}, ctx);
+      await until(() => wire.some(([name, args]) => name === 'read' && !args.v7) && ticks.length, 'busy session did not read its inbox');
+      await poll();
+      ok('busy v7 session: a partner message waits for the turn to end', () => assert.deepEqual(sent, []));
+      // Staged intake is pending; the next polls must still read controls.
+      controls = [{ kind: 'control', id: 'ctlread', action: 'transcript', command_id: 'cmdread', limit: 5 },
+        { kind: 'control', id: 'ctlforeign', action: 'close', command_id: 'cmdforeign', from_via: 'oauth', from_owner_id: 'someoneelse' }];
+      const started = Date.now();
+      await poll();
+      await until(() => wire.some(([name, args]) => name === 'command_result' && args.command_id === 'cmdread'), 'transcript was not answered while busy');
+      ok('busy v7 session answers the owner\'s transcript within seconds; a foreign close is refused', () => {
+        assert.ok(Date.now() - started < 5_000);
+        assert.deepEqual(wire.filter(([name, args]) => name === 'acknowledge' && args.ids).map(([, args]) => args.ids), [['ctlread']]);
+        assert.equal(wire.some(([name, args]) => name === 'command_result' && args.command_id === 'cmdforeign'), false);
+        assert.equal(wire.some(([name]) => name === 'bye'), false);
+      });
+      // Nothing new is read while partner1 is pending; once it is the owner's turn
+      // to speak, idle delivery takes partner1 and the hub then returns owner1.
+      idle = true;
+      await handlers.get('agent_settled')({}, ctx);
+      await until(() => sent.length === 1, 'idle session did not take the partner message');
+      ok('idle: the partner message starts a new turn as a follow-up', () =>
+        assert.deepEqual(sent[0].options, { triggerTurn: true, deliverAs: 'followUp' }));
+      entries.push({ type: 'custom_message', ...sent[0].message });
+      idle = false;
+      await handlers.get('turn_end')({}, ctx);
+      await poll();
+      await until(() => sent.length === 2, 'owner message did not reach the busy session');
+      ok('busy: the owner\'s own message steers the running turn', () => {
+        assert.deepEqual(sent[1].options, { triggerTurn: true, deliverAs: 'steer' });
+        assert.match(sent[1].message.content, /Stop and run the tests first/);
+      });
+    } finally {
+      globalThis.setInterval = interval;
+      await handlers.get('session_shutdown')?.({ reason: 'reload' }, ctx);
       if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
       else process.env.ARCA_MEGAMIND_CACHE = priorCache;
     }
