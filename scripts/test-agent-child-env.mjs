@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Comandos do usuário/agente (bash, codemode) não herdam o preload do Agent nem a curadoria de skills. */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -125,6 +125,29 @@ try {
   assert.deepEqual(settings.getExtensionPaths(), [join(releases, idA, 'agent/extensions/todos.ts')]);
   assert.deepEqual(settings.getSkillPaths(), [], 'skill ausente no artefato fixado sai');
   console.log('ok settings do Pi real ficam no artefato fixado');
+
+  // Link do app (~/.agents/skills/x -> <store>/skills/x) que o deploy moveu para outro artefato:
+  // o Pi real acusa colisão entre gêmeos; o preload a esconde só nesse caso.
+  const { installSkillTwinFilter } = await import('../agent/core/artifact-pin.mjs');
+  const { loadSkills } = await import(pathToFileURL(join(piRoot, 'dist/core/skills.js')).href);
+  const { DefaultResourceLoader } = await import(pathToFileURL(join(piRoot, 'dist/core/resource-loader.js')).href);
+  assert.equal(typeof DefaultResourceLoader?.prototype?.getSkills, 'function', 'DefaultResourceLoader.getSkills sumiu do Pi');
+  const skillMd = (name) => `---\nname: ${name}\ndescription: ${name} skill.\n---\nbody\n`;
+  for (const id of [idA, idB]) for (const name of ['twin', 'mine']) {
+    mkdirSync(join(releases, id, 'agent/skills/standard', name), { recursive: true });
+    writeFileSync(join(releases, id, 'agent/skills/standard', name, 'SKILL.md'), skillMd(name));
+  }
+  const links = join(root, 'links');
+  mkdirSync(join(links, 'mine'), { recursive: true });
+  writeFileSync(join(links, 'mine/SKILL.md'), skillMd('mine'));
+  symlinkSync(join(releases, idB, 'agent/skills/standard/twin'), join(links, 'twin'));
+  const loaded = loadSkills({ cwd: root, agentDir: join(root, 'agent'), skillPaths: [join(releases, idA, 'agent/skills/standard'), links], includeDefaults: false });
+  const names = (diagnostics) => diagnostics.filter((d) => d.type === 'collision').map((d) => d.collision.name).sort();
+  assert.deepEqual(names(loaded.diagnostics), ['mine', 'twin'], 'Pi real deixou de acusar a colisão');
+  class Loader { getSkills() { return loaded; } }
+  assert.equal(installSkillTwinFilter(Loader, pin), true);
+  assert.deepEqual(names(new Loader().getSkills().diagnostics), ['mine'], 'só a colisão entre artefatos some');
+  console.log('ok colisão de skill entre artefatos gêmeos some; colisão real fica');
 } finally {
   for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
   Object.assign(process.env, saved);

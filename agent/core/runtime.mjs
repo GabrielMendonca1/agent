@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { artifactPin, installSettingsPin } from './artifact-pin.mjs';
+import { artifactPin, installSettingsPin, installSkillTwinFilter } from './artifact-pin.mjs';
 import { runtimeEnabled } from './client.mjs';
 import { CALL_KIND } from './cache-policy.mjs';
 import { installSkillPolicy, restoreSkillPolicyEnvironment } from './skill-policy.mjs';
@@ -53,6 +53,8 @@ if (runtimeEnabled()) {
     process.env.AGENT_ARTIFACT_ROOT = pin.artifactRoot;
     const settingsModule = join(root, 'dist/core/settings-manager.js');
     if (existsSync(settingsModule)) installSettingsPin((await import(pathToFileURL(settingsModule).href)).SettingsManager, pin);
+    const loaderModule = join(root, 'dist/core/resource-loader.js');
+    if (existsSync(loaderModule)) installSkillTwinFilter((await import(pathToFileURL(loaderModule).href)).DefaultResourceLoader, pin);
   }
 } else {
   restoreSkillPolicyEnvironment(process.env);
