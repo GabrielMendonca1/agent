@@ -40,6 +40,7 @@ function identityOf(identities: Record<string, Identity>, dir: string): Identity
 
 let client: Promise<string> | undefined;
 
+// Tag grammar matches the installer's validReleaseTag (scripts/lib/agent-distribution.mjs).
 /** Runtime/version this process runs (not `current`), e.g. `agent/v0.6.9`; reported on hello. */
 export function agentClient(): Promise<string> {
   return client ??= (async () => {
@@ -48,7 +49,7 @@ export function agentClient(): Promise<string> {
       if (!release) return "agent/unknown";
       const identities: Record<string, Identity> = JSON.parse(await readFile(join(release.store, "release-identities.json"), "utf8"));
       const tag = identityOf(identities, release.loaded)?.tag;
-      return typeof tag === "string" && /^[0-9A-Za-z.+-]{1,64}$/u.test(tag) ? `agent/${tag}` : "agent/unknown";
+      return typeof tag === "string" && /^[\w.+-]{1,200}$/u.test(tag) && tag !== "." && tag !== ".." ? `agent/${tag}` : "agent/unknown";
     } catch {
       return "agent/unknown";
     }

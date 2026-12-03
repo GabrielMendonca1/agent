@@ -13,6 +13,7 @@ import {
   gatewayError,
   gatewayScope,
   GatewayCallError,
+  GatewayPreSendError,
   currentAuthContext,
   withGatewayAuth,
   withGatewayCompany,
@@ -384,6 +385,16 @@ export async function requestProject(project_id: string | undefined, signal?: Ab
   return undefined;
 }
 
+/**
+ * The hub answered and refused the payload (4xx, invalid params, or a coded tool
+ * error). Transport failures, 401 and 429 say nothing about the fields sent.
+ */
+function rejectsPayload(error: unknown): boolean {
+  if (!(error instanceof GatewayCallError) || error instanceof GatewayPreSendError) return false;
+  if (error.status !== undefined) return error.status >= 400 && error.status < 500 && error.status !== 401 && error.status !== 429;
+  return error.rpcCode === -32602 || /^(invalid_request|forbidden|not_found|conflict):/u.test(error.message);
+}
+
 /** Núcleo v6: cada chamada é uma tool do servidor, sem tradução. */
 export class CoreV6 implements MegamindCore {
   readonly core = CORE_V6;
@@ -416,9 +427,12 @@ export class CoreV6 implements MegamindCore {
 
   async hello(args: HelloArgs, signal?: AbortSignal): Promise<CoreHello> {
     const { cwd, repo_key, hidden, follow, active_task, ...legacy } = args;
-    const send = async () => {
+    let sentClient = false;
+    const send = async (withClient = true) => {
       const v7 = this.features.has("inbox_eligible_only");
-      const client = this.features.has("agent_client") ? await agentClient() : undefined;
+      // `client` only goes to a hub whose current features advertise it.
+      const client = withClient && this.features.has("agent_client") ? await agentClient() : undefined;
+      sentClient = client !== undefined;
       const base = { ...legacy, ...(client ? { client } : {}), ...(this.features.has("collab_v7") ? { ...(follow ? { follow } : {}), ...(active_task !== undefined ? { active_task } : {}) } : {}), ...(v7 ? { agent_protocol: "v7", ...(repo_key ? { repo_key } : {}) } : {}),
         ...(v7 && hidden === true && this.features.has("hidden_sessions") ? { hidden: true } : {}) };
       const workingDir = cwd?.trim();
@@ -434,15 +448,18 @@ export class CoreV6 implements MegamindCore {
     catch (error) {
       // Never retry an uncertain write. A proven schema rejection can reflect
       // a flag rollback; reinitialize once, and never re-register hidden visibly.
-      if (!(error instanceof GatewayCallError) || !this.features.has("inbox_eligible_only") || !error.validationHint.startsWith("invalid_request")) throw error;
+      // A hub rolled back on the same endpoint rejects `client`: any definite
+      // rejection of a hello that carried it refreshes features and retries without it.
+      const clientRejected = sentClient && rejectsPayload(error);
+      if (!clientRejected && (!(error instanceof GatewayCallError) || !this.features.has("inbox_eligible_only") || !error.validationHint.startsWith("invalid_request"))) throw error;
       const old = [...this.features].sort().join(",");
       const probe = await probeCore(signal);
       const features = probe.features ?? [];
-      if (features.slice().sort().join(",") === old) throw error;
+      if (!clientRejected && features.slice().sort().join(",") === old) throw error;
       this.features.clear();
       for (const feature of features) this.features.add(feature);
       if ((hidden && (!this.features.has("hidden_sessions") || !this.features.has("inbox_eligible_only"))) || (follow && !this.features.has("collab_v7"))) throw error;
-      record = await send();
+      record = await send(!clientRejected);
     }
     await verifyGatewayAuth();
     this.awaitingHello = false;
@@ -634,7 +651,7 @@ export async function resolveCore(signal?: AbortSignal, requireProbe = false, au
       const probe = await probeCore(signal);
       lifetime?.throwIfAborted();
       // The new hub must first complete hello before optional comms are enabled.
-      if (awaitingHello) probe.features = probe.features?.filter(feature => feature === "inbox_eligible_only" || feature === "collab_v7" || feature === "hidden_sessions");
+      if (awaitingHello) probe.features = probe.features?.filter(feature => feature === "inbox_eligible_only" || feature === "collab_v7" || feature === "hidden_sessions" || feature === "agent_client");
       if (probe.core !== undefined && probe.core >= CORE_V6) return bindCore(new CoreV6(probe, awaitingHello), context, lifetime);
       const { CoreV5 } = await import("./core-v5.ts");
       lifetime?.throwIfAborted();

@@ -195,6 +195,49 @@ try {
       assert.deepEqual(seen.find(call => call.name === 'register_agent').arguments, presence);
     } finally { globalThis.fetch = fetchBefore; }
   }
+  {
+    // Hub rolled back on the same endpoint: the cached core still lists agent_client.
+    const session_id = '019a0000-0000-7000-8000-00000000c11e';
+    const presence = { session_id, project_id: 'project', harness: 'pi', label: 'Rollback agent' };
+    const fetchBefore = globalThis.fetch;
+    for (const [label, reject] of [
+      ['tool invalid_request', () => Response.json({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'invalid_request', message: 'unknown field client' } }) }] } })],
+      ['HTTP 400', () => new Response('{}', { status: 400 })],
+      ['invalid params', () => Response.json({ error: { code: -32602, message: 'unknown field client' } })],
+    ]) {
+      const hellos = [];
+      let probes = 0;
+      globalThis.fetch = async (_url, init) => {
+        const { method, params } = JSON.parse(init.body);
+        if (method === 'initialize') { probes++; return Response.json({ result: { capabilities: { arca: { core: 6, features: ['held_delivery'] } } } }); }
+        hellos.push(params.arguments);
+        return Object.hasOwn(params.arguments, 'client') ? reject() : Response.json({ result: { session: { session_id } } });
+      };
+      try {
+        const core = new CoreV6({ features: ['agent_client', 'held_delivery'] });
+        await core.hello(presence);
+        await core.hello(presence); // heartbeat
+        ok(`rollback (${label}): hello refetches features and registers without client; heartbeats omit it`, () => {
+          assert.equal(probes, 1);
+          assert.deepEqual(hellos.map(args => Object.hasOwn(args, 'client')), [true, false, false]);
+          assert.match(hellos[0].client, /^agent\//);
+          assert.equal(core.features.has('agent_client'), false);
+        });
+      } finally { globalThis.fetch = fetchBefore; }
+    }
+    {
+      const hellos = [];
+      globalThis.fetch = async (_url, init) => {
+        const { params } = JSON.parse(init.body);
+        hellos.push(params.arguments);
+        return new Response('{}', { status: 429 });
+      };
+      try {
+        await assert.rejects(new CoreV6({ features: ['agent_client'] }).hello(presence));
+        ok('rate-limited hello with client is not retried', () => assert.equal(hellos.length, 1));
+      } finally { globalThis.fetch = fetchBefore; }
+    }
+  }
   const { ERROR_DETAIL, parseEventFrame } = await jiti.import(join(repo, 'extensions/megamind/gateway.ts'));
   ok('legacy decision events are ignored', () => {
     assert.equal(parseEventFrame('data: {"kind":"decision","id":"legacy123"}'), undefined);

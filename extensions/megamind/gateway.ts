@@ -120,11 +120,14 @@ function debugRemoteError(value: string | undefined, bearer: string): void {
 export class GatewayCallError extends Error {
   readonly rpcCode?: number;
   readonly validationHint: string;
+  /** HTTP status when the gateway answered with a non-2xx response. */
+  readonly status?: number;
 
-  constructor(message: string, rpcCode?: number, validationHint = message) {
+  constructor(message: string, rpcCode?: number, validationHint = message, status?: number) {
     super(message);
     this.rpcCode = rpcCode;
     this.validationHint = validationHint;
+    this.status = status;
   }
 }
 
@@ -133,7 +136,8 @@ export class GatewayPreSendError extends GatewayCallError {}
 
 export function statusError(status: number): GatewayCallError {
   const code = new Map([[400, "invalid_request"], [401, "unauthenticated"], [403, "forbidden"], [404, "not_found"], [409, "conflict"], [429, "rate_limited"]]).get(status);
-  return new GatewayCallError(`${coreErrorMessage(code)} (HTTP ${status})`);
+  const message = `${coreErrorMessage(code)} (HTTP ${status})`;
+  return new GatewayCallError(message, undefined, message, status);
 }
 
 export function safeMessage(error: unknown): string {
