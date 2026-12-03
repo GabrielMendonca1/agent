@@ -428,10 +428,10 @@ export class CoreV6 implements MegamindCore {
   async hello(args: HelloArgs, signal?: AbortSignal): Promise<CoreHello> {
     const { cwd, repo_key, hidden, follow, active_task, ...legacy } = args;
     let sentClient = false;
-    const send = async (withClient = true) => {
+    const send = async () => {
       const v7 = this.features.has("inbox_eligible_only");
       // `client` only goes to a hub whose current features advertise it.
-      const client = withClient && this.features.has("agent_client") ? await agentClient() : undefined;
+      const client = this.features.has("agent_client") ? await agentClient() : undefined;
       sentClient = client !== undefined;
       const base = { ...legacy, ...(client ? { client } : {}), ...(this.features.has("collab_v7") ? { ...(follow ? { follow } : {}), ...(active_task !== undefined ? { active_task } : {}) } : {}), ...(v7 ? { agent_protocol: "v7", ...(repo_key ? { repo_key } : {}) } : {}),
         ...(v7 && hidden === true && this.features.has("hidden_sessions") ? { hidden: true } : {}) };
@@ -448,18 +448,21 @@ export class CoreV6 implements MegamindCore {
     catch (error) {
       // Never retry an uncertain write. A proven schema rejection can reflect
       // a flag rollback; reinitialize once, and never re-register hidden visibly.
-      // A hub rolled back on the same endpoint rejects `client`: any definite
-      // rejection of a hello that carried it refreshes features and retries without it.
-      const clientRejected = sentClient && rejectsPayload(error);
-      if (!clientRejected && (!(error instanceof GatewayCallError) || !this.features.has("inbox_eligible_only") || !error.validationHint.startsWith("invalid_request"))) throw error;
+      // A refusal does not prove nothing was written (the hub may store the
+      // registration before validating other fields): `client` is dropped only
+      // when the refreshed features show a hub that no longer advertises it.
+      const refused = sentClient && rejectsPayload(error);
+      const schemaRollback = error instanceof GatewayCallError && this.features.has("inbox_eligible_only") && error.validationHint.startsWith("invalid_request");
+      if (!refused && !schemaRollback) throw error;
       const old = [...this.features].sort().join(",");
       const probe = await probeCore(signal);
       const features = probe.features ?? [];
-      if (!clientRejected && features.slice().sort().join(",") === old) throw error;
+      const clientWithdrawn = refused && !features.includes("agent_client");
+      if (!clientWithdrawn && (!schemaRollback || features.slice().sort().join(",") === old)) throw error;
       this.features.clear();
       for (const feature of features) this.features.add(feature);
       if ((hidden && (!this.features.has("hidden_sessions") || !this.features.has("inbox_eligible_only"))) || (follow && !this.features.has("collab_v7"))) throw error;
-      record = await send(!clientRejected);
+      record = await send();
     }
     await verifyGatewayAuth();
     this.awaitingHello = false;

@@ -226,6 +226,26 @@ try {
       } finally { globalThis.fetch = fetchBefore; }
     }
     {
+      // Same refusal from a hub that still advertises agent_client: no stripped retry.
+      const hellos = [];
+      let probes = 0;
+      globalThis.fetch = async (_url, init) => {
+        const { method, params } = JSON.parse(init.body);
+        if (method === 'initialize') { probes++; return Response.json({ result: { capabilities: { arca: { core: 6, features: ['agent_client'] } } } }); }
+        hellos.push(params.arguments);
+        return new Response('{}', { status: 400 });
+      };
+      try {
+        const core = new CoreV6({ features: ['agent_client'] });
+        await assert.rejects(core.hello(presence));
+        await assert.rejects(core.hello(presence));
+        ok('refusal while agent_client is still advertised keeps client and is not retried', () => {
+          assert.equal(probes, 2);
+          assert.deepEqual(hellos.map(args => Object.hasOwn(args, 'client')), [true, true]);
+        });
+      } finally { globalThis.fetch = fetchBefore; }
+    }
+    {
       const hellos = [];
       globalThis.fetch = async (_url, init) => {
         const { params } = JSON.parse(init.body);
