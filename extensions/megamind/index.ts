@@ -79,6 +79,7 @@ import {
   sendOnServer,
   type SendResult,
   registerMegamindTools,
+  alignMegamindTools,
   shortId,
   type Presence,
 } from "./tools.ts";
@@ -1123,6 +1124,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
             throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
           }
           v7Inbox = engine.features?.has("inbox_eligible_only") === true;
+          alignMegamindTools(pi, engine.features);
           const owner = text(resultRecord(hello.session)?.owner_id);
           if (canUpdateProof()) {
             const reconnect = reconnectingAuth;

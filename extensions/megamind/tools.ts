@@ -352,6 +352,23 @@ function compactRenderers(render: RenderModule | undefined, name: string): Recor
 }
 
 const DIRECT_TOOLS = new Set(["megamind_who", "megamind_send", "megamind_read", "megamind_task", "megamind_follow", "megamind_fetch"]);
+const BOARD_TOOLS = ["megamind_task", "megamind_follow"];
+const REQUEST_TOOLS = ["megamind_ask", "megamind_reply"];
+
+/**
+ * Declare the tools the connected hub can serve. Without `collab_v7` the board
+ * tools only answer `unsupported_feature`, so a model that sees them (direct)
+ * instead of the deferred request tools opens and finishes nothing. Swap them
+ * for `megamind_ask`/`megamind_reply`; a `collab_v7` hub gets the board back.
+ */
+export function alignMegamindTools(pi: Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "getAllTools">, features: ReadonlySet<string> | undefined): void {
+  if (!features || typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") return;
+  const registered = new Set((pi.getAllTools?.() ?? []).map(tool => tool.name));
+  const active = pi.getActiveTools();
+  const [drop, add] = features.has("collab_v7") ? [[], BOARD_TOOLS] : [BOARD_TOOLS, REQUEST_TOOLS];
+  const next = [...active.filter(name => !drop.includes(name)), ...add.filter(name => registered.has(name) && !active.includes(name))];
+  if (next.length !== active.length || next.some((name, i) => name !== active[i])) pi.setActiveTools(next);
+}
 
 export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
   const compact = (name: string) => compactRenderers(deps.render, name);

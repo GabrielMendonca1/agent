@@ -92,7 +92,8 @@ export function formatInboxItem(item: CoreItem, project?: string, room?: string,
   const address = safeInline(item.to ?? project ?? room, 128) || "inbox";
   const header = `[MM ${safeInline(item.id, 64)} ${author} → ${address} ref=${ref}]`;
   return [header, "[megamind]", item.repo ? `repo: ${safeInline(item.repo, 160)}` : "",
-    item.kind === "ask" || item.kind === "reply" ? `${item.kind === "ask" ? "task" : "reply"}${item.ask?.title ? `: ${safeInline(item.ask.title, 120)}` : ""}` : "",
+    // A reply without its status reads the same for accepted, done and failed.
+    item.kind === "ask" || item.kind === "reply" ? `${item.kind === "ask" ? "task" : `reply${item.ask?.status ? ` (${safeInline(item.ask.status, 32)})` : ""}`}${item.ask?.title ? `: ${safeInline(item.ask.title, 120)}` : ""}` : "",
     ...(projected.length ? projected : item.body_placeholder ? [] : [`[${authority === "owner" ? "you" : authority}] ${safeBody(displayed)}`]),
     item.result ? `[${history ? "data" : trust?.(item, "result") ?? "data"}] ${safeBody(item.result)}` : "",
     "[/megamind]", attachmentLine(item)].filter(Boolean).join("\n");
@@ -166,13 +167,18 @@ const MAX_DELIVERY_ATTEMPTS = 5;
 const DELIVERY_TIMEOUT_MS = 45_000;
 const DELIVERY_RETRY_MS = [10_000, 20_000, 40_000, 60_000] as const;
 
-function keyOf(item: CoreItem): string {
+function baseKey(item: CoreItem): string {
   return `${item.kind}:${item.id}${item.version === undefined ? "" : `:${item.version}`}`;
 }
 
+// Uma atualização de status é outro item, mesmo quando o id do pedido é o mesmo:
+// sem versão, `accepted` e depois `done` não podem colidir na deduplicação.
+function keyOf(item: CoreItem): string {
+  return `${baseKey(item)}${item.version === undefined && item.ask?.status ? `:${item.ask.status}` : ""}`;
+}
+
 function insertionMarker(item: CoreItem): string {
-  // Uma atualização de status é outro item, mesmo quando o id do pedido é o mesmo.
-  return `${keyOf(item)}:${item.ask?.status ?? ""}`;
+  return `${baseKey(item)}:${item.ask?.status ?? ""}`;
 }
 
 /** Fila local da caixa: lê, entrega quando ocioso e confirma depois de entregar. */

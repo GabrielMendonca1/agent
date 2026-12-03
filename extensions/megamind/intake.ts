@@ -21,7 +21,9 @@ export function intakeRoot(platform = process.platform, env = process.env, home 
 
 type JournalRuntime = { platform?: NodeJS.Platform; rename?: typeof rename };
 type Stage = { session: string; cursor: string; items: CoreItem[] };
-export const deliveryKey = (item: CoreItem) => `${item.wireKind ?? item.kind}:${item.id}:${item.version ?? 0}`;
+// Unfenced items (a request update to the asking session) carry no version: the
+// hub delivers each status of the same request once, so the status keys them.
+export const deliveryKey = (item: CoreItem) => `${item.wireKind ?? item.kind}:${item.id}:${item.version ?? 0}${item.version === undefined && item.ask?.status ? `:${item.ask.status}` : ""}`;
 
 /** Private write-ahead journal. The server serializes commit against transfer;
  * the local session branch is the durable enqueue receipt. */

@@ -2567,7 +2567,7 @@ try {
       });
       ok('a parked v7 item is recorded as consumed with its reason', () => {
         const dropped = entries.filter(entry => entry.customType === 'megamind-intake-dropped').map(entry => [entry.data.intakeKeys[0], entry.data.reason.split(':')[0]]);
-        assert.deepEqual(dropped, [['reply:askmirror:0', 'ask_user'], ['chat:stuck:1', 'parked']]);
+        assert.deepEqual(dropped, [['reply:askmirror:0:done', 'ask_user'], ['chat:stuck:1', 'parked']]);
       });
       registry.delete('askmirror'); // restart loses the in-memory ask_user registry
       worker = await launch();
@@ -2579,6 +2579,36 @@ try {
       if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
       else process.env.ARCA_MEGAMIND_CACHE = priorCache;
     }
+  }
+
+  {
+    // A hub without collab_v7 (fresh directory hub) must not leave the board tools as
+    // the only declared way to open or finish work: they answer unsupported_feature.
+    const { alignMegamindTools } = await jiti.import(join(repo, 'extensions/megamind/tools.ts'));
+    const all = ['read', 'megamind_who', 'megamind_send', 'megamind_task', 'megamind_follow', 'megamind_ask', 'megamind_reply'];
+    let active = ['read', 'megamind_who', 'megamind_send', 'megamind_task', 'megamind_follow'];
+    const pi = { getAllTools: () => all.map(name => ({ name })), getActiveTools: () => active, setActiveTools: next => { active = next; } };
+    alignMegamindTools(pi, new Set(['inbox_eligible_only']));
+    ok('without collab_v7 the request tools replace the board tools', () =>
+      assert.deepEqual(active, ['read', 'megamind_who', 'megamind_send', 'megamind_ask', 'megamind_reply']));
+    alignMegamindTools(pi, new Set(['inbox_eligible_only', 'collab_v7']));
+    ok('a collab_v7 hub gets the board tools back', () =>
+      assert.deepEqual(active, ['read', 'megamind_who', 'megamind_send', 'megamind_ask', 'megamind_reply', 'megamind_task', 'megamind_follow']));
+    alignMegamindTools(pi, undefined);
+    ok('unknown features leave the tool set alone', () => assert.equal(active.length, 7));
+  }
+
+  {
+    // The asking session gets one unfenced item per status of the same request.
+    const { deliveryKey } = await jiti.import(join(repo, 'extensions/megamind/intake.ts'));
+    const update = status => ({ id: 'req1', kind: 'reply', from: { kind: 'agent' }, ask: { title: 'T', status } });
+    ok('accepted and done updates of one request are distinct deliveries', () =>
+      assert.notEqual(deliveryKey(update('accepted')), deliveryKey(update('done'))));
+    const { formatInboxItem } = await jiti.import(join(repo, 'extensions/megamind/messaging.ts'));
+    ok('the asking session reads which status the reply carries', () =>
+      assert.match(formatInboxItem({ ...update('done'), body: 'sha' }), /\nreply \(done\): T\n/u));
+    ok('fenced items keep their versioned key', () =>
+      assert.equal(deliveryKey({ ...update('done'), version: 3, wireKind: 'request_update' }), 'request_update:req1:3'));
   }
 
 } finally {
