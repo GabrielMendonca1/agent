@@ -3015,14 +3015,15 @@ try {
     const plan = { plan_id: 'plan1', generated_at: '2026-12-04T20:00:00Z', partial: false, companies: [{ slug: 'arca', name: 'ARCA', base: '/Users/x/ARCA',
       matched: [{ project_id: 'formas-ufba', folder: '/Users/x/ARCA/clientes/formas-ufba', repo_key: 'github.com/arca/formas-ufba', by: 'remote', alternatives: [] },
         { project_id: 'site-x', folder: '/Users/x/code/site-x', repo_key: 'github.com/arca/site-x', by: 'name', alternatives: [] }],
-      layout: { spread: true, parents: ['/Users/x/ARCA/clientes', '/Users/x/code'], choices: ['keep', 'organize'], organize_target: '/Users/x/ARCA', moves: [{ from: '/Users/x/code/site-x', to: '/Users/x/ARCA/site-x' }] },
+      layout: { spread: true, parents: ['/Users/x/ARCA/clientes', '/Users/x/code'], choices: ['keep', 'organize'], organize_target: '/Users/x/ARCA', moves: [{ from: '/Users/x/code/site-x', to: '/Users/x/ARCA/site-x' }, { from: 'D:\\code\\busy', to: '/Users/x/ARCA/busy', movable: false, reason: 'cross_volume' }] },
       missing: [{ project_id: 'radar', title: 'Radar', clone_url: 'https://github.com/arca/radar', target: '/Users/x/ARCA/radar' }],
       conflicts: [{ folder: '/Users/x/shared', projects: ['arca/x', 'omni/y'] }] }] };
     const fakeFetch = async (url, init) => {
       calls.push({ url: String(url), method: init.method, auth: new Headers(init.headers).get('authorization'), body: init.body ? JSON.parse(init.body) : undefined });
       if (String(url).includes('/v1/onboard/plan')) return Response.json(plan);
       if (applyError) return Response.json(applyError, { status: 409 });
-      return Response.json({ plan_id: 'plan1', mapped: ['formas-ufba'], moved: [], cloned: [] });
+      if (String(url).endsWith('/v1/onboard/undo')) return Response.json({ moved: [{ from: '/Users/x/ARCA/site-x', to: '/Users/x/code/site-x' }] });
+      return Response.json({ applied: ['formas-ufba'], moved: [{ from: '/Users/x/code/site-x', to: '/Users/x/ARCA/site-x' }], cloned: [], failed: [{ project_id: 'radar', error: 'clone_failed: auth' }] });
     };
     const tools = new Map();
     registerOnboardTool({ registerTool: tool => tools.set(tool.name, tool) }, { origin: () => ({ kind: turn }), userApproved: () => approved, company: () => undefined, fetch: fakeFetch, env: { MEGAMIND_HOME: mmHome } });
@@ -3039,6 +3040,8 @@ try {
       assert.match(shown, /\/Users\/x\/code\/site-x → \/Users\/x\/ARCA\/site-x/);
       assert.match(shown, /radar ← https:\/\/github\.com\/arca\/radar → \/Users\/x\/ARCA\/radar/);
       assert.match(shown, /\/Users\/x\/shared: arca\/x, omni\/y/);
+      assert.match(shown, /warning: D:\\code\\busy stays where it is \(cross_volume\)/);
+      assert.doesNotMatch(shown, /busy →/);
       assert.match(shown, /Next: show this plan to the user and ask once with ask_user/);
     });
     const apply = { action: 'apply', plan_id: 'plan1', accept: ['formas-ufba'], layout: { arca: 'organize' }, clone: ['radar'] };
@@ -3056,7 +3059,12 @@ try {
     const done = await onboard(apply);
     ok('§8 an approved apply posts exactly plan_id, accept, layout and clone to mm', () => {
       assert.deepEqual(calls.at(-1), { url: 'http://127.0.0.1:54214/v1/onboard/apply', method: 'POST', auth: 'Bearer fixture-mm-token', body: { plan_id: 'plan1', accept: ['formas-ufba'], layout: { arca: 'organize' }, clone: ['radar'] } });
-      assert.match(done, /^Applied plan plan1\./);
+      assert.match(done, /^Applied plan plan1\.\nMapped: formas-ufba\nMoved: \/Users\/x\/code\/site-x → \/Users\/x\/ARCA\/site-x\nCloned: none\nFailed: radar \(clone_failed: auth\)/);
+    });
+    const undone = await onboard({ action: 'undo', plan_id: 'plan1' });
+    ok('§8 undo reverses an applied plan\'s moves through mm', () => {
+      assert.deepEqual(calls.at(-1).body, { plan_id: 'plan1' });
+      assert.match(undone, /^Undid plan plan1: \/Users\/x\/ARCA\/site-x → \/Users\/x\/code\/site-x\./);
     });
   }
 

@@ -69,12 +69,14 @@ export function describePlan(plan: Plan): string {
     lines.push("", `Company ${s(company.name, 80) || s(company.slug, 64)} (${s(company.slug, 64)})${text(company.base) ? ` · base ${s(company.base, 300)}` : ""}`);
     const matched = list(company.matched);
     if (matched.length) lines.push(`Map (${matched.length}):`, ...matched.map(row =>
-      `  ${s(row.project_id, 64)} → ${s(row.folder, 300)}${row.by === "name" ? " [by name only: check it]" : ""}${list(row.alternatives).length || (Array.isArray(row.alternatives) && row.alternatives.length) ? ` (other clones: ${(row.alternatives as unknown[]).map(a => s(object(a) ? a.folder : a, 300)).join(", ")})` : ""}`));
+      `  ${s(row.project_id, 64)} → ${s(row.folder, 300)}${row.by === "name" ? " [by name only: check it]" : row.by === "already_mapped" ? " [already mapped]" : ""}${list(row.alternatives).length || (Array.isArray(row.alternatives) && row.alternatives.length) ? ` (other clones: ${(row.alternatives as unknown[]).map(a => s(object(a) ? a.folder : a, 300)).join(", ")})` : ""}`));
     const layout = object(company.layout) ? company.layout : undefined;
     if (layout?.spread === true) {
-      const moves = list(layout.moves);
-      lines.push(`Layout: spread across ${list(layout.parents).length || (Array.isArray(layout.parents) ? layout.parents.length : 0)} folders. keep maps in place; organize moves (only these):`,
-        ...(moves.length ? moves.map(move => `  ${s(move.from, 300)} → ${s(move.to, 300)}`) : ["  (no moves)"]));
+      // A move mm cannot make (folder in use, another volume) is a warning, never a from → to to apply.
+      const moves = list(layout.moves), movable = moves.filter(move => move.movable !== false), stuck = moves.filter(move => move.movable === false);
+      lines.push(`Layout: spread across ${Array.isArray(layout.parents) ? layout.parents.length : 0} folders. keep maps in place; organize moves (only these):`,
+        ...(movable.length ? movable.map(move => `  ${s(move.from, 300)} → ${s(move.to, 300)}`) : ["  (no moves)"]),
+        ...stuck.map(move => `  warning: ${s(move.from, 300)} stays where it is (${s(move.reason, 64) || "not movable"})`));
     }
     const missing = list(company.missing);
     if (missing.length) lines.push(`Not cloned here (${missing.length}; clone is opt-in per project):`, ...missing.map(row => `  ${s(row.project_id, 64)} ← ${s(row.clone_url, 300)} → ${s(row.target, 300)}`));
@@ -114,9 +116,9 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
   pi.registerTool({
     name: "megamind_onboard",
     label: "Megamind Onboard",
-    description: "Map this machine's clones to the company projects. action plan (default): mm scans and returns one plan per company (maps, folder moves for organize, missing clones, conflicts); show it to the user. action apply: after the user approves it with one ask_user, apply that plan_id (accept: project ids to map, layout: {slug: keep|organize}, clone: project ids to clone). Never scan disks or ask for folders yourself.",
+    description: "Map this machine's clones to the company projects. action plan (default): mm scans and returns one plan per company (maps, folder moves for organize, missing clones, conflicts); show it to the user. action apply: after the user approves it with one ask_user, apply that plan_id (accept: project ids to map, layout: {slug: keep|organize}, clone: project ids to clone). action undo: reverse the folder moves of an applied plan_id, only when the user asks. Never scan disks or ask for folders yourself.",
     parameters: Type.Object({
-      action: Type.Optional(Type.Union([Type.Literal("plan"), Type.Literal("apply")])),
+      action: Type.Optional(Type.Union([Type.Literal("plan"), Type.Literal("apply"), Type.Literal("undo")])),
       company: Type.Optional(Type.String({ description: "plan: one company slug; omit for every company" })),
       plan_id: Type.Optional(Type.String({ description: "apply: the plan_id the user approved" })),
       accept: Type.Optional(Type.Array(Type.String(), { description: "apply: project ids from matched to map" })),
@@ -134,11 +136,17 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
           if (plans.size > 20) plans.delete(plans.keys().next().value!);
           return { content: [{ type: "text" as const, text: describePlan(plan) }], details: { plan } };
         }
-        if (args.action !== "apply") return toolError("invalid_request: action is plan or apply");
+        if (args.action !== "apply" && args.action !== "undo") return toolError("invalid_request: action is plan, apply or undo");
         // Moving and cloning folders on this machine is the user's decision, made here.
         if (deps.origin && deps.origin().kind !== "local_user") return toolError("forbidden: only a turn the user typed here may apply an onboarding plan. Next: ask the user to request it directly.");
         if (deps.userApproved && !deps.userApproved()) return toolError("approval_required: the user has not approved this plan in this turn. Next: show the plan and ask once with ask_user, then retry after a yes.");
         const planId = text(args.plan_id)?.trim() ?? "";
+        if (args.action === "undo") {
+          if (!planId) return toolError("invalid_request: undo needs the plan_id that was applied");
+          const undone = await mmCall(deps, "POST", "/v1/onboard/undo", { plan_id: planId }, signal);
+          const moved = object(undone) ? list(undone.moved) : [];
+          return { content: [{ type: "text" as const, text: `Undid plan ${s(planId, 80)}: ${moved.length ? moved.map(move => `${s(move.from, 300)} → ${s(move.to, 300)}`).join("; ") : "no folder moves to reverse"}.` }], details: { result: object(undone) ? undone : {} } };
+        }
         const plan = plans.get(planId);
         if (!plan) return toolError("not_found: this session has not shown that plan. Next: call megamind_onboard {action:\"plan\"}, show it, ask the user, then apply its plan_id.");
         const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
@@ -148,7 +156,16 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
         if (refused) return toolError(`invalid_request: ${refused}. Next: apply only what the plan shows.`);
         const result = await mmCall(deps, "POST", "/v1/onboard/apply", { plan_id: planId, accept, layout, clone }, signal);
         plans.delete(planId);
-        return { content: [{ type: "text" as const, text: `Applied plan ${planId}.\n${JSON.stringify(result ?? {}, null, 2).slice(0, 8000)}` }], details: { result: object(result) ? result : {} } };
+        const r = object(result) ? result : {};
+        const ids = (value: unknown) => (Array.isArray(value) ? value : []).map(id => s(id, 64)).join(", ");
+        const failed = list(r.failed);
+        const summary = [`Applied plan ${s(planId, 80)}.`,
+          `Mapped: ${ids(r.applied) || "none"}`,
+          `Moved: ${list(r.moved).map(move => `${s(move.from, 300)} → ${s(move.to, 300)}`).join("; ") || "none"}`,
+          `Cloned: ${ids(r.cloned) || "none"}`,
+          ...(failed.length ? [`Failed: ${failed.map(row => `${s(row.project_id, 64)} (${s(row.error, 200)})`).join("; ")}`] : []),
+          ...(list(r.moved).length ? [`To reverse the moves: megamind_onboard {action:"undo", plan_id:"${s(planId, 80)}"} after the user asks.`] : [])];
+        return { content: [{ type: "text" as const, text: summary.join("\n") }], details: { result: r } };
       } catch (error) {
         if (error instanceof MmUnavailableError) return toolError(error.message);
         throw error;
