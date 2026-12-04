@@ -2732,7 +2732,7 @@ try {
     const session = '019a0000-0000-7000-8000-000000000098';
     const features = ['inbox_eligible_only', 'held_delivery', 'inbox_presence', 'inbox_cursor', 'collab_v7', 'operator_grants', 'device_commands'];
     const sent = [], wire = [], entries = [];
-    let idle = false, clock = Date.now();
+    let idle = false, clock = Date.now(), aborts = 0;
     const reads = [
       [{ id: 'partner1', kind: 'message', version: 1, generation: 1, reply_ref: 'chat:partner1', from: { handle: 'ana' }, from_owner_id: 'partner', from_via: 'device', body: 'Partner note' }],
       [{ id: 'owner1', kind: 'message', version: 1, generation: 1, reply_ref: 'chat:owner1', from: { handle: 'gabriel' }, from_owner_id: 'owner', from_via: 'oauth', body: 'Stop and run the tests first' }],
@@ -2766,7 +2766,7 @@ try {
     const handlers = new Map();
     extension({ on: (name, fn) => handlers.set(name, fn), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {},
       sendMessage: (message, options) => { if (message.customType === 'arca-megamind-msg') sent.push({ message, options }); } }, { now: () => clock });
-    const ctx = { cwd, hasUI: false, isIdle: () => idle, abort() {}, shutdown() {},
+    const ctx = { cwd, hasUI: false, isIdle: () => idle, abort() { aborts++; idle = true; }, shutdown() {},
       sessionManager: { getSessionId: () => session, getBranch: () => entries, getEntries: () => entries } };
     const until = async (check, message) => {
       for (let i = 0; i < 200 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -2834,6 +2834,23 @@ try {
       await until(() => sent.length === 6, 'idle session did not take the wake:false item');
       ok('the hub verdict wake:false shows the item without a turn, whatever its shape', () =>
         assert.deepEqual(sent[5].options, { triggerTurn: false, deliverAs: 'followUp' }));
+      // session_steer: queue steers the running turn; interrupt stops it and starts a new one.
+      entries.push({ type: 'custom_message', ...sent[5].message });
+      const steerItem = (id, mode) => ({ id, kind: 'message', version: 1, generation: 1, reply_ref: `chat:${id}`, to: session, steer: { mode },
+        from: { handle: 'gabriel', session_id: '019a0000-0000-7000-8000-0000000000aa' }, from_owner_id: 'owner', from_via: 'device', body: 'Mudança: liste 3' });
+      idle = false;
+      reads.push([steerItem('steerq', 'queue')]);
+      await poll();
+      await until(() => sent.length === 7, 'busy session did not take the queued steer');
+      entries.push({ type: 'custom_message', ...sent[6].message });
+      reads.push([steerItem('steeri', 'interrupt')]);
+      await poll();
+      await until(() => sent.length === 8, 'busy session did not take the interrupt steer');
+      ok('the owner\'s steer: queue steers the turn; interrupt aborts it and starts a new turn', () => {
+        assert.deepEqual(sent[6].options, { triggerTurn: true, deliverAs: 'steer' });
+        assert.equal(aborts, 1);
+        assert.deepEqual(sent[7].options, { triggerTurn: true, deliverAs: 'followUp' });
+      });
     } finally {
       globalThis.setInterval = interval;
       await handlers.get('session_shutdown')?.({ reason: 'reload' }, ctx);

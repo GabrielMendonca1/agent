@@ -990,7 +990,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         const companyLabel = companyId ? companyOf(companyId)?.label ?? companyId : megamindName(profile);
         const body = safeBody(answer.text);
         const head = (call.tool ?? hubTool) === "status"
-          ? [`This session: ${self ? safeInline(self, 64) : payload.session_id && session_id ? session_id : "not registered yet (no presence: messages cannot be sent or received here)"} · company ${safeInline(companyLabel, 80)}${companyId ? ` (${companyId})` : ""}`]
+          ? [`This session: ${self ? safeInline(self, 64) : payload.session_id && session_id ? session_id : "not registered yet (no presence: messages cannot be sent or received here)"}${/^Company: /mu.test(body) ? "" : ` · company ${safeInline(companyLabel, 80)}${companyId ? ` (${companyId})` : ""}`}`]
           : [];
         const ids = [...new Set(fullSessionIds(answer.data))].filter(id => id !== session_id && id !== self);
         const tail = ids.length && (call.tool ?? hubTool) !== "status" ? [`Session ids: ${ids.join(", ")}`] : [];

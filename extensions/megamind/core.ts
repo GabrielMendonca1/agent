@@ -92,6 +92,8 @@ export type CoreItem = {
   held?: true;
   /** Hub verdict: an informational item (owner agent report) that must not start or steer a turn. */
   wake?: false;
+  /** Hub: a session_steer item; interrupt asks to stop the running turn first. */
+  steer?: { mode: "queue" | "interrupt" };
 };
 
 /** Drop echoed requests, not status updates or requests from the owner's other sessions. */
@@ -315,6 +317,7 @@ export function parseItem(value: unknown): CoreItem | undefined {
     ...optional(value, "expires_at"),
     ...(typeof value.explicit === "boolean" ? { explicit: value.explicit } : {}),
     ...(value.wake === false ? { wake: false as const } : {}),
+    ...(object(value.steer) ? { steer: { mode: value.steer.mode === "interrupt" ? "interrupt" as const : "queue" as const } } : {}),
     ...(value.body_placeholder === true ? { body_placeholder: true } : {}),
     ...(kind === "message" ? parseHeld(value) : {}),
   };
