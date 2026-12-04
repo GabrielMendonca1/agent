@@ -364,6 +364,7 @@ try {
       seen.push(params);
       if (params.name === 'status' && params.arguments.scope === 'me') return Response.json({ result: { content: [{ type: 'text', text: 'You: @gabriel (G)\nSessions (1):' }], structuredContent: { me: { handle: 'gabriel', session_id: params.arguments.session_id } } } });
       if (params.name === 'status' && params.arguments.session_id) return Response.json({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'invalid_request', message: 'Unknown argument session_id.', field: 'session_id', hint: 'Remove session_id.' } }) }] } });
+      if (params.name === 'session_start') return Response.json({ result: { content: [{ type: 'text', text: 'State: started\nsession: 01a241cd pi' }], structuredContent: { state: 'started', session: { session_id: '01a241cd-ba9b-757d-af52-1e5655c24c00', origin_session_id: 'sender' } } } });
       if (params.arguments.to === '@nobody') return Response.json({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'not_found', message: 'No partner.', field: 'to', hint: 'Use one of candidates.', candidates: ['@ana'] } }) }] } });
       return Response.json({ result: { content: [{ type: 'text', text: 'id: req1\nstate: done\nresult: shipped \u001b[31m' }], structuredContent: { id: 'req1', state: 'done' } } });
     };
@@ -385,11 +386,12 @@ try {
       // The single door to another project: session_start; the hub links the origin (the caller).
       const opened = await v8tools.get('megamind_session').execute('call', { action: 'start', project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' } });
       ok('megamind_session start calls session_start with project, prompt, worktree and origin_session_id', () => {
-        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender', origin_session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
+        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, wait_s: 45, session_id: 'sender', origin_session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
         assert.doesNotMatch(opened.content[0].text, /^megamind_session:/);
+        assert.match(opened.content[0].text, /\nSession ids: 01a241cd-ba9b-757d-af52-1e5655c24c00$/, 'the child id comes back in full, not as an 8-char prefix');
       });
       const mine = await v8tools.get('megamind_status').execute('call', { scope: 'me' });
-      ok('status names the calling session, so a pane learns its own id', () => assert.match(mine.content[0].text, /^This session: sender\nYou: @gabriel/));
+      ok('status names the calling session and its company, so a pane learns both', () => assert.match(mine.content[0].text, /^This session: sender · company [^\n]+\nYou: @gabriel/));
       const status = await v8tools.get('megamind_status').execute('call', {});
       ok('a hub without session_id on status still answers: the call is retried without it', () => {
         assert.doesNotMatch(status.content[0].text, /invalid_request/);
@@ -1771,10 +1773,19 @@ try {
             assert.match(await send({ to: '@other', confirm_cross_company: true }), /^cross_company_requires_confirmation/);
             const child = process.env.AGENT_CHILD;
             delete process.env.AGENT_CHILD;
-            try { await handlers.get('input')({ source: 'interactive', text: 'I approve ARCA to Omni.' }, ctx); }
+            // §5: the user asks in Portuguese without approving; the agent asks with
+            // ask_user and the user approves at the terminal. That answer is the consent.
+            try { await handlers.get('input')({ source: 'interactive', text: 'Leia a DM do @other na empresa omni.' }, ctx); }
             finally { if (child !== undefined) process.env.AGENT_CHILD = child; }
             handlers.get('before_agent_start')({ messageType: 'user' }, ctx);
-            assert.match(await send({ to: '@other', confirm_cross_company: true }), /sent/);
+            assert.match(await send({ to: '@other', confirm_cross_company: true }), /^cross_company_requires_confirmation/);
+            await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: 'ask-deny', isError: false, input: { question: 'Aprova arca → omni?' }, details: { source: 'terminal', answer: 'Não, não aprovo' } }, ctx);
+            assert.match(await send({ to: '@other', confirm_cross_company: true }), /^cross_company_requires_confirmation/);
+            await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: 'ask-remote', isError: false, input: { question: 'Aprova arca → omni?' }, details: { source: 'Megamind', answer: 'Sim, aprovo' } }, ctx);
+            assert.match(await send({ to: '@other', confirm_cross_company: true }), /^cross_company_requires_confirmation/);
+            await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: 'ask-yes', isError: false, input: { title: 'Leitura entre empresas', question: 'Aprova arca → omni nesta sessão?' }, details: { source: 'terminal', answer: 'Sim, aprovo arca→omni nesta sessão' } }, ctx);
+            const approved = await send({ to: '@other', confirm_cross_company: true });
+            ok('cross-company consent given through ask_user at the terminal is recorded; a no or a remote answer is not', () => assert.match(approved, /sent/));
             assert.match(await send({ to: remote }), /sent/);
             // Consent and a local turn pass the gate; this legacy hub then has no session to read with.
             assert.match(await run('read', { with: '@other' }), /^unsupported_feature: this pane holds no session in omni .*Next: /);
@@ -2631,6 +2642,70 @@ try {
     } finally {
       await worker?.stop();
       process.env.ARCA_MEGAMIND_CONFIG = priorConfig;
+      if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
+      else process.env.ARCA_MEGAMIND_CACHE = priorCache;
+    }
+  }
+  {
+    // §5 regression: a headless child (mm) starts its turn before the catalog
+    // answers. The first hello went out unscoped, the project resolved meanwhile,
+    // and the stale hello was dropped without a retry: no presence for life, so
+    // megamind_send to the origin failed and the hub marked the child closed.
+    const priorCache = process.env.ARCA_MEGAMIND_CACHE;
+    process.env.ARCA_MEGAMIND_CACHE = join(root, 'race-cache');
+    const cwd = join(root, 'race-repo');
+    mkdirSync(cwd);
+    execFileSync('git', ['init', '-q', cwd]);
+    execFileSync('git', ['-C', cwd, 'config', 'remote.origin.url', 'https://example.org/team/race.git']);
+    const session = '019a0000-0000-7000-8000-000000000097';
+    const features = ['held_delivery', 'inbox_presence', 'inbox_cursor'];
+    const hellos = [];
+    let releaseCatalog;
+    const catalogGate = new Promise(done => { releaseCatalog = done; });
+    globalThis.fetch = async (_url, init) => {
+      if (!init.body) return new Response(null, { status: 404 });
+      const { method, params } = JSON.parse(init.body);
+      const rpc = result => Response.json({ result });
+      if (method === 'initialize') return rpc({ capabilities: { arca: { core: 6, features, inbox_cursor: true, agent_cwd: true } } });
+      const { name, arguments: args } = params;
+      if (name === 'projects_list') { await catalogGate; return rpc({ items: [{ id: 'raceproj', repos: ['example.org/team/race'] }] }); }
+      if (name === 'hello') { hellos.push(args.project_id); if (hellos.length === 1) await new Promise(done => setTimeout(done, 300)); return rpc({ session: { owner_id: 'owner' }, you: { handle: 'gabriel' }, features }); }
+      if (name === 'who') return rpc({ people: [] });
+      if (name === 'read') return rpc({ items: [], cursor: '' });
+      return rpc({});
+    };
+    resetCore();
+    const handlers = new Map(), tools = new Map();
+    extension({ on: (name, fn) => handlers.set(name, [...(handlers.get(name) ?? []), fn]), registerTool: tool => tools.set(tool.name, tool), registerCommand() {}, registerMessageRenderer() {}, appendEntry() {},
+      sendMessage() {} });
+    const ctx = { cwd, hasUI: false, isIdle: () => false, abort() {}, shutdown() {},
+      sessionManager: { getSessionId: () => session, getBranch: () => [], getEntries: () => [] } };
+    const fire = async (name, event) => { for (const fn of handlers.get(name) ?? []) await fn(event, ctx); };
+    try {
+      const starting = fire('session_start', {});
+      await new Promise(done => setTimeout(done, 50));
+      await fire('input', { source: 'rpc', text: 'Liste os arquivos.' });
+      await fire('before_agent_start', { messageType: 'user', systemPrompt: 'BASE' });
+      await fire('agent_start', {});
+      await fire('turn_start', {});
+      for (let i = 0; i < 100 && !hellos.length; i++) await new Promise(done => setTimeout(done, 10));
+      // The catalog answers while the first (unscoped) hello is still in flight.
+      releaseCatalog();
+      await starting;
+      for (let i = 0; i < 300 && !hellos.includes('raceproj'); i++) await new Promise(done => setTimeout(done, 10));
+      let read;
+      for (let i = 0; i < 200; i++) {
+        read = await tools.get('megamind_read').execute('race', {}, undefined, undefined, ctx);
+        if (!/no presence/.test(read.content[0].text) && hellos.includes('raceproj')) break;
+        await new Promise(done => setTimeout(done, 10));
+      }
+      ok('a hello made stale by the project resolving mid-flight is repeated with the project; the session gets presence', () => {
+        assert.equal(hellos[0], 'unscoped');
+        assert.equal(hellos.at(-1), 'raceproj');
+        assert.doesNotMatch(read.content[0].text, /no presence/);
+      });
+    } finally {
+      await fire('session_shutdown', { reason: 'reload' });
       if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
       else process.env.ARCA_MEGAMIND_CACHE = priorCache;
     }

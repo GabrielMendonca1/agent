@@ -279,6 +279,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     return keys;
   }
   let locallyPrompted = false;
+  /** ask_user answers typed at this terminal during the current turn. */
+  let terminalAnswers: { asked: string; answer: string }[] = [];
   let originRef: string | undefined;
   // The hub accepts a member turn_origin only for a reply_ref it committed to
   // this session's v7 intake; any other delivery speaks as data.
@@ -583,6 +585,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (active) setConnection(cwdProjectId ? "connecting" : undefined);
   }
 
+  /** An explicit yes (English or Portuguese) without a negation. */
+  const approves = (value: string) => /(?<![\p{L}])(?:yes|confirm|allow|approve|send|message|sim|confirmo|aprovo|autorizo|pode|permito)(?![\p{L}])/iu.test(value)
+    && !/(?<![\p{L}])(?:no|not|never|don't|não|nao|nunca)(?![\p{L}])/iu.test(value);
+
   /** Estado por sessão num lugar só: o shutdown devolve tudo isto ao zero. */
   function freshSession(): void {
     sshTask = undefined;
@@ -590,6 +596,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     origin = DATA;
     settledOrigin = DATA;
     humanInputs = [];
+    terminalAnswers = [];
     nextUserInput = false;
     locallyPrompted = false;
     deliveryOrigins.clear();
@@ -1290,6 +1297,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (!sessionId) return;
     autoRegistering = true;
     const generation = epoch;
+    let stale = false;
     const candidate: Presence = {
       session_id: sessionId,
       project_id: cwdProjectId ?? UNSCOPED_PROJECT,
@@ -1298,7 +1306,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     };
     try {
       const hello = await sayHello(candidate, { idle: false });
-      if (generation !== epoch || !active || candidate.project_id !== (cwdProjectId ?? UNSCOPED_PROJECT)) return;
+      if (generation !== epoch || !active) return;
+      // The project resolved while this hello was in flight (a turn started before
+      // the catalog answered): register again with it, or the session stays
+      // without presence for its whole life (headless children launched by mm).
+      if (candidate.project_id !== (cwdProjectId ?? UNSCOPED_PROJECT)) { stale = true; return; }
       autoAttempt = 0;
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       retryTimer = undefined;
@@ -1330,6 +1342,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       retryTimer.unref?.();
     } finally {
       autoRegistering = false;
+      if (stale && generation === epoch && active && !presence) void runInBackground(ensurePresence);
     }
   }
 
@@ -1629,10 +1642,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       },
       setFollow: async follow => { if (!presence) throw new GatewayCallError("unsupported_feature"); await sayHello(presence, { follow, idle: isIdle?.() }); },
       activeTask: (op, id) => { if (op === "claim") activeTask = id; else if (id === activeTask) activeTask = null; },
-      canConfirmCompany: () => locallyPrompted,
-      companyIntent: company => locallyPrompted && humanInputs.some(part => part.type === "text"
-        && /\b(?:yes|confirm|allow|approve|send|message)\b/iu.test(part.text) && new RegExp(`\\b${company}\\b`, "iu").test(part.text)
-        && !/\b(?:no|not|never|don't)\b/iu.test(part.text)),
+      canConfirmCompany: () => locallyPrompted || terminalAnswers.length > 0,
+      companyIntent: company => {
+        const named = new RegExp(`(?<![\\p{L}])${company}(?![\\p{L}])`, "iu");
+        return (locallyPrompted && humanInputs.some(part => part.type === "text" && approves(part.text) && named.test(part.text)))
+          || terminalAnswers.some(({ asked, answer }) => approves(answer) && named.test(`${asked}\n${answer}`));
+      },
     });
   }
 
@@ -1710,6 +1725,13 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     try {
       if (await effectAudit.record(event.toolCallId, event.isError)) void runInBackground(() => effectAudit.flush(lifecycle.signal));
     } catch { /* Audit cannot change tool results. */ }
+    // An answer the user gave at this terminal through ask_user is the user's own
+    // input for this turn: it can approve a cross-company pair like a typed line.
+    if (event.toolName === "ask_user" && !event.isError && object(event.details) && event.details.source === "terminal"
+      && typeof event.details.answer === "string" && process.env.AGENT_CHILD !== "1") {
+      const asked = object(event.input) ? [text(event.input.title), text(event.input.question)].filter(Boolean).join("\n") : "";
+      terminalAnswers.push({ asked, answer: event.details.answer });
+    }
     if (!event.toolName.startsWith(TOOL_PREFIX)) return;
     const details = object(event.details) ? event.details : undefined;
     if (details?.[ERROR_DETAIL] !== true) return;
@@ -1846,6 +1868,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // máximo a cada 5 s) acontece assim que dá.
   pi.on("agent_settled", async (_event, ctx) => {
     humanInputs = [];
+    terminalAnswers = [];
     settledOrigin = origin;
     origin = DATA;
     originRef = undefined;

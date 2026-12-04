@@ -25,7 +25,7 @@ import { attachmentDir, chatChannelOf, DownloadDirectoryError, downloadFiles, in
 import { localityOf, localMark } from "./devices.ts";
 import { checkedToolCall, resultRecord, GatewayPreSendError, GatewayCallError, withGatewayAuth, withGatewayCompany, MEGAMIND_OFF, object, redactBearer, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
 import { LocalError, type LocalIssue } from "./local-error.ts";
-import { companyOf, megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
+import { companyOf, isCompanySlug, megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
 import type { RenderTheme } from "./render.ts";
 import {
   formatInboxItem,
@@ -981,10 +981,19 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             ...(candidates.length ? [`candidates: ${candidates.join(" | ")}`] : [])].join("\n"));
         }
         // status names the calling session (me.session_id) only in its data; say it in the text too.
+        // status names the calling session and its company; session ids the hub
+        // shortens in text (start, await) are listed in full so they can be used.
         const me = object(answer.data) && object(answer.data.me) ? answer.data.me : undefined;
         const self = (call.tool ?? hubTool) === "status" && me ? text(me.session_id) : undefined;
+        const companyId = route?.company ?? (isCompanySlug(profile.id) ? profile.id : core.authContext?.company);
+        const companyLabel = companyId ? companyOf(companyId)?.label ?? companyId : megamindName(profile);
         const body = safeBody(answer.text);
-        return toolResult({ content: [{ type: "text", text: self && !body.includes(self) ? `This session: ${safeInline(self, 64)}\n${body}` : body }], details: answer.data ?? {} });
+        const head = (call.tool ?? hubTool) === "status"
+          ? [`This session: ${self ? safeInline(self, 64) : session_id ?? "not registered yet"} · company ${safeInline(companyLabel, 80)}${companyId ? ` (${companyId})` : ""}`]
+          : [];
+        const ids = [...new Set(fullSessionIds(answer.data))].filter(id => id !== session_id && id !== self);
+        const tail = ids.length && (call.tool ?? hubTool) !== "status" ? [`Session ids: ${ids.join(", ")}`] : [];
+        return toolResult({ content: [{ type: "text", text: [...head, body, ...tail].join("\n") }], details: answer.data ?? {} });
       } catch (error) {
         return toolError(formatCoreError(error, profile));
       }
@@ -1030,7 +1039,8 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         if (!args.project_id || !String(args.prompt ?? "").trim()) return "start needs project_id and prompt. Next: megamind_projects lists the project ids.";
         if (looksSecret(String(args.prompt))) return `the prompt ${SECRET_MSG}`;
         // origin_session_id defaults to the caller on the hub: the result returns here.
-        return { tool: "session_start", args: pick(args, "project_id", "prompt", "worktree", "harness", "wait_s"), wait };
+        // Wait for the child by default, so the answer carries its session id.
+        return { tool: "session_start", args: { ...pick(args, "project_id", "prompt", "worktree", "harness"), wait_s: args.wait_s ?? 45 }, wait: typeof args.wait_s === "number" ? wait : 45 };
       }
       if (action === "steer") return looksSecret(String(args.input ?? "")) ? `the input ${SECRET_MSG}` : { tool: "session_steer", args: pick(args, "session", "input") };
       if (action === "stop") return { tool: "session_stop", args: pick(args, "session") };
@@ -1043,4 +1053,16 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       areas: opt(Type.Array(Type.String())), mode: opt(Type.String()), takeover: opt(Type.Boolean()), kind: opt(Type.String()), text: opt(Type.String()),
     }),
     (args) => looksSecret(String(args.text ?? "")) ? `the text ${SECRET_MSG}` : { args: pick(args, "op", "project_id", "task", "areas", "mode", "takeover", "kind", "text") });
+}
+
+/** Full session UUIDs anywhere in a v8 answer (session.session_id, ready[].session…), bounded. */
+function fullSessionIds(value: unknown, depth = 0, out: string[] = []): string[] {
+  if (depth > 4 || out.length >= 20) return out;
+  if (Array.isArray(value)) { for (const item of value.slice(0, 50)) fullSessionIds(item, depth + 1, out); return out; }
+  if (!object(value)) return out;
+  for (const [key, inner] of Object.entries(value)) {
+    if ((key === "session_id" || key === "origin_session_id") && typeof inner === "string" && SESSION_UUID.test(inner)) { if (key === "session_id") out.push(inner.toLowerCase()); }
+    else if (typeof inner === "object") fullSessionIds(inner, depth + 1, out);
+  }
+  return out;
 }
