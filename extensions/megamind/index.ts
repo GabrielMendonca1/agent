@@ -804,8 +804,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const steer = isIdle?.() !== true;
       // A report or note from another of the owner's agents, addressed to the
       // person (not to this session, not a reply), is information: it is shown
-      // and kept in context, but never starts or steers a turn here.
-      const informational = items.length > 0 && items.every(item => item.kind === "message" && !item.reply_to && !item.ask
+      // and kept in context, but never starts or steers a turn here. The hub
+      // marks it wake:false; older hubs are recognized by the same shape.
+      const informational = items.length > 0 && items.every(item => item.wake === false || item.kind === "message" && !item.reply_to && !item.ask
         && /^(?:@|actor:)/iu.test(item.to ?? "") && classify(item, "body").kind === "owner"
         && (item.message ? !(Array.isArray(item.message.parts) && item.message.parts.some(part => object(part) && part.provenance === "human_prompt")) : item.from.kind === "agent"));
       if (steer && !informational && (!origins.length || !origins.every(o => o.kind === "owner" || o.kind === "operator"))) return false;
@@ -1647,7 +1648,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const report = originSession && /^[0-9a-f-]{8,64}$/iu.test(originSession)
       ? `\nThis session was opened by session ${originSession}${command && /^[\w:-]{1,128}$/u.test(command) ? ` (open command ${command})` : ""}. When the work is done or blocked, report to that session only, never to a person's handle: megamind_send({ to: "${originSession}", body: "${command && /^[\w:-]{1,128}$/u.test(command) ? `[${command}] ` : ""}<what changed, how it was verified, what is open>" }). Write the report in Portuguese (pt-BR).`
       : "";
-    return { systemPrompt: `${event.systemPrompt}\n\n<megamind_harness>\nMegamind: ${company}${project ? `, project ${project}` : ""}${(presence?.session_id ?? sessionId) ? `, session ${presence?.session_id ?? sessionId}` : ""}. To work in another project, open another Agent there with megamind_session({ action: "start", project_id, prompt, worktree? }): mm opens it as an App tab or a standalone Agent, and its result returns to this session (megamind_await or the inbox).${report}\n</megamind_harness>` };
+    return { systemPrompt: `${event.systemPrompt}\n\n<megamind_harness>\nMegamind: ${company}${project ? `, project ${project}` : ""}${(presence?.session_id ?? sessionId) ? `, session ${presence?.session_id ?? sessionId}` : ""}. To work in another project, open another Agent there with megamind_session({ action: "start", project_id, prompt, worktree? }): mm opens it as an App tab or a standalone Agent, and its result returns to this session (megamind_await or the inbox). Reports addressed to the owner are written in Portuguese (pt-BR).${report}\n</megamind_harness>` };
   });
 
   pi.on("before_agent_start", event => {

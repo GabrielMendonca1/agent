@@ -88,6 +88,8 @@ export type CoreItem = {
   explicit?: boolean;
   expires_at?: string;
   held?: true;
+  /** Hub verdict: an informational item (owner agent report) that must not start or steer a turn. */
+  wake?: false;
 };
 
 /** Drop echoed requests, not status updates or requests from the owner's other sessions. */
@@ -309,6 +311,7 @@ export function parseItem(value: unknown): CoreItem | undefined {
     ...parseAttachments(value.attachments),
     ...optional(value, "expires_at"),
     ...(typeof value.explicit === "boolean" ? { explicit: value.explicit } : {}),
+    ...(value.wake === false ? { wake: false as const } : {}),
     ...(value.body_placeholder === true ? { body_placeholder: true } : {}),
     ...(kind === "message" ? parseHeld(value) : {}),
   };

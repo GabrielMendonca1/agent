@@ -965,12 +965,12 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         const session_id = route ? (sender?.presence ? sender.id : undefined) : deps.presence()?.session_id;
         if (call.tool === "session_start" && !session_id) return toolError(`${name}: this pane holds no session in ${route?.company ?? megamindName(profile)}, so the result could not come back. Next: wait for the Mainframe registration and retry.`);
         const payload: JsonObject = { ...call.args, ...(session_id ? { session_id } : {}),
-          ...(call.tool === "session_start" && session_id ? { origin_session: session_id } : {}) };
+          ...(call.tool === "session_start" && session_id ? { origin_session_id: session_id } : {}) };
         let answer = await core.v8(call.tool ?? hubTool, payload, signal, ((call.wait ?? 0) + 15) * 1000);
         // A hub before the session-aware v8 surface rejects session_id on some
         // tools; it then serves the caller by its credential, as before.
-        if (answer.error?.code === "invalid_request" && (answer.error.field === "session_id" || answer.error.field === "origin_session") && session_id) {
-          const { session_id: _session, origin_session: _origin, ...legacy } = payload;
+        if (answer.error?.code === "invalid_request" && (answer.error.field === "session_id" || answer.error.field === "origin_session_id") && session_id) {
+          const { session_id: _session, origin_session_id: _origin, ...legacy } = payload;
           answer = await core.v8(call.tool ?? hubTool, legacy, signal, ((call.wait ?? 0) + 15) * 1000);
         }
         if (answer.error) {
@@ -1026,7 +1026,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         if ((process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1" || process.env.AGENT_NO_DELEGATE === "1") return "a subagent does not open sessions. Next: report the need to the session that launched you.";
         if (!args.project_id || !String(args.prompt ?? "").trim()) return "start needs project_id and prompt. Next: megamind_projects lists the project ids.";
         if (looksSecret(String(args.prompt))) return `the prompt ${SECRET_MSG}`;
-        // origin_session defaults to the caller on the hub: the result returns here.
+        // origin_session_id defaults to the caller on the hub: the result returns here.
         return { tool: "session_start", args: pick(args, "project_id", "prompt", "worktree", "harness", "wait_s"), wait };
       }
       if (action === "steer") return looksSecret(String(args.input ?? "")) ? `the input ${SECRET_MSG}` : { tool: "session_steer", args: pick(args, "session", "input") };

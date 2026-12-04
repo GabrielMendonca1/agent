@@ -383,8 +383,8 @@ try {
       });
       // The single door to another project: session_start; the hub links the origin (the caller).
       const opened = await v8tools.get('megamind_session').execute('call', { action: 'start', project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' } });
-      ok('megamind_session start calls session_start with project, prompt, worktree and origin_session', () => {
-        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender', origin_session: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
+      ok('megamind_session start calls session_start with project, prompt, worktree and origin_session_id', () => {
+        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender', origin_session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
         assert.doesNotMatch(opened.content[0].text, /^megamind_session:/);
       });
       const status = await v8tools.get('megamind_status').execute('call', {});
@@ -2580,6 +2580,7 @@ try {
         ok('the Agent knows its company, project and session and the one door to another project', () => {
           assert.match(harnessed.systemPrompt, /^BASE\n\n<megamind_harness>\nMegamind: a Personal pane \(enrolled in arca; pass company when it is ambiguous\)/);
           assert.match(harnessed.systemPrompt, new RegExp(`session ${session}\\.`));
+          assert.match(harnessed.systemPrompt, /Reports addressed to the owner are written in Portuguese/);
           assert.match(harnessed.systemPrompt, /megamind_session\(\{ action: "start", project_id, prompt, worktree\? \}\)/);
           assert.doesNotMatch(harnessed.systemPrompt, /opened by session|worktree create/);
         });
@@ -2734,6 +2735,12 @@ try {
         assert.deepEqual(sent[3].options, { triggerTurn: false, deliverAs: 'followUp' });
         assert.deepEqual(sent[4].options, { triggerTurn: true, deliverAs: 'followUp' });
       });
+      entries.push({ type: 'custom_message', ...sent[4].message });
+      reads.push([{ ...report('hubquiet', session), wake: false }]);
+      await poll();
+      await until(() => sent.length === 6, 'idle session did not take the wake:false item');
+      ok('the hub verdict wake:false shows the item without a turn, whatever its shape', () =>
+        assert.deepEqual(sent[5].options, { triggerTurn: false, deliverAs: 'followUp' }));
     } finally {
       globalThis.setInterval = interval;
       await handlers.get('session_shutdown')?.({ reason: 'reload' }, ctx);
