@@ -362,6 +362,7 @@ try {
     globalThis.fetch = async (_url, init) => {
       const { params } = JSON.parse(init.body);
       seen.push(params);
+      if (params.name === 'status' && params.arguments.scope === 'me') return Response.json({ result: { content: [{ type: 'text', text: 'You: @gabriel (G)\nSessions (1):' }], structuredContent: { me: { handle: 'gabriel', session_id: params.arguments.session_id } } } });
       if (params.name === 'status' && params.arguments.session_id) return Response.json({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'invalid_request', message: 'Unknown argument session_id.', field: 'session_id', hint: 'Remove session_id.' } }) }] } });
       if (params.arguments.to === '@nobody') return Response.json({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'not_found', message: 'No partner.', field: 'to', hint: 'Use one of candidates.', candidates: ['@ana'] } }) }] } });
       return Response.json({ result: { content: [{ type: 'text', text: 'id: req1\nstate: done\nresult: shipped \u001b[31m' }], structuredContent: { id: 'req1', state: 'done' } } });
@@ -387,6 +388,8 @@ try {
         assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender', origin_session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
         assert.doesNotMatch(opened.content[0].text, /^megamind_session:/);
       });
+      const mine = await v8tools.get('megamind_status').execute('call', { scope: 'me' });
+      ok('status names the calling session, so a pane learns its own id', () => assert.match(mine.content[0].text, /^This session: sender\nYou: @gabriel/));
       const status = await v8tools.get('megamind_status').execute('call', {});
       ok('a hub without session_id on status still answers: the call is retried without it', () => {
         assert.doesNotMatch(status.content[0].text, /invalid_request/);
@@ -2294,9 +2297,10 @@ try {
       const { method, params } = JSON.parse(init.body);
       const rpc = result => Response.json({ result });
       if (method === 'initialize') return rpc({ capabilities: { arca: { core: 6, features, inbox_cursor: true, agent_cwd: true } } });
+      if (method === 'tools/list') return rpc({ tools: [{ name: 'projects_list' }] });
       const { name, arguments: args } = params;
       switch (name) {
-        case 'projects_list': return rpc({ items: [{ id: 'proj', repos: ['example.org/team/v7'] }] });
+        case 'projects_list': return rpc({ items: [{ id: 'proj', title: 'Project', repos: ['example.org/team/v7'] }] });
         case 'hello': lastHello = args; hellos.push(args); pid = args.pid_birth; personalHello?.resolve(); return rpc({ session: { owner_id: 'owner' }, you: { handle: 'leo' }, features });
         case 'who': return rpc({ people: [{ handle: 'ana', org_role: 'member', sessions: [] }] });
         case 'read': {
@@ -2330,6 +2334,7 @@ try {
       await handlers.get('session_start')({}, ctx);
       return { handlers, delivered, task: args => tools.get('megamind_task').execute('fixture', args, undefined, undefined, ctx), send: async args => tools.get('megamind_send').execute('fixture', args, undefined, undefined, ctx),
         read: args => tools.get('megamind_read').execute('fixture', args, undefined, undefined, ctx), starts,
+        projects: args => tools.get('megamind_projects').execute('fixture', args, undefined, undefined, ctx),
         stop: () => handlers.get('session_shutdown')({ reason: 'reload' }, ctx) };
     };
     let worker;
@@ -2587,6 +2592,9 @@ try {
         });
         ok('a session mm opened for another one reports back to its origin session', () =>
           assert.match(opened.systemPrompt, /This session was opened by session 01a24125-3412-7479-8ed2-5e343bf69747 \(open command cmd_42\)\. .*never to a person's handle: megamind_send\(\{ to: "01a24125-3412-7479-8ed2-5e343bf69747", body: "\[cmd_42\] /));
+        const catalog = await worker.projects({ company: 'arca' });
+        ok('a Personal pane lists an enrolled company\'s projects (the project_id session_start needs)', () =>
+          assert.match(catalog.content[0].text, /^proj · Project · example\.org\/team\/v7$/));
         // The App's personal pane: Gabriel reads his own ARCA DM with Danilo.
         const acksBefore = acks.length;
         const dm = await worker.read({ with: '@danilofreire23', company: 'arca' });

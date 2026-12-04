@@ -404,7 +404,6 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
 
         const args: JsonObject = object(params) ? params : {};
         const read = tool.name === "megamind_read";
-        if (profile.id === "personal" && tool.name === "megamind_projects") return toolError("The company project catalog is unavailable in a personal pane.");
         const run = async () => {
           const route = scoped.getStore();
           const v7Only = v7Name === "task" || v7Name === "follow" || (v7Name === "read" && args.view !== undefined)
@@ -981,7 +980,11 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             ...(e.hint ? [`hint: ${safeInline(e.hint, 300)}`] : []),
             ...(candidates.length ? [`candidates: ${candidates.join(" | ")}`] : [])].join("\n"));
         }
-        return toolResult({ content: [{ type: "text", text: safeBody(answer.text) }], details: answer.data ?? {} });
+        // status names the calling session (me.session_id) only in its data; say it in the text too.
+        const me = object(answer.data) && object(answer.data.me) ? answer.data.me : undefined;
+        const self = (call.tool ?? hubTool) === "status" && me ? text(me.session_id) : undefined;
+        const body = safeBody(answer.text);
+        return toolResult({ content: [{ type: "text", text: self && !body.includes(self) ? `This session: ${safeInline(self, 64)}\n${body}` : body }], details: answer.data ?? {} });
       } catch (error) {
         return toolError(formatCoreError(error, profile));
       }
