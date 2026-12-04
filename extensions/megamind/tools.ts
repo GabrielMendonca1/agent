@@ -966,7 +966,13 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         if (call.tool === "session_start" && !session_id) return toolError(`${name}: this pane holds no session in ${route?.company ?? megamindName(profile)}, so the result could not come back. Next: wait for the Mainframe registration and retry.`);
         const payload: JsonObject = { ...call.args, ...(session_id ? { session_id } : {}),
           ...(call.tool === "session_start" && session_id ? { origin_session: session_id } : {}) };
-        const answer = await core.v8(call.tool ?? hubTool, payload, signal, ((call.wait ?? 0) + 15) * 1000);
+        let answer = await core.v8(call.tool ?? hubTool, payload, signal, ((call.wait ?? 0) + 15) * 1000);
+        // A hub before the session-aware v8 surface rejects session_id on some
+        // tools; it then serves the caller by its credential, as before.
+        if (answer.error?.code === "invalid_request" && (answer.error.field === "session_id" || answer.error.field === "origin_session") && session_id) {
+          const { session_id: _session, origin_session: _origin, ...legacy } = payload;
+          answer = await core.v8(call.tool ?? hubTool, legacy, signal, ((call.wait ?? 0) + 15) * 1000);
+        }
         if (answer.error) {
           const e = answer.error;
           const candidates = Array.isArray(e.candidates) ? e.candidates.map((c) => safeInline(String(c), 160)).filter(Boolean) : [];

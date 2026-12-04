@@ -362,6 +362,7 @@ try {
     globalThis.fetch = async (_url, init) => {
       const { params } = JSON.parse(init.body);
       seen.push(params);
+      if (params.name === 'status' && params.arguments.session_id) return Response.json({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'invalid_request', message: 'Unknown argument session_id.', field: 'session_id', hint: 'Remove session_id.' } }) }] } });
       if (params.arguments.to === '@nobody') return Response.json({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'not_found', message: 'No partner.', field: 'to', hint: 'Use one of candidates.', candidates: ['@ana'] } }) }] } });
       return Response.json({ result: { content: [{ type: 'text', text: 'id: req1\nstate: done\nresult: shipped \u001b[31m' }], structuredContent: { id: 'req1', state: 'done' } } });
     };
@@ -385,6 +386,11 @@ try {
       ok('megamind_session start calls session_start with project, prompt, worktree and origin_session', () => {
         assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender', origin_session: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
         assert.doesNotMatch(opened.content[0].text, /^megamind_session:/);
+      });
+      const status = await v8tools.get('megamind_status').execute('call', {});
+      ok('a hub without session_id on status still answers: the call is retried without it', () => {
+        assert.doesNotMatch(status.content[0].text, /invalid_request/);
+        assert.deepEqual(seen.slice(-2).map(call => call.arguments.session_id), ['sender', undefined]);
       });
       const before = seen.length;
       process.env.AGENT_CHILD = '1';
