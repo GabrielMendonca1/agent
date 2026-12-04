@@ -77,13 +77,19 @@ export class CompanyRouting {
     return withGatewayCompany(company, () => resolveCore(signal, true, undefined, false, this.lifetime.signal));
   }
 
-  async select(explicit: unknown, target: string, sending: boolean, confirmed: boolean | ((company: MegamindCompanyId) => boolean),
+  /**
+   * The one capability rule for megamind_read, _who and _send in every pane:
+   * the person's enrollment picks the company and the hub decides target
+   * ownership. Pane type adds a single thing — a pane working for another
+   * company (`primary`) needs the cross-company confirmation for any tool.
+   */
+  async select(explicit: unknown, target: string, confirmed: boolean | ((company: MegamindCompanyId) => boolean),
     primaryCore: () => Promise<MegamindCore>, signal?: AbortSignal): Promise<CompanyRoute | undefined> {
     const profile = megamindProfile();
     const primary = isCompanySlug(profile.id) ? profile.id : undefined;
     const personal = profile.id === "personal";
     if (!personal && !primary) {
-      if (explicit !== undefined) throw new CompanyRoutingError("not_found");
+      if (explicit !== undefined) throw new CompanyRoutingError("not_found: this pane has no other company enrollment. Next: omit company.");
       return undefined;
     }
     const available = personal ? this.configured() : otherEnrollments(profile).map(company => company.id);
@@ -91,9 +97,9 @@ export class CompanyRouting {
     if (explicit !== undefined) {
       if (!isCompanySlug(explicit)) throw new CompanyRoutingError("invalid_request: company must be an enrolled slug");
       if (explicit === primary) return undefined;
-      if (!available.includes(explicit)) throw new CompanyRoutingError("not_found");
+      if (!available.includes(explicit)) throw new CompanyRoutingError(`not_found: this person is not enrolled in ${explicit}. Next: use one of ${available.join(", ") || "no enrolled company"}, or enroll first.`);
       company = explicit;
-    } else if (target && (personal || (sending && available.length))
+    } else if (target && (personal || available.length)
       && !/^(?:actor:|device:)/iu.test(target)) {
       const address = target.toLowerCase();
       const check = async (id: MegamindCompanyId, load: () => Promise<MegamindCore>) => {
@@ -107,30 +113,30 @@ export class CompanyRouting {
       const found = (await Promise.all(available.map(async id =>
         await withGatewayCompany(id, () => check(id, () => this.engine(id, signal))) ? id : undefined)))
         .filter(id => id !== undefined);
-      if (found.length > 1) throw new CompanyRoutingError(`ambiguous_company: ${found.join(", ")}`);
+      if (found.length > 1) throw new CompanyRoutingError(`ambiguous_company: ${found.join(", ")}. Next: pass company.`);
       company = found[0];
       if (!company && !personal) return undefined;
     } else if (personal && !target) {
-      if (available.length > 1) throw new CompanyRoutingError(`ambiguous_company: ${available.join(", ")}`);
+      if (available.length > 1) throw new CompanyRoutingError(`ambiguous_company: ${available.join(", ")}. Next: pass company.`);
       company = available[0];
     }
     if (!company) {
       if (!personal) return undefined;
-      throw new CompanyRoutingError("not_found");
+      throw new CompanyRoutingError(`not_found: ${target || "this call"} is in none of ${available.join(", ") || "your enrolled companies"}. Next: check the address with megamind_who.`);
     }
-    if (sending && primary) {
+    if (primary) {
       const key = `${primary}:${company}`;
       const from = await currentAuthContext();
       const to = await withGatewayCompany(company, currentAuthContext);
-      if (!from || !to) throw new CompanyRoutingError("not_found");
+      if (!from || !to) throw new CompanyRoutingError(`not_found: no credential for ${from ? company : primary}. Next: sign in to that company again.`);
       if (typeof confirmed === "function" ? confirmed(company) : confirmed) this.confirmedRoutes.set(key, { from, to });
       const proof = this.confirmedRoutes.get(key);
       if (proof?.from !== from || proof?.to !== to) {
         this.confirmedRoutes.delete(key);
-        throw new CompanyRoutingError("cross_company_requires_confirmation");
+        throw new CompanyRoutingError(`cross_company_requires_confirmation: this pane works for ${primary} and ${target || "this call"} is in ${company}. Next: ask the user to approve ${primary} to ${company} in this session, then retry with confirm_cross_company: true.`);
       }
     }
-    return { company, ...(sending && primary ? { crossFrom: primary } : {}) };
+    return { company, ...(primary ? { crossFrom: primary } : {}) };
   }
 
   async sender(company: MegamindCompanyId, core: MegamindCore, signal?: AbortSignal, pane?: string): Promise<CompanySender> {

@@ -394,10 +394,10 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       description: "Company to use. In personal panes, omit it to look up @handle, #group or UUID across enrollments.",
     }));
     tool = { ...tool, exposure: DIRECT_TOOLS.has(tool.name) ? "direct" : "deferred",
-      description: `${tool.description} Optional company: an enrolled company slug.${sending ? " Set confirm_cross_company only after the user explicitly confirms this company pair in this session." : ""}`,
-      parameters: Type.Object({ ...tool.parameters.properties, ...v7Props, ...(v7Name === "read" ? { view: Type.Optional(v7Params.read.view) } : {}), ...(v7Name === "fetch" ? { message: Type.Optional(v7Params.fetch.message), name: Type.Optional(v7Params.fetch.name) } : {}), company, ...(sending ? {
+      description: `${tool.description} Optional company: an enrolled company slug. Set confirm_cross_company only after the user explicitly confirms this company pair in this session.`,
+      parameters: Type.Object({ ...tool.parameters.properties, ...v7Props, ...(v7Name === "read" ? { view: Type.Optional(v7Params.read.view) } : {}), ...(v7Name === "fetch" ? { message: Type.Optional(v7Params.fetch.message), name: Type.Optional(v7Params.fetch.name) } : {}), company,
         confirm_cross_company: Type.Optional(Type.Boolean({ description: "Set true only after the user explicitly confirms this company pair in this session." })),
-      } : {}) }, { additionalProperties: false }),
+      }, { additionalProperties: false }),
       execute: async (id, params, signal, update, ctx) => {
         const companies = deps.companies;
 
@@ -417,8 +417,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           const structured = v7Name === "send" ? has("inbox_eligible_only") && !args.forward_of
             : v7Name === "fetch" ? v7Only : has("collab_v7") && !args.with && !args.since && !args.project_id;
           if (!structured) {
-            if (v7Only) return toolError("unsupported_feature");
-            if (sending && route?.crossFrom && deps.origin?.().kind !== "local_user") return toolError("unsupported_feature");
+            if (v7Only) return toolError(hubLacks(route?.company, "collab_v7 (rooms, threads, Tasks and structured sends)"));
             return execute(id, params, signal, update, ctx);
           }
           const { confirm_cross_company: _confirm, company: _company, ...rawArgs } = args;
@@ -442,7 +441,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           // Use the selected enrollment’s own registration, not the primary presence.
           const sender = route && companies && (v7Name === "send" || v7Name === "read" || v7Name === "who") ? await companies.sender(route.company, engine, signal, deps.sessionId?.()) : undefined;
           if (route && (v7Name === "read" || v7Name === "who") && !sender?.presence) {
-            if (v7Only) return toolError("unsupported_feature");
+            if (v7Only) return toolError(noSession(route.company));
             return execute(id, params, signal, update, ctx);
           }
           const session_id = sender?.id ?? current?.session_id;
@@ -450,7 +449,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           const turn = deps.origin?.() ?? { kind: "data" };
           if (v7Name === "send") {
             if (sender && !sender.presence) {
-              if (v7Only || args.files || route?.crossFrom && turn.kind !== "local_user") return toolError("unsupported_feature");
+              if (v7Only || args.files) return toolError(noSession(route!.company));
               return execute(id, params, signal, update, ctx);
             }
             // The local user may answer an item addressed to them by its id (from the
@@ -505,13 +504,18 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
           if (!companies) return await run();
           if (profile.id === "personal" && args.company === undefined && (tool.name === "megamind_who" || (read && !args.with && !args.view))) {
             const ids = tool.name === "megamind_who" ? companies.configured() : companies.usedCompanies();
-            if (!ids.length) return read ? run() : toolError("not_found");
+            if (!ids.length) return toolError("not_found: this person is enrolled in no company yet. Next: enroll in a company, then retry.");
             const results = await Promise.all(ids.map(async company => [company, await inCompany({ company })] as const));
             return toolResult({ content: results.flatMap(([company, result]) => [{ type: "text", text: `Company: ${company}` }, ...result.content]), details: {} });
           }
           const target = oneLine(sending ? args.to : read ? args.with : undefined).trim();
-          const route = await companies.select(args.company, target, sending, args.confirm_cross_company === true ? deps.companyIntent ?? (deps.canConfirmCompany?.() !== false) : false, deps.core, signal);
+          const route = await companies.select(args.company, target, args.confirm_cross_company === true ? deps.companyIntent ?? (deps.canConfirmCompany?.() !== false) : false, deps.core, signal);
           if (!route) return await run();
+          // Same rule for read, who and send: a consented company pair is still
+          // only reached from a turn the local user typed.
+          if (route.crossFrom && deps.origin && deps.origin().kind !== "local_user") {
+            return toolError(`cross_company_requires_local_user: this pane works for ${route.crossFrom}, and only a turn the user typed may reach ${route.company}. Next: ask the user to request it directly.`);
+          }
           if (sending && (args.files !== undefined || args.refs !== undefined || args.thread !== undefined || (args.reply_to !== undefined && route.crossFrom) || args.repo !== undefined)) return toolError("invalid_request");
           if (args.forward_of !== undefined) return toolError("forward_rejected: requests cannot be forwarded across companies");
           return await inCompany(route);
@@ -521,6 +525,8 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     pi.registerTool(deps.disabled?.() ? { ...tool, execute: async () => toolError(MEGAMIND_OFF) } : tool);
   };
   const noPresence = `${megamindName(profile)} has no presence in this session yet: wait for the Mainframe registration`;
+  const noSession = (company: string) => `unsupported_feature: this pane holds no session in ${company} (its hub lacks v7 hidden sessions), so it can only send there and nothing comes back to it. Next: do this from a pane opened in ${company}.`;
+  const hubLacks = (company: string | undefined, feature: string) => `unsupported_feature: the ${company ?? megamindName(profile)} hub does not offer ${feature}. Next: use megamind_send and megamind_read with \`with\`.`;
   const group = `#${chatGroup(profile.id)}`;
   const owners = profile.label ? `the ${profile.label} partners` : "the partners";
 
@@ -759,13 +765,27 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     async execute(_id, params, signal) {
       const args: JsonObject = object(params) ? params : {};
       const withWhom = oneLine(args.with).trim();
+      const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.min(Math.max(Math.trunc(args.limit), 1), LIMITS.chatRead)
+        : undefined;
+      const since = oneLine(args.since).trim();
       try {
         const company = scoped.getStore()?.company;
-        if (company || profile.id === "personal") {
-          if (deps.origin) return toolError("unsupported_feature"); // manual reads never consume a hidden intake receipt
-          if (withWhom) return toolError("This pane can only read replies to its own sends in that company.");
-          const items = company ? await deps.companies!.replies(company) : [];
-          return toolResult({ content: [{ type: "text", text: formatConversation(items, company && companyOf(company)?.label) }], details: { items: items.length } });
+        if (company && !withWhom) {
+          // The background intake owns this sender's receipts; a manual read
+          // would acknowledge items the pane never inserted.
+          if (deps.origin) return toolError(`Replies to this pane's sends in ${company} arrive on their own; a manual inbox read would consume their intake receipt. Next: pass \`with\` (an @handle, session or group) to read that conversation.`);
+          const items = await deps.companies!.replies(company);
+          return toolResult({ content: [{ type: "text", text: formatConversation(items, companyOf(company)?.label) }], details: { items: items.length } });
+        }
+        if (company) {
+          // A conversation read is history: it acknowledges nothing. The hub
+          // decides whether this person may read it, as in any other pane.
+          const core = await routeCore(signal);
+          const sender = await deps.companies!.sender(company, core, signal, deps.sessionId?.());
+          if (!sender.presence) return toolError(noSession(company));
+          const items = await core.read(sender.id, { with: withWhom, ...(limit ? { limit } : {}), ...(since ? { since } : {}) }, signal);
+          return toolResult({ content: [{ type: "text", text: formatConversation(items, companyOf(company)?.label) }], details: { with: withWhom, items: items.length } });
         }
         if (!withWhom) {
           const items = await deps.readInbox();
@@ -776,10 +796,6 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         }
         const current = deps.presence();
         if (!current) return toolError(noPresence);
-        const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
-          ? Math.min(Math.max(Math.trunc(args.limit), 1), LIMITS.chatRead)
-          : undefined;
-        const since = oneLine(args.since).trim();
         const core = await deps.core();
         const read = () => core.read(current.session_id, {
           with: withWhom,

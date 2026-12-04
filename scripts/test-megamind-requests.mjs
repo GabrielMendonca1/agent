@@ -1684,6 +1684,7 @@ try {
         ? { handle: 'other', sessions: [{ session_id: remote }] } : { handle: 'here', sessions: [] }] });
       if (name === 'send') return rpc({ id: args.ask ? 'ownrequest' : 'ownmessage', delivery: company === 'arca' ? 'held' : 'queued' });
       if (name === 'read') {
+        if (args.with) return rpc({ items: [{ id: 'dm1', kind: 'message', from: { handle: 'other' }, body: `${company} conversation`, created_at: '2026-01-01T10:00:00Z' }] });
         if (company === 'arca' && args.session_id === session) pinnedReady.resolve();
         const items = replyBatch;
         replyBatch = [];
@@ -1706,8 +1707,8 @@ try {
           await handlers.get('session_start')({}, ctx);
           if (mode === 'personal') {
             assert.equal(wire.slice(from).some(([, name]) => name === 'hello'), false, 'legacy personal session must not register presence');
-            assert.equal(await send({ to: '@shared' }), 'ambiguous_company: arca, omni');
-            assert.equal(await send({ to: '@nobody' }), 'not_found');
+            assert.match(await send({ to: '@shared' }), /^ambiguous_company: arca, omni\. Next: pass company/);
+            assert.match(await send({ to: '@nobody' }), /^not_found: @nobody is in none of arca, omni\. Next: /);
             assert.equal(wire.filter(([, name]) => name === 'hello').length, 0);
             assert.match(await send({ to: '@shared', company: 'arca' }), /replies cannot come back/i);
             const held = wire.find(([id, name]) => id === 'arca' && name === 'send');
@@ -1724,17 +1725,25 @@ try {
             await waitFor(pinnedReady.promise, 'pinned presence did not start');
             if (mode === 'new-session') {
               const before = readFileSync(log, 'utf8');
-              assert.equal(await send({ to: '@other' }), 'cross_company_requires_confirmation');
+              assert.match(await send({ to: '@other' }), /^cross_company_requires_confirmation: .*confirm_cross_company/);
               ok('cross-company consent is reset by session shutdown', () => assert.equal(readFileSync(log, 'utf8'), before));
               continue;
             }
             const crossSends = () => wire.slice(from).filter(([id, name]) => id === 'omni' && name === 'send');
             assert.match(await send({ to: '@shared' }), /sent/);
-            assert.equal(await send({ to: '@other' }), 'cross_company_requires_confirmation');
-            assert.equal(await send({ to: remote, company: 'omni' }), 'cross_company_requires_confirmation');
+            assert.match(await send({ to: '@other' }), /^cross_company_requires_confirmation: .*confirm_cross_company/);
+            assert.match(await send({ to: remote, company: 'omni' }), /^cross_company_requires_confirmation/);
             assert.equal(crossSends().length, 0);
             assert.equal(existsSync(log), false);
-            assert.equal(await send({ to: '@other', confirm_cross_company: true }), 'cross_company_requires_confirmation');
+            // Reads and who follow the send rule: another company's data needs the same consent.
+            const crossReads = () => wire.slice(from).filter(([id, name]) => id === 'omni' && (name === 'read' || name === 'who' || name === 'acknowledge'));
+            const omniLookups = crossReads().length;
+            assert.match(await run('read', { company: 'omni', with: '@other' }), /^cross_company_requires_confirmation: .*Next: /);
+            assert.match(await run('who', { company: 'omni' }), /^cross_company_requires_confirmation: .*Next: /);
+            assert.match(await run('read', { with: '@other' }), /^cross_company_requires_confirmation/);
+            ok('(b) a company pane reads or lists another company only after the cross-company consent', () =>
+              assert.deepEqual(crossReads().slice(omniLookups).filter(([, name]) => name !== 'who').length, 0));
+            assert.match(await send({ to: '@other', confirm_cross_company: true }), /^cross_company_requires_confirmation/);
             const child = process.env.AGENT_CHILD;
             delete process.env.AGENT_CHILD;
             try { await handlers.get('input')({ source: 'interactive', text: 'I approve ARCA to Omni.' }, ctx); }
@@ -1742,6 +1751,17 @@ try {
             handlers.get('before_agent_start')({ messageType: 'user' }, ctx);
             assert.match(await send({ to: '@other', confirm_cross_company: true }), /sent/);
             assert.match(await send({ to: remote }), /sent/);
+            // Consent and a local turn pass the gate; this legacy hub then has no session to read with.
+            assert.match(await run('read', { with: '@other' }), /^unsupported_feature: this pane holds no session in omni .*Next: /);
+            assert.match(await run('who', { company: 'omni' }), /@other/);
+            const acksBefore = wire.filter(([id, name]) => id === 'omni' && name === 'acknowledge').length;
+            assert.match(await run('read', { company: 'omni' }), /arrive on their own.*Next: /);
+            ok('(a) a manual cross-company inbox read never consumes the hidden intake receipt', () =>
+              assert.equal(wire.filter(([id, name]) => id === 'omni' && name === 'acknowledge').length, acksBefore));
+            await handlers.get('before_agent_start')({ messageType: 'custom', message: { customType: 'arca-megamind-msg', details: {} } }, ctx);
+            assert.match(await run('read', { with: '@other' }), /^cross_company_requires_local_user: .*Next: /);
+            assert.match(await send({ to: remote }), /^cross_company_requires_local_user: .*Next: /);
+            ok('(b) a turn that is not the local user never reads or sends across companies, even after consent', () => true);
             ok('pinned: confirmation lasts for the company pair and every send is audited', () => {
               assert.equal(crossSends().length, 2);
               if (process.platform !== 'win32') assert.equal(statSync(log).mode & 0o777, 0o600); // Windows has no POSIX modes; the per-user profile ACL applies
@@ -2235,7 +2255,7 @@ try {
     writeFileSync(v7Config, readFileSync(priorConfig));
     process.env.ARCA_MEGAMIND_CONFIG = v7Config;
     process.env.ARCA_MEGAMIND_CACHE = join(root, 'v7-cache');
-    const entries = [], sends = [], acks = [];
+    const entries = [], sends = [], acks = [], conversations = [];
     const session = '019a0000-0000-7000-8000-000000000007';
     const features = ['inbox_eligible_only', 'hidden_sessions', 'held_delivery', 'inbox_presence', 'inbox_cursor', 'desktop_ack_notifies', 'collab_v7'];
     const mutations = [];
@@ -2259,6 +2279,7 @@ try {
         case 'who': return rpc({ people: [{ handle: 'ana', org_role: 'member', sessions: [] }] });
         case 'read': {
           if (args.v7) return rpc({ thread: args.v7.id, session: args.v7.session_id });
+          if (args.with) { conversations.push(args); return rpc({ items: [{ id: 'dm1', kind: 'message', from: { handle: 'danilofreire23' }, body: 'Reply from Danilo', created_at: '2026-01-01T10:00:00Z' }] }); }
           assert.deepEqual(args, { session_id: session, cursor: '' });
           ready.resolve();
           const items = nextItems; nextItems = [];
@@ -2515,6 +2536,14 @@ try {
           assert.equal(lastHello.repo_key, undefined);
           assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
         });
+        // The App's personal pane: Gabriel reads his own ARCA DM with Danilo.
+        const acksBefore = acks.length;
+        const dm = await worker.read({ with: '@danilofreire23', company: 'arca' });
+        ok('a personal pane with a v7 origin reads its own DM in an enrolled company', () => {
+          assert.match(dm.content[0].text, /Reply from Danilo/);
+          assert.deepEqual(conversations.at(-1), { session_id: lastHello.session_id, with: '@danilofreire23' });
+        });
+        ok('(a) reading a conversation never acknowledges an intake receipt', () => assert.equal(acks.length, acksBefore));
         const thread = await worker.read({ company: 'arca', view: 'thread', id: 'chat:handoff' });
         assert.match(thread.content[0].text, /chat:handoff/);
         // A local user may answer an item addressed to them by the id shown elsewhere.
