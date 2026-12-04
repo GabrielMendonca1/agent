@@ -169,6 +169,10 @@ export interface MegamindCore {
   readonly group: string;
   /** Metadados opcionais da última consulta who (servidores com metadados de org). */
   readonly whoInfo?: CoreWhoInfo;
+  /** Servidor anunciou `capabilities.<empresa>.surface_v8`: serve as tools v8 (status, delegate, await...). */
+  readonly surfaceV8?: boolean;
+  /** Chama uma tool v8 pedindo o texto conciso do hub (só com `surfaceV8`). */
+  v8?(name: string, args: JsonObject, signal?: AbortSignal, timeoutMs?: number): Promise<V8Result>;
   hello(args: HelloArgs, signal?: AbortSignal): Promise<CoreHello>;
   who(project_id?: string, signal?: AbortSignal): Promise<CorePerson[]>;
   send(session_id: string, args: SendArgs, signal?: AbortSignal): Promise<CoreSent>;
@@ -178,6 +182,9 @@ export interface MegamindCore {
   bye(session_id: string, args: { summary: string; branch?: string; paths?: string[] }, signal?: AbortSignal): Promise<void>;
   ack(session_id: string, ids: string[], signal?: AbortSignal): Promise<void>;
 }
+
+/** Resposta de uma tool v8: texto conciso e dados, ou o erro com campo, dica e candidatos. */
+export type V8Result = { text: string; data?: JsonObject; error?: { code?: string; message?: string; field?: string; expected?: string; hint?: string; candidates?: unknown } };
 
 export const SESSION_STATES = ["working", "idle", "closed"];
 export const SESSION_HARNESSES = ["pi", "claude-code", "codex", "desktop"];
@@ -409,6 +416,7 @@ export class CoreV6 implements MegamindCore {
   private readonly inboxCursor: boolean;
   private readonly agentCwd: boolean;
   private readonly sessionDevice: boolean;
+  readonly surfaceV8: boolean;
   whoInfo?: CoreWhoInfo;
 
   private awaitingHello: boolean;
@@ -419,6 +427,7 @@ export class CoreV6 implements MegamindCore {
     this.inboxCursor = capabilities.inboxCursor === true;
     this.agentCwd = capabilities.agentCwd === true;
     this.sessionDevice = capabilities.sessionDevice === true;
+    this.surfaceV8 = capabilities.surfaceV8 === true;
     this.supportsDirectDelivery = capabilities.directDelivery === true;
     this.supportsLastPrompt = capabilities.lastPrompt === true;
     this.group = capabilities.group ?? CHAT_GROUP;
@@ -587,10 +596,28 @@ export class CoreV6 implements MegamindCore {
   async ack(): Promise<void> {
     // A v6 confirma no `read` (via recibo ou auto-ack), nunca por ID.
   }
+
+  /** Tool v8: `_meta` pede o texto conciso e o `structuredContent`; o erro vem com campo, dica e candidatos. */
+  async v8(name: string, args: JsonObject, signal?: AbortSignal, timeoutMs?: number): Promise<V8Result> {
+    const result = await toolCall(name, args, signal, { meta: { "megamind/surface": "v8" }, ...(timeoutMs ? { timeoutMs } : {}) });
+    const record = object(result) ? result : {};
+    const parts = Array.isArray(record.content) ? record.content : [];
+    const body = parts.map((part) => object(part) ? text(part.text) : undefined).find((value) => value !== undefined) ?? "";
+    if (record.isError === true) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(body); } catch { parsed = undefined; }
+      const error = object(parsed) && object(parsed.error) ? parsed.error : {};
+      return { text: "", error: {
+        ...optional(error, "code"), ...optional(error, "message"), ...optional(error, "field"), ...optional(error, "expected"), ...optional(error, "hint"),
+        ...(error.candidates !== undefined ? { candidates: error.candidates } : {}),
+      } };
+    }
+    return { text: body, ...(object(record.structuredContent) ? { data: record.structuredContent } : {}) };
+  }
 }
 
 /** O que o `initialize` revela: a versão do núcleo e os campos opcionais. */
-export type CoreProbe = { core?: number; features?: string[]; lastPrompt?: boolean; directDelivery?: boolean; inboxCursor?: boolean; agentCwd?: boolean; sessionDevice?: boolean; group?: string; alias?: string };
+export type CoreProbe = { core?: number; surfaceV8?: boolean; features?: string[]; lastPrompt?: boolean; directDelivery?: boolean; inboxCursor?: boolean; agentCwd?: boolean; sessionDevice?: boolean; group?: string; alias?: string };
 
 /** `capabilities.<empresa>.core` e `serverInfo` do `initialize`. */
 export async function probeCore(signal?: AbortSignal): Promise<CoreProbe> {
@@ -613,6 +640,7 @@ export async function probeCore(signal?: AbortSignal): Promise<CoreProbe> {
     inboxCursor: server?.inbox_cursor === true,
     agentCwd: server?.agent_cwd === true,
     sessionDevice: server?.session_device === true,
+    surfaceV8: server?.surface_v8 === true,
   };
   if (core !== undefined) return { core, group, alias, ...optionalCapabilities };
   const version = info ? Number.parseInt(text(info.version) ?? "", 10) : Number.NaN;

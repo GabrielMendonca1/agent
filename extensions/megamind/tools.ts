@@ -354,6 +354,8 @@ function compactRenderers(render: RenderModule | undefined, name: string): Recor
 const DIRECT_TOOLS = new Set(["megamind_who", "megamind_send", "megamind_read", "megamind_task", "megamind_follow", "megamind_fetch"]);
 const BOARD_TOOLS = ["megamind_task", "megamind_follow"];
 const REQUEST_TOOLS = ["megamind_ask", "megamind_reply"];
+/** Tools that exist only on a hub announcing `surface_v8` (hub v8 MCP). */
+export const V8_TOOLS = ["megamind_status", "megamind_delegate", "megamind_await", "megamind_search", "megamind_session", "megamind_board"];
 
 /**
  * Declare the tools the connected hub can serve. Without `collab_v7` the board
@@ -361,11 +363,13 @@ const REQUEST_TOOLS = ["megamind_ask", "megamind_reply"];
  * instead of the deferred request tools opens and finishes nothing. Swap them
  * for `megamind_ask`/`megamind_reply`; a `collab_v7` hub gets the board back.
  */
-export function alignMegamindTools(pi: Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "getAllTools">, features: ReadonlySet<string> | undefined): void {
+export function alignMegamindTools(pi: Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "getAllTools">, features: ReadonlySet<string> | undefined, surfaceV8 = false): void {
   if (!features || typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") return;
   const registered = new Set((pi.getAllTools?.() ?? []).map(tool => tool.name));
   const active = pi.getActiveTools();
-  const [drop, add] = features.has("collab_v7") ? [[], BOARD_TOOLS] : [BOARD_TOOLS, REQUEST_TOOLS];
+  const [baseDrop, baseAdd] = features.has("collab_v7") ? [[], BOARD_TOOLS] : [BOARD_TOOLS, REQUEST_TOOLS];
+  // An older hub has no v8 tools: hide them instead of answering unsupported_feature.
+  const [drop, add] = surfaceV8 ? [baseDrop, [...baseAdd, ...V8_TOOLS]] : [[...baseDrop, ...V8_TOOLS], baseAdd];
   const next = [...active.filter(name => !drop.includes(name)), ...add.filter(name => registered.has(name) && !active.includes(name))];
   if (next.length !== active.length || next.some((name, i) => name !== active[i])) pi.setActiveTools(next);
 }
@@ -920,4 +924,83 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       }
     },
   });
+
+  // Hub v8 tools: one call each where the v6 tools need several (overview,
+  // delegate-and-wait, waiting, search, session control, board and claims).
+  // The hub's concise text is data from other people: control characters and
+  // markers are escaped like every inbox body.
+  const v8Tool = (name: string, hubTool: string, label: string, description: string, parameters: ReturnType<typeof Type.Object>,
+    shape: (args: JsonObject) => { tool?: string; args: JsonObject; wait?: number } | string) => registerTool({
+    name, label, description, parameters,
+    async execute(_id, params, signal) {
+      const args: JsonObject = object(params) ? { ...params } : {};
+      delete args.company;
+      delete args.confirm_cross_company;
+      const call = shape(args);
+      if (typeof call === "string") return toolError(`${name}: ${call}`);
+      try {
+        const core = await routeCore(signal);
+        if (!core.surfaceV8 || !core.v8) return toolError(`unsupported_feature: this ${megamindName(profile)} hub has no ${hubTool} yet; use megamind_who, megamind_ask and megamind_read`);
+        const current = scoped.getStore() ? undefined : deps.presence();
+        const payload: JsonObject = { ...call.args, ...(current ? { session_id: current.session_id } : {}) };
+        const answer = await core.v8(call.tool ?? hubTool, payload, signal, ((call.wait ?? 0) + 15) * 1000);
+        if (answer.error) {
+          const e = answer.error;
+          const candidates = Array.isArray(e.candidates) ? e.candidates.map((c) => safeInline(String(c), 160)).filter(Boolean) : [];
+          return toolError([`${safeInline(e.code ?? "error")}: ${safeInline(e.message ?? "", 300)}`,
+            ...(e.field ? [`field ${safeInline(e.field)}${e.expected ? ` (expected ${safeInline(e.expected, 200)})` : ""}`] : []),
+            ...(e.hint ? [`hint: ${safeInline(e.hint, 300)}`] : []),
+            ...(candidates.length ? [`candidates: ${candidates.join(" | ")}`] : [])].join("\n"));
+        }
+        return toolResult({ content: [{ type: "text", text: safeBody(answer.text) }], details: answer.data ?? {} });
+      } catch (error) {
+        return toolError(formatCoreError(error, profile));
+      }
+    },
+  });
+  const opt = (schema: Parameters<typeof Type.Optional>[0]) => Type.Optional(schema);
+  const pick = (args: JsonObject, ...keys: string[]): JsonObject => Object.fromEntries(keys.filter((key) => args[key] !== undefined).map((key) => [key, args[key]]));
+
+  v8Tool("megamind_status", "status", "Megamind Status",
+    `One-call overview. scope me (default): your sessions, unread inbox, asks waiting for you, your delegations. project: priority, blockers, who works there, board and claims. company: everyone's sessions.`,
+    Type.Object({ scope: opt(Type.String({ description: "me | project | company" })), project_id: opt(Type.String({ description: "required for scope project" })) }),
+    (args) => ({ args: pick(args, "scope", "project_id") }));
+  v8Tool("megamind_delegate", "delegate", "Megamind Delegate",
+    `Give a task to a session (id, prefix or label), @person or project:<id> (your live session there) and track it; wait_s (max 50) waits for the result in the same call.`,
+    Type.Object({ to: Type.String(), title: Type.String(), body: Type.String(), wait_s: opt(Type.Number({ description: "seconds to wait for the result (0-50)" })) }),
+    (args) => looksSecret(String(args.body ?? "")) ? `the body ${SECRET_MSG}` : { args: pick(args, "to", "title", "body", "wait_s"), wait: Number(args.wait_s ?? 0) });
+  v8Tool("megamind_await", "await", "Megamind Await",
+    `Wait (max 50 s) until delegation, ask or command ids finish, or (inbox: true) until something arrives. Returns ready and pending.`,
+    Type.Object({ ids: opt(Type.Array(Type.String())), inbox: opt(Type.Boolean()), timeout_s: opt(Type.Number({ description: "0-50, default 25" })) }),
+    (args) => ({ args: pick(args, "ids", "inbox", "timeout_s"), wait: Number(args.timeout_s ?? 25) }));
+  v8Tool("megamind_search", "search", "Megamind Search",
+    `Find past messages, asks/delegations, handoffs, sessions or board entries by words (e.g. "when did we decide X").`,
+    Type.Object({ query: Type.String(), in: opt(Type.String({ description: "all | messages | tasks | handoffs | sessions | board" })), project_id: opt(Type.String()) }),
+    (args) => ({ args: pick(args, "query", "in", "project_id") }));
+  v8Tool("megamind_session", "session_read", "Megamind Session",
+    `Read or control a session. action read (view summary | history | transcript), start (project_id or cwd, prompt: opens an agent on your online computer), steer (input to one of your sessions), stop.`,
+    Type.Object({
+      action: Type.String({ description: "read | start | steer | stop" }),
+      session: opt(Type.String({ description: "session id, 6+ hex prefix or label (read, steer, stop)" })),
+      view: opt(Type.String({ description: "summary | history | transcript" })),
+      project_id: opt(Type.String()), cwd: opt(Type.String()), prompt: opt(Type.String()),
+      harness: opt(Type.String({ description: "pi | claude | codex" })),
+      input: opt(Type.String()), wait_s: opt(Type.Number({ description: "0-50" })),
+    }),
+    (args) => {
+      const action = String(args.action ?? "");
+      const wait = Number(args.wait_s ?? 0);
+      if (action === "read") return { tool: "session_read", args: pick(args, "session", "view", "wait_s"), wait: args.view === "transcript" ? (args.wait_s === undefined ? 20 : wait) : 0 };
+      if (action === "start") return { tool: "session_start", args: pick(args, "project_id", "cwd", "prompt", "harness", "wait_s"), wait };
+      if (action === "steer") return looksSecret(String(args.input ?? "")) ? `the input ${SECRET_MSG}` : { tool: "session_steer", args: pick(args, "session", "input") };
+      if (action === "stop") return { tool: "session_stop", args: pick(args, "session") };
+      return "action must be read | start | steer | stop";
+    });
+  v8Tool("megamind_board", "task", "Megamind Board",
+    `Project board and area claims. op claim (areas: paths, dir/ prefixes, globs or path#symbol; mode exclusive|shared; overlaps are refused or shared and both sides are told), release, note (kind decision|blocker|note, text), done (text; releases the task's claims), board (read).`,
+    Type.Object({
+      op: Type.String({ description: "claim | release | note | done | board" }), project_id: opt(Type.String()), task: opt(Type.String()),
+      areas: opt(Type.Array(Type.String())), mode: opt(Type.String()), takeover: opt(Type.Boolean()), kind: opt(Type.String()), text: opt(Type.String()),
+    }),
+    (args) => looksSecret(String(args.text ?? "")) ? `the text ${SECRET_MSG}` : { args: pick(args, "op", "project_id", "task", "areas", "mode", "takeover", "kind", "text") });
 }

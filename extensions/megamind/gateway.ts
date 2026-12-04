@@ -269,7 +269,7 @@ export async function readBoundedJson(response: Response, maxBytes: number, sign
 }
 
 /** `signal` do chamador cancela junto com o timeout próprio da chamada. */
-export async function callGateway(method: string, params: JsonObject, signal?: AbortSignal): Promise<unknown> {
+export async function callGateway(method: string, params: JsonObject, signal?: AbortSignal, timeoutMs = TIMEOUT_MS): Promise<unknown> {
   const lifetime = sessionSignal.getStore();
   signal = lifetime && signal ? AbortSignal.any([lifetime, signal]) : lifetime ?? signal;
   let auth: Awaited<ReturnType<typeof gatewayAuth>>;
@@ -291,7 +291,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
   const abort = () => controller.abort();
   if (signal?.aborted) abort();
   signal?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(abort, TIMEOUT_MS);
+  const timer = setTimeout(abort, timeoutMs);
   try {
     const response = await fetch(endpoint, {
       method: "POST",
@@ -341,8 +341,8 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
 }
 
 /** Atalho de `tools/call`: só o nome e os argumentos mudam entre chamadas. */
-export function toolCall(name: string, args: JsonObject, signal?: AbortSignal): Promise<unknown> {
-  return callGateway("tools/call", { name, arguments: args }, signal);
+export function toolCall(name: string, args: JsonObject, signal?: AbortSignal, options: { meta?: JsonObject; timeoutMs?: number } = {}): Promise<unknown> {
+  return callGateway("tools/call", { name, arguments: args, ...(options.meta ? { _meta: options.meta } : {}) }, signal, options.timeoutMs);
 }
 
 /** Chamadas internas só avançam estado depois de aceitas pelo MCP. */

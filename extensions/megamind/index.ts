@@ -648,7 +648,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // session's actor, and the wire item carries no sender (read.schema.json
     // #/$defs/control). Requiring from_via/from_owner_id dropped every real
     // control. Sender fields, when present, must still match the owner.
-    const trusted = controls.filter((item) => hasAuthority(proof, item.from_via ?? "oauth", item.from_owner_id ?? proof.owner));
+    // Hub v8 also queues controls for the owner's own device credentials
+    // (from_via "device"); the hub refuses anyone but the session owner.
+    const trusted = controls.filter((item) => hasAuthority(proof, item.from_via === "device" ? "oauth" : item.from_via ?? "oauth", item.from_owner_id ?? proof.owner));
     // Close is not queued behind a transcript or a model turn.
     const close = trusted.find((item) => item.action === "close");
     const rpc = (name: string, args: Record<string, unknown>, signal: AbortSignal) =>
@@ -1153,7 +1155,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
             throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
           }
           v7Inbox = engine.features?.has("inbox_eligible_only") === true;
-          alignMegamindTools(pi, engine.features);
+          alignMegamindTools(pi, engine.features, engine.surfaceV8 === true);
           const owner = text(resultRecord(hello.session)?.owner_id);
           if (canUpdateProof()) {
             const reconnect = reconnectingAuth;

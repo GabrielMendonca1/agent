@@ -348,8 +348,41 @@ try {
     assert.deepEqual(Object.keys(tools.get('megamind_ask').parameters.properties), ['to', 'title', 'body', 'project_id', 'company', 'confirm_cross_company']);
     assert.deepEqual(tools.get('megamind_ask').parameters.required, ['to', 'title', 'body']);
     assert.ok(tools.has('megamind_projects'));
-    assert.equal(tools.size, 9);
+    assert.equal(tools.size, 15);
+    for (const name of ['megamind_status', 'megamind_delegate', 'megamind_await', 'megamind_search', 'megamind_session', 'megamind_board']) assert.equal(tools.get(name).exposure, 'deferred');
   });
+  {
+    const old = await tools.get('megamind_status').execute('call', {});
+    ok('v8 tools refuse on a hub without surface_v8', () => assert.match(old.content[0].text, /^unsupported_feature/));
+  }
+  {
+    const saved = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = async (_url, init) => {
+      const { params } = JSON.parse(init.body);
+      seen.push(params);
+      if (params.arguments.to === '@nobody') return Response.json({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'not_found', message: 'No partner.', field: 'to', hint: 'Use one of candidates.', candidates: ['@ana'] } }) }] } });
+      return Response.json({ result: { content: [{ type: 'text', text: 'id: req1\nstate: done\nresult: shipped \u001b[31m' }], structuredContent: { id: 'req1', state: 'done' } } });
+    };
+    try {
+      const v8tools = new Map();
+      registerMegamindTools({ registerTool: (tool) => v8tools.set(tool.name, tool) }, {
+        presence: () => ({ session_id: 'sender', project_id: 'project' }),
+        core: async () => new CoreV6({ surfaceV8: true }), now: Date.now,
+      });
+      const done = await v8tools.get('megamind_delegate').execute('call', { to: 'project:x', title: 't', body: 'b', wait_s: 5 });
+      const miss = await v8tools.get('megamind_delegate').execute('call', { to: '@nobody', title: 't', body: 'b' });
+      ok('v8 delegate passes session and _meta, escapes hub text and surfaces field, hint and candidates', () => {
+        assert.deepEqual(seen[0], { name: 'delegate', arguments: { to: 'project:x', title: 't', body: 'b', wait_s: 5, session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
+        assert.match(done.content[0].text, /state: done/);
+        assert.doesNotMatch(done.content[0].text, /\u001b/);
+        assert.deepEqual(done.details, { id: 'req1', state: 'done' });
+        assert.match(miss.content[0].text, /^not_found: No partner\.\nfield to\nhint: Use one of candidates\.\ncandidates: @ana$/);
+      });
+    } finally {
+      globalThis.fetch = saved;
+    }
+  }
   const result = await tools.get('megamind_ask').execute('call', { to: '@handle', title: 'work', body: 'context' });
   ok('tool creates person request and reports its id', () => assert.match(result.content[0].text, /request123/));
   ok('six Megamind tools are direct; legacy aliases remain deferred', () => {
@@ -1514,7 +1547,7 @@ try {
     const features = advertised ? ['operator_grants', 'device_commands', 'inbox_presence'] : [];
     // The hub (read.schema.json #/$defs/control) queues a control only for the session
     // owner's granted OAuth client; items without sender fields are that owner's.
-    let items = [control('forged', 'close', { from_via: 'device' }),
+    let items = [control('forged', 'close', { from_via: 'session' }),
       control('foreign', 'close', { from_owner_id: 'someoneelse' }), control('readshort', 'transcript', { limit: 6, since: stamp }),
       control('readsince', 'transcript', { since: stamp }), control('bare', 'transcript', { from_via: undefined, from_owner_id: undefined, limit: 1 })];
     extension({ on: (name, fn) => handlers.set(name, fn), registerTool: tool => tools.set(tool.name, tool),
