@@ -388,7 +388,14 @@ try {
       // The single door to another project: session_start; the hub links the origin (the caller).
       const opened = await v8tools.get('megamind_session').execute('call', { action: 'start', project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' } });
       ok('megamind_session start calls session_start with project, prompt, worktree and origin_session_id', () => {
-        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, wait_s: 45, session_id: 'sender', origin_session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
+        const { request_id, ...startArgs } = seen.at(-1).arguments;
+        assert.deepEqual({ ...seen.at(-1), arguments: startArgs }, { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, wait_s: 45, session_id: 'sender', origin_session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
+        assert.match(request_id, /^[0-9a-f-]{36}$/u, 'each deliberate start carries its own request_id');
+      });
+      await v8tools.get('megamind_session').execute('call', { action: 'start', project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' } });
+      ok('two deliberate identical starts carry different request_ids, so the hub does not collapse them', () => {
+        const starts = seen.filter(call => call.name === 'session_start').slice(-2).map(call => call.arguments.request_id);
+        assert.notEqual(starts[0], starts[1]);
         assert.doesNotMatch(opened.content[0].text, /^megamind_session:/);
         assert.match(opened.content[0].text, /\nSession ids: 01a241cd-ba9b-757d-af52-1e5655c24c00$/, 'the child id comes back in full, not as an 8-char prefix');
       });

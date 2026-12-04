@@ -1041,7 +1041,9 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         if (looksSecret(String(args.prompt))) return `the prompt ${SECRET_MSG}`;
         // origin_session_id defaults to the caller on the hub: the result returns here.
         // Wait for the child by default, so the answer carries its session id.
-        return { tool: "session_start", args: { ...pick(args, "project_id", "prompt", "worktree", "harness"), wait_s: args.wait_s ?? 45 }, wait: typeof args.wait_s === "number" ? wait : 45 };
+        // One request_id per intentional call, reused by the retry below, so the hub
+        // collapses retries but never two deliberate starts with the same arguments.
+        return { tool: "session_start", args: { ...pick(args, "project_id", "prompt", "worktree", "harness"), wait_s: args.wait_s ?? 45, request_id: randomUUID() }, wait: typeof args.wait_s === "number" ? wait : 45 };
       }
       if (action === "steer") return looksSecret(String(args.input ?? "")) ? `the input ${SECRET_MSG}` : { tool: "session_steer", args: pick(args, "session", "input") };
       if (action === "stop") return { tool: "session_stop", args: pick(args, "session") };
