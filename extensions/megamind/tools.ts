@@ -984,12 +984,13 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         // status names the calling session and its company; session ids the hub
         // shortens in text (start, await) are listed in full so they can be used.
         const me = object(answer.data) && object(answer.data.me) ? answer.data.me : undefined;
-        const self = (call.tool ?? hubTool) === "status" && me ? text(me.session_id) : undefined;
+        // Without our session_id the hub describes the credential's own MCP row, not this pane.
+        const self = (call.tool ?? hubTool) === "status" && me && session_id && payload.session_id ? text(me.session_id) : undefined;
         const companyId = route?.company ?? (isCompanySlug(profile.id) ? profile.id : core.authContext?.company);
         const companyLabel = companyId ? companyOf(companyId)?.label ?? companyId : megamindName(profile);
         const body = safeBody(answer.text);
         const head = (call.tool ?? hubTool) === "status"
-          ? [`This session: ${self ? safeInline(self, 64) : session_id ?? "not registered yet"} · company ${safeInline(companyLabel, 80)}${companyId ? ` (${companyId})` : ""}`]
+          ? [`This session: ${self ? safeInline(self, 64) : payload.session_id && session_id ? session_id : "not registered yet (no presence: messages cannot be sent or received here)"} · company ${safeInline(companyLabel, 80)}${companyId ? ` (${companyId})` : ""}`]
           : [];
         const ids = [...new Set(fullSessionIds(answer.data))].filter(id => id !== session_id && id !== self);
         const tail = ids.length && (call.tool ?? hubTool) !== "status" ? [`Session ids: ${ids.join(", ")}`] : [];

@@ -359,9 +359,11 @@ try {
   {
     const saved = globalThis.fetch;
     const seen = [];
+    let seenStatusFallback = false;
     globalThis.fetch = async (_url, init) => {
       const { params } = JSON.parse(init.body);
       seen.push(params);
+      if (params.name === 'status' && params.arguments.scope === 'me' && seenStatusFallback) return Response.json({ result: { content: [{ type: 'text', text: 'You: @gabriel (G)' }], structuredContent: { me: { handle: 'gabriel', session_id: '37e22335-0000-7000-8000-000000000000' } } } });
       if (params.name === 'status' && params.arguments.scope === 'me') return Response.json({ result: { content: [{ type: 'text', text: 'You: @gabriel (G)\nSessions (1):' }], structuredContent: { me: { handle: 'gabriel', session_id: params.arguments.session_id } } } });
       if (params.name === 'status' && params.arguments.session_id) return Response.json({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'invalid_request', message: 'Unknown argument session_id.', field: 'session_id', hint: 'Remove session_id.' } }) }] } });
       if (params.name === 'session_start') return Response.json({ result: { content: [{ type: 'text', text: 'State: started\nsession: 01a241cd pi' }], structuredContent: { state: 'started', session: { session_id: '01a241cd-ba9b-757d-af52-1e5655c24c00', origin_session_id: 'sender' } } } });
@@ -391,6 +393,13 @@ try {
         assert.match(opened.content[0].text, /\nSession ids: 01a241cd-ba9b-757d-af52-1e5655c24c00$/, 'the child id comes back in full, not as an 8-char prefix');
       });
       const mine = await v8tools.get('megamind_status').execute('call', { scope: 'me' });
+      const unregistered = new Map();
+      registerMegamindTools({ registerTool: (tool) => unregistered.set(tool.name, tool) }, { presence: () => undefined, core: async () => new CoreV6({ surfaceV8: true }), now: Date.now });
+      seenStatusFallback = true;
+      const nobody = await unregistered.get('megamind_status').execute('call', { scope: 'me' });
+      seenStatusFallback = false;
+      ok('without presence, status never presents the credential\'s MCP row as this session', () =>
+        assert.match(nobody.content[0].text, /^This session: not registered yet \(no presence/));
       ok('status names the calling session and its company, so a pane learns both', () => assert.match(mine.content[0].text, /^This session: sender · company [^\n]+\nYou: @gabriel/));
       const status = await v8tools.get('megamind_status').execute('call', {});
       ok('a hub without session_id on status still answers: the call is retried without it', () => {
