@@ -965,7 +965,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         const session_id = route ? (sender?.presence ? sender.id : undefined) : deps.presence()?.session_id;
         if (call.tool === "session_start" && !session_id) return toolError(`${name}: this pane holds no session in ${route?.company ?? megamindName(profile)}, so the result could not come back. Next: wait for the Mainframe registration and retry.`);
         const payload: JsonObject = { ...call.args, ...(session_id ? { session_id } : {}),
-          ...(call.tool === "session_start" && session_id ? { origin_session_id: session_id } : {}) };
+          ...(call.tool === "session_start" && session_id ? { origin_session: session_id } : {}) };
         const answer = await core.v8(call.tool ?? hubTool, payload, signal, ((call.wait ?? 0) + 15) * 1000);
         if (answer.error) {
           const e = answer.error;

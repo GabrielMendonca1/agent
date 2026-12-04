@@ -382,8 +382,8 @@ try {
       });
       // The single door to another project: session_start; the hub links the origin (the caller).
       const opened = await v8tools.get('megamind_session').execute('call', { action: 'start', project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' } });
-      ok('megamind_session start calls session_start with project, prompt, worktree and origin_session_id', () => {
-        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender', origin_session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
+      ok('megamind_session start calls session_start with project, prompt, worktree and origin_session', () => {
+        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender', origin_session: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
         assert.doesNotMatch(opened.content[0].text, /^megamind_session:/);
       });
       const before = seen.length;
