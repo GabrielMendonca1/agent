@@ -3006,6 +3006,60 @@ try {
       assert.equal(deliveryKey({ ...update('done'), version: 3, wireKind: 'request_update' }), 'request_update:req1:3'));
   }
 
+  {
+    // §8: the Agent reads mm's onboarding plan and applies it only after the user's yes here.
+    const { registerOnboardTool } = await jiti.import(join(repo, 'extensions/megamind/onboard.ts'));
+    const mmHome = join(root, 'onboard-home');
+    const calls = [];
+    let turn = 'data', approved = false, applyError;
+    const plan = { plan_id: 'plan1', generated_at: '2026-12-04T20:00:00Z', partial: false, companies: [{ slug: 'arca', name: 'ARCA', base: '/Users/x/ARCA',
+      matched: [{ project_id: 'formas-ufba', folder: '/Users/x/ARCA/clientes/formas-ufba', repo_key: 'github.com/arca/formas-ufba', by: 'remote', alternatives: [] },
+        { project_id: 'site-x', folder: '/Users/x/code/site-x', repo_key: 'github.com/arca/site-x', by: 'name', alternatives: [] }],
+      layout: { spread: true, parents: ['/Users/x/ARCA/clientes', '/Users/x/code'], choices: ['keep', 'organize'], organize_target: '/Users/x/ARCA', moves: [{ from: '/Users/x/code/site-x', to: '/Users/x/ARCA/site-x' }] },
+      missing: [{ project_id: 'radar', title: 'Radar', clone_url: 'https://github.com/arca/radar', target: '/Users/x/ARCA/radar' }],
+      conflicts: [{ folder: '/Users/x/shared', projects: ['arca/x', 'omni/y'] }] }] };
+    const fakeFetch = async (url, init) => {
+      calls.push({ url: String(url), method: init.method, auth: new Headers(init.headers).get('authorization'), body: init.body ? JSON.parse(init.body) : undefined });
+      if (String(url).includes('/v1/onboard/plan')) return Response.json(plan);
+      if (applyError) return Response.json(applyError, { status: 409 });
+      return Response.json({ plan_id: 'plan1', mapped: ['formas-ufba'], moved: [], cloned: [] });
+    };
+    const tools = new Map();
+    registerOnboardTool({ registerTool: tool => tools.set(tool.name, tool) }, { origin: () => ({ kind: turn }), userApproved: () => approved, company: () => undefined, fetch: fakeFetch, env: { MEGAMIND_HOME: mmHome } });
+    const onboard = async args => (await tools.get('megamind_onboard').execute('call', args)).content[0].text;
+    const absent = await onboard({});
+    ok('§8 without a running mm, onboard names the reason and the next step', () => assert.match(absent, /^mm_unavailable: mm is not running on this machine\. Next: /));
+    mkdirSync(join(mmHome, 'mm'), { recursive: true });
+    writeFileSync(join(mmHome, 'mm', 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54214', token: 'fixture-mm-token', pid: 1, version: 't' }));
+    const shown = await onboard({ action: 'plan', company: 'arca' });
+    ok('§8 plan reads mm\'s local API with its bearer and shows every map, move, clone and conflict', () => {
+      assert.deepEqual(calls[0], { url: 'http://127.0.0.1:54214/v1/onboard/plan?company=arca', method: 'GET', auth: 'Bearer fixture-mm-token', body: undefined });
+      assert.match(shown, /formas-ufba → \/Users\/x\/ARCA\/clientes\/formas-ufba/);
+      assert.match(shown, /site-x → \/Users\/x\/code\/site-x \[by name only: check it\]/);
+      assert.match(shown, /\/Users\/x\/code\/site-x → \/Users\/x\/ARCA\/site-x/);
+      assert.match(shown, /radar ← https:\/\/github\.com\/arca\/radar → \/Users\/x\/ARCA\/radar/);
+      assert.match(shown, /\/Users\/x\/shared: arca\/x, omni\/y/);
+      assert.match(shown, /Next: show this plan to the user and ask once with ask_user/);
+    });
+    const apply = { action: 'apply', plan_id: 'plan1', accept: ['formas-ufba'], layout: { arca: 'organize' }, clone: ['radar'] };
+    assert.match(await onboard(apply), /^forbidden: only a turn the user typed/);
+    turn = 'local_user';
+    assert.match(await onboard(apply), /^approval_required: /);
+    approved = true;
+    assert.match(await onboard({ ...apply, plan_id: 'other' }), /^not_found: this session has not shown that plan/);
+    assert.match(await onboard({ ...apply, accept: ['invented'] }), /^invalid_request: invented is not a match/);
+    assert.match(await onboard({ ...apply, clone: ['formas-ufba'] }), /^invalid_request: formas-ufba is not a missing clone/);
+    ok('§8 apply needs a turn typed here, the user\'s yes and only what the plan showed', () => assert.equal(calls.length, 1));
+    applyError = { error: 'plan_stale', message: 'catalog changed' };
+    assert.match(await onboard(apply), /^plan_stale: catalog changed\. Next: call megamind_onboard \{action:"plan"\} again/);
+    applyError = undefined;
+    const done = await onboard(apply);
+    ok('§8 an approved apply posts exactly plan_id, accept, layout and clone to mm', () => {
+      assert.deepEqual(calls.at(-1), { url: 'http://127.0.0.1:54214/v1/onboard/apply', method: 'POST', auth: 'Bearer fixture-mm-token', body: { plan_id: 'plan1', accept: ['formas-ufba'], layout: { arca: 'organize' }, clone: ['radar'] } });
+      assert.match(done, /^Applied plan plan1\./);
+    });
+  }
+
 } finally {
   globalThis.fetch = savedFetch;
   if (savedConfig === undefined) delete process.env.ARCA_MEGAMIND_CONFIG;
