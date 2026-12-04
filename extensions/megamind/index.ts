@@ -280,6 +280,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   }
   let locallyPrompted = false;
   let originRef: string | undefined;
+  // The hub accepts a member turn_origin only for a reply_ref it committed to
+  // this session's v7 intake; any other delivery speaks as data.
+  let originCommitted = false;
   // Origin of the last settled turn: a subagent/jobs/checks result arrives after
   // agent_settled reset origin, and continues the work of that turn.
   let settledOrigin = DATA;
@@ -807,7 +810,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // and kept in context, but never starts or steers a turn here. The hub
       // marks it wake:false; older hubs are recognized by the same shape.
       const informational = items.length > 0 && items.every(item => item.wake === false || item.kind === "message" && !item.reply_to && !item.ask
-        && /^(?:@|actor:)/iu.test(item.to ?? "") && classify(item, "body").kind === "owner"
+        && (item.to_kind === "actor" || /^(?:@|actor:)/iu.test(item.to ?? "")) && classify(item, "body").kind === "owner"
         && (item.message ? !(Array.isArray(item.message.parts) && item.message.parts.some(part => object(part) && part.provenance === "human_prompt")) : item.from.kind === "agent"));
       if (steer && !informational && (!origins.length || !origins.every(o => o.kind === "owner" || o.kind === "operator"))) return false;
 
@@ -823,7 +826,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // The extension SDK returns void; Pi reports async rejection only to its host.
       pi.sendMessage(
         { customType: MESSAGE_TYPE, content: images.length ? [{ type: "text", text: content }, ...images] : content,
-          display: true, details: { inboxInsertion: markers[0], inboxInsertions: markers, intakeCompany: auth.company, intakeKeys: stageKey(items), deliveryOrigin, replyRef: items.length === 1 ? items[0]?.reply_ref : undefined } },
+          display: true, details: { inboxInsertion: markers[0], inboxInsertions: markers, intakeCompany: auth.company, intakeKeys: stageKey(items), intakeCommitted: v7Inbox, deliveryOrigin, replyRef: items.length === 1 ? items[0]?.reply_ref : undefined } },
         informational ? { triggerTurn: false, deliverAs: "followUp" } : { triggerTurn: true, deliverAs: steer ? "steer" : "followUp" },
       );
       return true;
@@ -1615,7 +1618,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       megamindLabel: () => inboxLabel(),
       disabled: () => megamindDisabled(),
       companies,
-      origin: () => ({ kind: origin.kind === "owner" ? "local_user" : origin.kind,
+      origin: () => origin.kind === "member" && !originCommitted ? { kind: "data" } : ({ kind: origin.kind === "owner" ? "local_user" : origin.kind,
         ...(origin.company ? { tenant: origin.company } : {}), ...(originRef ? { reply_ref: originRef } : {}) }),
       userPrompt: () => humanInputs,
       repoKey: () => repo.repo_key,
@@ -1653,6 +1656,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   pi.on("before_agent_start", event => {
     originRef = undefined;
+    originCommitted = false;
     if (event.messageType !== "custom") {
       locallyPrompted = nextUserInput;
       origin = nextUserInput ? OWNER : DATA;
@@ -1670,6 +1674,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (key) {
       deliveryOrigins.delete(key);
       originRef = object(details) ? text(details.replyRef) : undefined;
+      originCommitted = object(details) && details.intakeCommitted === true;
     }
   });
 
@@ -1686,6 +1691,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     locallyPrompted = false;
     origin = steered;
     originRef = text(message.details.replyRef);
+    originCommitted = message.details.intakeCommitted === true;
   });
 
   pi.on("tool_call", async (event, ctx) => {

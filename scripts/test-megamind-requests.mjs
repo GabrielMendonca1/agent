@@ -2352,6 +2352,7 @@ try {
         if (pid) assert.ok(Number.isFinite(Date.parse(pid)));
         assert.deepEqual(acks, [receipt, receipt]);
         assert.match(delivered.content, /^\[MM committed ana → proj ref=chat:committed\]/);
+        assert.equal(delivered.details.intakeCommitted, true, 'only a committed v7 intake delivery may later speak as member');
         assert.doesNotMatch(delivered.content, /fenced|selfecho|Outgoing request/);
       });
       const before = worker.handlers.get('before_agent_start');
@@ -2723,7 +2724,7 @@ try {
       await until(() => sent.length === 3, 'busy session did not take the informational report');
       entries.push({ type: 'custom_message', ...sent[2].message });
       idle = true;
-      reads.push([report('info2', '@gabriel')]);
+      reads.push([{ ...report('info2', '75sraazz26kx23l'), to_kind: 'actor' }]);
       await poll();
       await until(() => sent.length === 4, 'idle session did not take the informational report');
       entries.push({ type: 'custom_message', ...sent[3].message });

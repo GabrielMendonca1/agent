@@ -68,6 +68,8 @@ export type CoreItem = {
   from_owner_id?: string;
   from_via?: string;
   to?: string;
+  /** Hub: kind of the original address (actor = a person). */
+  to_kind?: string;
   body?: string;
   result?: string;
   result_owner_id?: string;
@@ -294,6 +296,7 @@ export function parseItem(value: unknown): CoreItem | undefined {
     ...optional(value, "from_owner_id"),
     ...optional(value, "from_via"),
     ...optional(value, "to"),
+    ...optional(value, "to_kind"),
     ...optional(value, "body"),
     ...optional(value, "result"),
     ...optional(value, "result_owner_id"),
