@@ -1626,6 +1626,25 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     });
   }
 
+  // The Agent knows its harness: company, project and session, and the one door
+  // to another project. Hidden helpers that edit or run code elsewhere are
+  // refused structurally by subagent/jobs; this line only names the route.
+  pi.on("before_agent_start", event => {
+    if (megamindDisabled() || typeof event?.systemPrompt !== "string" || (process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1") return;
+    const profile = megamindProfile();
+    const company = profile.id === "personal"
+      ? `a Personal pane (enrolled in ${companies.configured().join(", ") || "no company"}; pass company when it is ambiguous)`
+      : `company ${profile.label ?? profile.id}`;
+    const project = presence?.project_id ?? repo.repo_key ?? repo.root;
+    // mm opened this session for another one: the result goes back there.
+    const originSession = process.env.MEGAMIND_ORIGIN_SESSION?.trim();
+    const command = process.env.MEGAMIND_OPEN_COMMAND_ID?.trim();
+    const report = originSession && /^[0-9a-f-]{8,64}$/iu.test(originSession)
+      ? `\nThis session was opened by session ${originSession}${command && /^[\w:-]{1,128}$/u.test(command) ? ` (open command ${command})` : ""}. When the work is done or blocked, report there: megamind_send({ to: "${originSession}", body: "${command && /^[\w:-]{1,128}$/u.test(command) ? `[${command}] ` : ""}<what changed, how it was verified, what is open>" }).`
+      : "";
+    return { systemPrompt: `${event.systemPrompt}\n\n<megamind_harness>\nMegamind: ${company}${project ? `, project ${project}` : ""}${sessionId ? `, session ${sessionId}` : ""}. To edit or run code in another project, use megamind_session({ action: "start", project_id, prompt }): mm opens a visible session there (App tab or standalone Agent) and its result returns to this session. Hidden helpers that edit or execute stay in this repository; read-only research may look elsewhere.${report}\n</megamind_harness>` };
+  });
+
   pi.on("before_agent_start", event => {
     originRef = undefined;
     if (event.messageType !== "custom") {

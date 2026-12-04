@@ -351,7 +351,8 @@ function compactRenderers(render: RenderModule | undefined, name: string): Recor
   };
 }
 
-const DIRECT_TOOLS = new Set(["megamind_who", "megamind_send", "megamind_read", "megamind_task", "megamind_follow", "megamind_fetch"]);
+// megamind_session is direct: its start is the only door to another project.
+const DIRECT_TOOLS = new Set(["megamind_who", "megamind_send", "megamind_read", "megamind_task", "megamind_follow", "megamind_fetch", "megamind_session"]);
 const BOARD_TOOLS = ["megamind_task", "megamind_follow"];
 const REQUEST_TOOLS = ["megamind_ask", "megamind_reply"];
 /** Tools that exist only on a hub announcing `surface_v8` (hub v8 MCP). */
@@ -994,12 +995,13 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
     Type.Object({ query: Type.String(), in: opt(Type.String({ description: "all | messages | tasks | handoffs | sessions | board" })), project_id: opt(Type.String()) }),
     (args) => ({ args: pick(args, "query", "in", "project_id") }));
   v8Tool("megamind_session", "session_read", "Megamind Session",
-    `Read or control a session. action read (view summary | history | transcript), start (project_id or cwd, prompt: opens an agent on your online computer), steer (input to one of your sessions), stop.`,
+    `Read, open or control a session. action start is the only way to work in another project: project_id + prompt (worktree: true or {branch, base} for a new worktree made by mm); mm opens it as an App tab or a standalone Agent and its result returns to this session. read (view summary | history | transcript), steer (input to one of your sessions), stop.`,
     Type.Object({
       action: Type.String({ description: "read | start | steer | stop" }),
       session: opt(Type.String({ description: "session id, 6+ hex prefix or label (read, steer, stop)" })),
       view: opt(Type.String({ description: "summary | history | transcript" })),
-      project_id: opt(Type.String()), cwd: opt(Type.String()), prompt: opt(Type.String()),
+      project_id: opt(Type.String({ description: "start: Megamind project id (megamind_projects lists them)" })), prompt: opt(Type.String({ description: "start: brief with objective, done condition, verification and limits" })),
+      worktree: opt(Type.Union([Type.Boolean(), Type.Object({ branch: opt(Type.String()), base: opt(Type.String()) })], { description: "start: true or {branch, base} for a new worktree (mm creates it)" })),
       harness: opt(Type.String({ description: "pi | claude | codex" })),
       input: opt(Type.String()), wait_s: opt(Type.Number({ description: "0-50" })),
     }),
@@ -1007,7 +1009,14 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       const action = String(args.action ?? "");
       const wait = Number(args.wait_s ?? 0);
       if (action === "read") return { tool: "session_read", args: pick(args, "session", "view", "wait_s"), wait: args.view === "transcript" ? (args.wait_s === undefined ? 20 : wait) : 0 };
-      if (action === "start") return { tool: "session_start", args: pick(args, "project_id", "cwd", "prompt", "harness", "wait_s"), wait };
+      if (action === "start") {
+        // A subagent never opens sessions, so a hidden helper cannot open tabs recursively.
+        if ((process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1" || process.env.AGENT_NO_DELEGATE === "1") return "a subagent does not open sessions. Next: report the need to the session that launched you.";
+        if (!args.project_id || !String(args.prompt ?? "").trim()) return "start needs project_id and prompt. Next: megamind_projects lists the project ids.";
+        if (looksSecret(String(args.prompt))) return `the prompt ${SECRET_MSG}`;
+        // origin_session defaults to the caller on the hub: the result returns here.
+        return { tool: "session_start", args: pick(args, "project_id", "prompt", "worktree", "harness", "wait_s"), wait };
+      }
       if (action === "steer") return looksSecret(String(args.input ?? "")) ? `the input ${SECRET_MSG}` : { tool: "session_steer", args: pick(args, "session", "input") };
       if (action === "stop") return { tool: "session_stop", args: pick(args, "session") };
       return "action must be read | start | steer | stop";

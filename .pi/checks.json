@@ -22,6 +22,7 @@
     {"name": "agent-panel", "cmd": "node scripts/test-agent-panel.mjs", "tags": ["runtime", "integration"], "inputs": ["scripts/test-agent-panel.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "agent-sessions", "cmd": "node scripts/test-agent-sessions.mjs", "tags": ["integration"], "inputs": ["scripts/test-agent-sessions.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "megamind-requests", "cmd": "node scripts/test-megamind-requests.mjs", "tags": ["fast"], "inputs": ["scripts/test-megamind-requests.mjs", "agent/**", "scripts/lib/**", "extensions/**"]},
+    {"name": "cross-project", "cmd": "node scripts/test-cross-project.mjs", "tags": ["fast"], "inputs": ["scripts/test-cross-project.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "megamind-status", "cmd": "node scripts/test-megamind-status.mjs", "tags": ["fast"], "inputs": ["scripts/test-megamind-status.mjs", "agent/**", "scripts/lib/**", "extensions/**"]},
     {"name": "subagent-dispatch-launch", "cmd": "node scripts/test-subagent-dispatch.mjs launch", "tags": ["integration", "slow"], "inputs": ["scripts/test-subagent-dispatch.mjs", "agent/**", "scripts/lib/**", ".agent/**", "AGENTS.md"]},
     {"name": "subagent-dispatch-recipe", "cmd": "node scripts/test-subagent-dispatch.mjs recipe", "tags": ["integration", "slow"], "inputs": ["scripts/test-subagent-dispatch.mjs", "agent/**", "scripts/lib/**", ".agent/**", "AGENTS.md"]},

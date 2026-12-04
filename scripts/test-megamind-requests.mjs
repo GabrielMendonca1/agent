@@ -349,7 +349,8 @@ try {
     assert.deepEqual(tools.get('megamind_ask').parameters.required, ['to', 'title', 'body']);
     assert.ok(tools.has('megamind_projects'));
     assert.equal(tools.size, 15);
-    for (const name of ['megamind_status', 'megamind_delegate', 'megamind_await', 'megamind_search', 'megamind_session', 'megamind_board']) assert.equal(tools.get(name).exposure, 'deferred');
+    for (const name of ['megamind_status', 'megamind_delegate', 'megamind_await', 'megamind_search', 'megamind_board']) assert.equal(tools.get(name).exposure, 'deferred');
+    assert.equal(tools.get('megamind_session').exposure, 'direct', 'session_start is the door to another project');
   });
   {
     const old = await tools.get('megamind_status').execute('call', {});
@@ -379,15 +380,30 @@ try {
         assert.deepEqual(done.details, { id: 'req1', state: 'done' });
         assert.match(miss.content[0].text, /^not_found: No partner\.\nfield to\nhint: Use one of candidates\.\ncandidates: @ana$/);
       });
+      // The single door to another project: session_start; the hub links the origin (the caller).
+      const opened = await v8tools.get('megamind_session').execute('call', { action: 'start', project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' } });
+      ok('megamind_session start calls session_start with project, prompt and worktree from this session', () => {
+        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
+        assert.doesNotMatch(opened.content[0].text, /^megamind_session:/);
+      });
+      const before = seen.length;
+      process.env.AGENT_CHILD = '1';
+      let child;
+      try { child = await v8tools.get('megamind_session').execute('call', { action: 'start', project_id: 'agent', prompt: 'x' }); }
+      finally { delete process.env.AGENT_CHILD; }
+      ok('a subagent never opens a session, so nothing opens recursively', () => {
+        assert.match(child.content[0].text, /^megamind_session: a subagent does not open sessions/);
+        assert.equal(seen.length, before);
+      });
     } finally {
       globalThis.fetch = saved;
     }
   }
   const result = await tools.get('megamind_ask').execute('call', { to: '@handle', title: 'work', body: 'context' });
   ok('tool creates person request and reports its id', () => assert.match(result.content[0].text, /request123/));
-  ok('six Megamind tools are direct; legacy aliases remain deferred', () => {
+  ok('six Megamind tools and the session door are direct; legacy aliases remain deferred', () => {
     assert.deepEqual([...tools.values()].filter(tool => tool.exposure === 'direct').map(tool => tool.name).sort(),
-      ['megamind_fetch', 'megamind_follow', 'megamind_read', 'megamind_send', 'megamind_task', 'megamind_who']);
+      ['megamind_fetch', 'megamind_follow', 'megamind_read', 'megamind_send', 'megamind_session', 'megamind_task', 'megamind_who']);
     assert.equal(tools.get('megamind_fetch').exposure, 'direct');
     assert.equal(tools.get('megamind_projects').exposure, 'deferred');
   });
@@ -2302,11 +2318,12 @@ try {
       resetCore();
       ready = Promise.withResolvers();
       const delivered = Promise.withResolvers(), handlers = new Map(), tools = new Map();
-      extension({ on: (name, handler) => handlers.set(name, handler), registerTool: tool => tools.set(tool.name, tool), registerCommand() {}, appendEntry() {},
+      const starts = [];
+      extension({ on: (name, handler) => { if (name === 'before_agent_start') starts.push(handler); handlers.set(name, handler); }, registerTool: tool => tools.set(tool.name, tool), registerCommand() {}, appendEntry() {},
         sendMessage: message => { if (message.customType === 'arca-megamind-msg') delivered.resolve(message); } });
       await handlers.get('session_start')({}, ctx);
       return { handlers, delivered, task: args => tools.get('megamind_task').execute('fixture', args, undefined, undefined, ctx), send: async args => tools.get('megamind_send').execute('fixture', args, undefined, undefined, ctx),
-        read: args => tools.get('megamind_read').execute('fixture', args, undefined, undefined, ctx),
+        read: args => tools.get('megamind_read').execute('fixture', args, undefined, undefined, ctx), starts,
         stop: () => handlers.get('session_shutdown')({ reason: 'reload' }, ctx) };
     };
     let worker;
@@ -2536,6 +2553,20 @@ try {
           assert.equal(lastHello.repo_key, undefined);
           assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
         });
+        const harnessed = await worker.starts[0]({ systemPrompt: 'BASE' }, ctx);
+        process.env.MEGAMIND_ORIGIN_SESSION = '01a24125-3412-7479-8ed2-5e343bf69747';
+        process.env.MEGAMIND_OPEN_COMMAND_ID = 'cmd_42';
+        let opened;
+        try { opened = await worker.starts[0]({ systemPrompt: 'BASE' }, ctx); }
+        finally { delete process.env.MEGAMIND_ORIGIN_SESSION; delete process.env.MEGAMIND_OPEN_COMMAND_ID; }
+        ok('the Agent knows its company, project and session and the one door to another project', () => {
+          assert.match(harnessed.systemPrompt, /^BASE\n\n<megamind_harness>\nMegamind: a Personal pane \(enrolled in arca; pass company when it is ambiguous\)/);
+          assert.match(harnessed.systemPrompt, new RegExp(`session ${session}\\.`));
+          assert.match(harnessed.systemPrompt, /megamind_session\(\{ action: "start", project_id, prompt \}\)/);
+          assert.doesNotMatch(harnessed.systemPrompt, /opened by session|worktree create/);
+        });
+        ok('a session mm opened for another one reports back to its origin session', () =>
+          assert.match(opened.systemPrompt, /This session was opened by session 01a24125-3412-7479-8ed2-5e343bf69747 \(open command cmd_42\)\. .*megamind_send\(\{ to: "01a24125-3412-7479-8ed2-5e343bf69747", body: "\[cmd_42\] /));
         // The App's personal pane: Gabriel reads his own ARCA DM with Danilo.
         const acksBefore = acks.length;
         const dm = await worker.read({ with: '@danilofreire23', company: 'arca' });
