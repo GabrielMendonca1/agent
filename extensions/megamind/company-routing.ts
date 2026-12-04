@@ -48,10 +48,10 @@ export class CompanyRouting {
   private readonly senders = new Map<MegamindCompanyId, { core: MegamindCore; pending: Promise<CompanySender> }>();
   private readonly confirmedRoutes = new Map<string, { from: unknown; to: unknown }>();
   private lifetime = new AbortController();
-  private personal?: { session_id: string; cwd: string };
+  private personal?: { session_id: string; cwd: string; fields?: () => { last_input_at?: string; open_command_id?: string } };
 
-  async refreshPersonal(session_id: string, cwd: string): Promise<void> {
-    this.personal = { session_id, cwd };
+  async refreshPersonal(session_id: string, cwd: string, fields?: () => { last_input_at?: string; open_command_id?: string }): Promise<void> {
+    this.personal = { session_id, cwd, ...(fields ? { fields } : {}) };
     const signal = this.lifetime.signal;
     await Promise.allSettled(this.configured().map(async company => {
       const core = await this.engine(company, signal);
@@ -66,7 +66,11 @@ export class CompanyRouting {
 
   private async helloPersonal(core: MegamindCore, signal?: AbortSignal): Promise<void> {
     if (!this.personal) return;
-    await core.hello({ ...this.personal, harness: "pi", project_id: "unscoped", label: "Personal Pi" }, signal);
+    const { fields, session_id, cwd } = this.personal;
+    const extra = fields?.() ?? {};
+    await core.hello({ session_id, cwd, harness: "pi", project_id: "unscoped", label: "Personal Pi",
+      ...(extra.last_input_at && core.features?.has("inbox_presence") ? { last_input_at: extra.last_input_at } : {}),
+      ...(extra.open_command_id && core.features?.has("device_commands") ? { open_command_id: extra.open_command_id } : {}) }, signal);
   }
 
   configured(): MegamindCompanyId[] {

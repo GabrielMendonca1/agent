@@ -28,7 +28,6 @@ import {
 import { type Component, Container, Markdown, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { lastUser } from "../lib/checkpoint-store.ts";
-import { crossProjectRefusal, otherProject } from "../lib/harness.ts";
 import { formatRoleModelChoices, getRoleModelChoices, getSwarmModel, resolveGeminiPreference } from "../lib/tiers.ts";
 import { getAgentPreferences, isChild } from "../../../core/client.mjs";
 import { NO_DELEGATE_ENV } from "../../../core/child-env.mjs";
@@ -216,8 +215,6 @@ interface BriefItem {
 }
 
 const briefValue = (item: Brief | undefined, field: BriefField): string => (item?.[field] ?? "").trim();
-/** A role that may edit files (no tool list means every tool). Unknown roles fail later, in validation. */
-const editsOrRuns = (role: AgentConfig | undefined): boolean => role !== undefined && (!role.tools || role.tools.some((tool) => tool === "edit" || tool === "write"));
 
 const hasBriefContent = (item: Brief | undefined): boolean => BRIEF_FIELDS.some((field) => briefValue(item, field));
 
@@ -1022,19 +1019,6 @@ export default function (pi: ExtensionAPI) {
 
 			// ---- launch ----
 			if (signal?.aborted) return fail("Dispatch aborted before launch.");
-			// Before every other gate: a hidden helper that edits or runs code stays in this
-			// repository; elsewhere it is a visible session (megamind_session start). Read-only roles may research.
-			{
-				const roles = discoverAgents(ctx.cwd, agentScope).agents;
-				const base = path.resolve(ctx.cwd, params.cwd ?? ".");
-				const members = [
-					...(params.agent ? [{ agent: params.agent, dir: base }] : []),
-					...[...((params.chain ?? []) as BriefItem[]), ...((params.tasks ?? []) as BriefItem[])].map((item) => ({ agent: item.agent, dir: path.resolve(base, item.cwd ?? ".") })),
-				];
-				const away = members.filter((item) => editsOrRuns(roles.find((role) => role.name === item.agent)))
-					.map((item) => otherProject(ctx.cwd, item.dir)).find(Boolean);
-				if (away) return fail(crossProjectRefusal("subagent", away));
-			}
 			const dispatchDefaults: DispatchDefaults = {
 				parentSession: ctx.sessionManager.getSessionFile(),
 				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
@@ -1401,16 +1385,6 @@ export default function (pi: ExtensionAPI) {
 		const controlDetails = (job?: JobSummary): SubagentDetails => ({ mode: "control", agentScope, projectAgentsDir: null, results: [], job });
 		const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: controlDetails(), isError: true });
 
-		// Before every other gate: a hidden writer stays in this repository (megamind_session start elsewhere).
-		{
-			const roles = discoverAgents(ctx.cwd, agentScope).agents;
-			const base = path.resolve(ctx.cwd, params.cwd ?? ".");
-			const writers = params.mode === "board"
-				? ((params.tasks ?? []) as BriefItem[]).filter((item) => editsOrRuns(roles.find((role) => role.name === item.agent))).map((item) => item.cwd ? path.resolve(base, item.cwd) : base)
-				: [params.writer?.cwd ? path.resolve(base, params.writer.cwd) : base];
-			const away = writers.map((dir) => otherProject(ctx.cwd, dir)).find(Boolean);
-			if (away) return fail(crossProjectRefusal("swarm", away));
-		}
 		if (!swarmEnabled) return fail(SWARM_OFF_ERROR);
 		if (isChild()) return fail("This process is a subagent (AGENT_CHILD=1); subagents cannot launch a swarm.");
 		if (process.env[NO_DELEGATE_ENV] === "1")

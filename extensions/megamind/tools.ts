@@ -958,8 +958,14 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       try {
         const core = await routeCore(signal);
         if (!core.surfaceV8 || !core.v8) return toolError(`unsupported_feature: this ${megamindName(profile)} hub has no ${hubTool} yet; use megamind_who, megamind_ask and megamind_read`);
-        const current = scoped.getStore() ? undefined : deps.presence();
-        const payload: JsonObject = { ...call.args, ...(current ? { session_id: current.session_id } : {}) };
+        // A company route (Personal pane) speaks as this pane's session in that
+        // company, so status names it and a started session reports back to it.
+        const route = scoped.getStore();
+        const sender = route && deps.companies ? await deps.companies.sender(route.company, core, signal, deps.sessionId?.()) : undefined;
+        const session_id = route ? (sender?.presence ? sender.id : undefined) : deps.presence()?.session_id;
+        if (call.tool === "session_start" && !session_id) return toolError(`${name}: this pane holds no session in ${route?.company ?? megamindName(profile)}, so the result could not come back. Next: wait for the Mainframe registration and retry.`);
+        const payload: JsonObject = { ...call.args, ...(session_id ? { session_id } : {}),
+          ...(call.tool === "session_start" && session_id ? { origin_session_id: session_id } : {}) };
         const answer = await core.v8(call.tool ?? hubTool, payload, signal, ((call.wait ?? 0) + 15) * 1000);
         if (answer.error) {
           const e = answer.error;

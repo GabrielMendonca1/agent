@@ -1,7 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { JobRegistry, type JobRecord, type JobStatus } from "./registry.ts";
-import { agentJobDir, crossProjectRefusal, otherProject } from "../lib/harness.ts";
 
 export default function jobs(pi: ExtensionAPI) {
   let context: ExtensionContext | undefined;
@@ -96,9 +95,6 @@ export default function jobs(pi: ExtensionAPI) {
       if (args.action === "start") {
         if (!args.command?.trim()) throw new Error("command is required for start");
         if (signal?.aborted) throw new Error("Operation aborted");
-        // A background agent in another repository would be a hidden peer: route it to a visible session.
-        const away = otherProject(ctx.cwd, agentJobDir(args.command));
-        if (away) return { content: [{ type: "text", text: crossProjectRefusal("jobs", away) }], details: { refused: "cross_project" }, isError: true };
         job = registry.start(args.command, ctx.cwd, ctx.sessionManager.getSessionDir(), sessionId);
         await registry.wait(job, args.timeout_s ?? 10, signal);
       } else {

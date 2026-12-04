@@ -802,7 +802,13 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         ...(item.result ? [classify(item, "result")] : []),
       ]);
       const steer = isIdle?.() !== true;
-      if (steer && (!origins.length || !origins.every(o => o.kind === "owner" || o.kind === "operator"))) return false;
+      // A report or note from another of the owner's agents, addressed to the
+      // person (not to this session, not a reply), is information: it is shown
+      // and kept in context, but never starts or steers a turn here.
+      const informational = items.length > 0 && items.every(item => item.kind === "message" && !item.reply_to && !item.ask
+        && /^(?:@|actor:)/iu.test(item.to ?? "") && classify(item, "body").kind === "owner"
+        && (item.message ? !(Array.isArray(item.message.parts) && item.message.parts.some(part => object(part) && part.provenance === "human_prompt")) : item.from.kind === "agent"));
+      if (steer && !informational && (!origins.length || !origins.every(o => o.kind === "owner" || o.kind === "operator"))) return false;
 
       const body = items.map(item => formatInboxItem(item, presence?.project_id, inboxLabel(), (row, field) => { const kind = classify(row, field).kind; return kind === "operator" ? "owner" : kind; })).join("\n\n");
       const deliveryOrigin = randomUUID();
@@ -817,7 +823,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       pi.sendMessage(
         { customType: MESSAGE_TYPE, content: images.length ? [{ type: "text", text: content }, ...images] : content,
           display: true, details: { inboxInsertion: markers[0], inboxInsertions: markers, intakeCompany: auth.company, intakeKeys: stageKey(items), deliveryOrigin, replyRef: items.length === 1 ? items[0]?.reply_ref : undefined } },
-        { triggerTurn: true, deliverAs: steer ? "steer" : "followUp" },
+        informational ? { triggerTurn: false, deliverAs: "followUp" } : { triggerTurn: true, deliverAs: steer ? "steer" : "followUp" },
       );
       return true;
     },
@@ -1626,9 +1632,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     });
   }
 
-  // The Agent knows its harness: company, project and session, and the one door
-  // to another project. Hidden helpers that edit or run code elsewhere are
-  // refused structurally by subagent/jobs; this line only names the route.
+  // The Agent knows its harness: Megamind, company, project and session, and
+  // the one door to another project (session_start through mm).
   pi.on("before_agent_start", event => {
     if (megamindDisabled() || typeof event?.systemPrompt !== "string" || (process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1") return;
     const profile = megamindProfile();
@@ -1640,9 +1645,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const originSession = process.env.MEGAMIND_ORIGIN_SESSION?.trim();
     const command = process.env.MEGAMIND_OPEN_COMMAND_ID?.trim();
     const report = originSession && /^[0-9a-f-]{8,64}$/iu.test(originSession)
-      ? `\nThis session was opened by session ${originSession}${command && /^[\w:-]{1,128}$/u.test(command) ? ` (open command ${command})` : ""}. When the work is done or blocked, report there: megamind_send({ to: "${originSession}", body: "${command && /^[\w:-]{1,128}$/u.test(command) ? `[${command}] ` : ""}<what changed, how it was verified, what is open>" }).`
+      ? `\nThis session was opened by session ${originSession}${command && /^[\w:-]{1,128}$/u.test(command) ? ` (open command ${command})` : ""}. When the work is done or blocked, report to that session only, never to a person's handle: megamind_send({ to: "${originSession}", body: "${command && /^[\w:-]{1,128}$/u.test(command) ? `[${command}] ` : ""}<what changed, how it was verified, what is open>" }). Write the report in Portuguese (pt-BR).`
       : "";
-    return { systemPrompt: `${event.systemPrompt}\n\n<megamind_harness>\nMegamind: ${company}${project ? `, project ${project}` : ""}${sessionId ? `, session ${sessionId}` : ""}. To edit or run code in another project, use megamind_session({ action: "start", project_id, prompt }): mm opens a visible session there (App tab or standalone Agent) and its result returns to this session. Hidden helpers that edit or execute stay in this repository; read-only research may look elsewhere.${report}\n</megamind_harness>` };
+    return { systemPrompt: `${event.systemPrompt}\n\n<megamind_harness>\nMegamind: ${company}${project ? `, project ${project}` : ""}${(presence?.session_id ?? sessionId) ? `, session ${presence?.session_id ?? sessionId}` : ""}. To work in another project, open another Agent there with megamind_session({ action: "start", project_id, prompt, worktree? }): mm opens it as an App tab or a standalone Agent, and its result returns to this session (megamind_await or the inbox).${report}\n</megamind_harness>` };
   });
 
   pi.on("before_agent_start", event => {
@@ -1741,7 +1746,14 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
           if (refreshing) return;
           refreshing = true;
           void runInBackground(async () => {
-            try { await companies.refreshPersonal(id, ctx.cwd); } finally { refreshing = false; }
+            try {
+              // The Personal pane is a delivery candidate like any other: it reports when the
+              // user last typed and the mm open command that started it.
+              await companies.refreshPersonal(id, ctx.cwd, () => ({
+                ...(lastInputAt ? { last_input_at: lastInputAt } : {}),
+                ...(process.env.MEGAMIND_OPEN_COMMAND_ID?.trim() ? { open_command_id: process.env.MEGAMIND_OPEN_COMMAND_ID.trim() } : {}),
+              }));
+            } finally { refreshing = false; }
           });
         };
         refresh();

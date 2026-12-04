@@ -382,8 +382,8 @@ try {
       });
       // The single door to another project: session_start; the hub links the origin (the caller).
       const opened = await v8tools.get('megamind_session').execute('call', { action: 'start', project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' } });
-      ok('megamind_session start calls session_start with project, prompt and worktree from this session', () => {
-        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
+      ok('megamind_session start calls session_start with project, prompt, worktree and origin_session_id', () => {
+        assert.deepEqual(seen.at(-1), { name: 'session_start', arguments: { project_id: 'agent', prompt: 'Add the capability check', worktree: { branch: 'feat/x' }, session_id: 'sender', origin_session_id: 'sender' }, _meta: { 'megamind/surface': 'v8' } });
         assert.doesNotMatch(opened.content[0].text, /^megamind_session:/);
       });
       const before = seen.length;
@@ -2271,7 +2271,7 @@ try {
     writeFileSync(v7Config, readFileSync(priorConfig));
     process.env.ARCA_MEGAMIND_CONFIG = v7Config;
     process.env.ARCA_MEGAMIND_CACHE = join(root, 'v7-cache');
-    const entries = [], sends = [], acks = [], conversations = [];
+    const entries = [], sends = [], acks = [], conversations = [], hellos = [];
     const session = '019a0000-0000-7000-8000-000000000007';
     const features = ['inbox_eligible_only', 'hidden_sessions', 'held_delivery', 'inbox_presence', 'inbox_cursor', 'desktop_ack_notifies', 'collab_v7'];
     const mutations = [];
@@ -2291,7 +2291,7 @@ try {
       const { name, arguments: args } = params;
       switch (name) {
         case 'projects_list': return rpc({ items: [{ id: 'proj', repos: ['example.org/team/v7'] }] });
-        case 'hello': lastHello = args; pid = args.pid_birth; personalHello?.resolve(); return rpc({ session: { owner_id: 'owner' }, you: { handle: 'leo' }, features });
+        case 'hello': lastHello = args; hellos.push(args); pid = args.pid_birth; personalHello?.resolve(); return rpc({ session: { owner_id: 'owner' }, you: { handle: 'leo' }, features });
         case 'who': return rpc({ people: [{ handle: 'ana', org_role: 'member', sessions: [] }] });
         case 'read': {
           if (args.v7) return rpc({ thread: args.v7.id, session: args.v7.session_id });
@@ -2538,9 +2538,21 @@ try {
         writeFileSync(join(arcaDir, 'config.json'), readFileSync(join(root, 'config.json')));
         lastHello = undefined;
         personalHello = Promise.withResolvers();
-        worker = await launch();
+        const beats = [], realInterval = globalThis.setInterval;
+        globalThis.setInterval = (fn, delay, ...rest) => { if (delay === 60_000) beats.push(fn); return realInterval(fn, delay, ...rest); };
+        try { worker = await launch(); } finally { globalThis.setInterval = realInterval; }
         await waitFor(personalHello.promise, 'personal presence not registered at startup');
+        ok('a fresh Personal pane reports no last_input_at (the hub never routes generic DMs to it first)', () =>
+          assert.equal(hellos.filter(hello => hello.session_id === session).some(hello => hello.last_input_at), false));
         await worker.handlers.get('input')({ source: 'rpc', text: 'Tell Ana hello.' }, ctx);
+        const helloCount = hellos.length;
+        // A heartbeat is skipped while the previous refresh still runs; beat until one lands.
+        for (let i = 0; i < 40 && !hellos.slice(helloCount).some(hello => hello.session_id === session); i++) {
+          for (const beat of beats) beat();
+          await new Promise(done => setTimeout(done, 50));
+        }
+        ok('after the user types, the Personal pane heartbeat carries last_input_at, so it takes part in DM delivery', () =>
+          assert.ok(hellos.slice(helloCount).some(hello => hello.session_id === session && typeof hello.last_input_at === 'string')));
         await worker.handlers.get('before_agent_start')({ messageType: 'user' }, ctx);
         const posted = await worker.send({ company: 'arca', to: '@ana', body: 'Hello' });
         assert.match(posted.content[0].text, /queued/);
@@ -2562,11 +2574,11 @@ try {
         ok('the Agent knows its company, project and session and the one door to another project', () => {
           assert.match(harnessed.systemPrompt, /^BASE\n\n<megamind_harness>\nMegamind: a Personal pane \(enrolled in arca; pass company when it is ambiguous\)/);
           assert.match(harnessed.systemPrompt, new RegExp(`session ${session}\\.`));
-          assert.match(harnessed.systemPrompt, /megamind_session\(\{ action: "start", project_id, prompt \}\)/);
+          assert.match(harnessed.systemPrompt, /megamind_session\(\{ action: "start", project_id, prompt, worktree\? \}\)/);
           assert.doesNotMatch(harnessed.systemPrompt, /opened by session|worktree create/);
         });
         ok('a session mm opened for another one reports back to its origin session', () =>
-          assert.match(opened.systemPrompt, /This session was opened by session 01a24125-3412-7479-8ed2-5e343bf69747 \(open command cmd_42\)\. .*megamind_send\(\{ to: "01a24125-3412-7479-8ed2-5e343bf69747", body: "\[cmd_42\] /));
+          assert.match(opened.systemPrompt, /This session was opened by session 01a24125-3412-7479-8ed2-5e343bf69747 \(open command cmd_42\)\. .*never to a person's handle: megamind_send\(\{ to: "01a24125-3412-7479-8ed2-5e343bf69747", body: "\[cmd_42\] /));
         // The App's personal pane: Gabriel reads his own ARCA DM with Danilo.
         const acksBefore = acks.length;
         const dm = await worker.read({ with: '@danilofreire23', company: 'arca' });
@@ -2693,6 +2705,28 @@ try {
       ok('busy: the owner\'s own message steers the running turn', () => {
         assert.deepEqual(sent[1].options, { triggerTurn: true, deliverAs: 'steer' });
         assert.match(sent[1].message.content, /Stop and run the tests first/);
+      });
+      // A report from another of the owner's agents, addressed to the person, is
+      // information here: shown, never a new or steered turn (the ~/Biel incident).
+      entries.push({ type: 'custom_message', ...sent[1].message });
+      const report = (id, to) => ({ id, kind: 'message', version: 1, generation: 1, reply_ref: `chat:${id}`, to, from: { handle: 'gabriel', session_id: '019a0000-0000-7000-8000-0000000000aa' },
+        from_owner_id: 'owner', from_via: 'device', body: 'Milestone report', message: { author: { actor: 'owner' }, parts: [{ type: 'text', provenance: 'member_agent', text: 'Milestone report' }] } });
+      reads.push([report('info1', '@gabriel')]);
+      await poll();
+      await until(() => sent.length === 3, 'busy session did not take the informational report');
+      entries.push({ type: 'custom_message', ...sent[2].message });
+      idle = true;
+      reads.push([report('info2', '@gabriel')]);
+      await poll();
+      await until(() => sent.length === 4, 'idle session did not take the informational report');
+      entries.push({ type: 'custom_message', ...sent[3].message });
+      reads.push([report('direct1', session)]);
+      await poll();
+      await until(() => sent.length === 5, 'idle session did not take the report addressed to it');
+      ok('an owner agent report to the person informs without waking or steering; one addressed to this session still wakes it', () => {
+        assert.deepEqual(sent[2].options, { triggerTurn: false, deliverAs: 'followUp' });
+        assert.deepEqual(sent[3].options, { triggerTurn: false, deliverAs: 'followUp' });
+        assert.deepEqual(sent[4].options, { triggerTurn: true, deliverAs: 'followUp' });
       });
     } finally {
       globalThis.setInterval = interval;
