@@ -88,7 +88,7 @@ export class CompanyRouting {
    * company (`primary`) needs the cross-company confirmation for any tool.
    */
   async select(explicit: unknown, target: string, confirmed: boolean | ((company: MegamindCompanyId) => boolean),
-    primaryCore: () => Promise<MegamindCore>, signal?: AbortSignal): Promise<CompanyRoute | undefined> {
+    primaryCore: () => Promise<MegamindCore>, signal?: AbortSignal, replyTo?: string): Promise<CompanyRoute | undefined> {
     const profile = megamindProfile();
     const primary = isCompanySlug(profile.id) ? profile.id : undefined;
     const personal = profile.id === "personal";
@@ -120,6 +120,11 @@ export class CompanyRouting {
       if (found.length > 1) throw new CompanyRoutingError(`ambiguous_company: ${found.join(", ")}. Next: pass company.`);
       company = found[0];
       if (!company && !personal) return undefined;
+    } else if (personal && !target && replyTo && available.length > 1) {
+      // A reply belongs to the company that delivered the item: the one whose
+      // intake carried the ref, or else the only hub that knows the thread.
+      company = await this.companyOfRef(replyTo, available, signal);
+      if (!company) throw new CompanyRoutingError(`not_found: ${replyTo} is in none of ${available.join(", ")}. Next: check the ref with megamind_read, or pass company.`);
     } else if (personal && !target) {
       if (available.length > 1) throw new CompanyRoutingError(`ambiguous_company: ${available.join(", ")}. Next: pass company.`);
       company = available[0];
@@ -141,6 +146,29 @@ export class CompanyRouting {
       }
     }
     return { company, ...(primary ? { crossFrom: primary } : {}) };
+  }
+
+  /** The enrolled company that delivered (or, failing that, knows) a reply ref. */
+  private async companyOfRef(ref: string, available: MegamindCompanyId[], signal?: AbortSignal): Promise<MegamindCompanyId | undefined> {
+    for (const company of available) {
+      const sender = await this.senders.get(company)?.pending.catch(() => undefined);
+      if (sender?.sent.has(ref)) return company;
+    }
+    const pane = this.personal?.session_id;
+    if (!pane) return undefined;
+    const found = (await Promise.all(available.map(async company => {
+      try {
+        const core = await this.engine(company, signal);
+        if (!core.features?.has("collab_v7") || !core.authContext) return undefined;
+        const sender = await withGatewayCompany(company, () => this.sender(company, core, signal, pane));
+        if (!sender.presence) return undefined;
+        await withGatewayCompany(company, () => withGatewayAuth(core.authContext!, () =>
+          checkedToolCall(TOOL.read, { v7: { session_id: sender.id, view: "thread", id: ref } }, signal ?? AbortSignal.timeout(10_000))));
+        return company;
+      } catch { return undefined; }
+    }))).filter(id => id !== undefined);
+    if (found.length > 1) throw new CompanyRoutingError(`ambiguous_company: ${ref} resolves in ${found.join(", ")}. Next: pass company.`);
+    return found[0];
   }
 
   async sender(company: MegamindCompanyId, core: MegamindCore, signal?: AbortSignal, pane?: string): Promise<CompanySender> {

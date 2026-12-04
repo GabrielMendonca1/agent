@@ -2638,6 +2638,38 @@ try {
           assert.equal(sends.at(-1).v7.reply_to, 'request:foreign');
           assert.equal(sends.at(-1).v7.session_id, lastHello.session_id);
         });
+        // §10: a second enrollment must not make a reply ambiguous; the ref names its company.
+        const omniDir = join(home, '.config', 'omni-megamind');
+        mkdirSync(omniDir, { recursive: true });
+        writeFileSync(join(omniDir, 'config.json'), JSON.stringify({ endpoint: 'https://omni.example/api/omni/mcp', token_file: join(root, 'token') }));
+        const arcaFetch = globalThis.fetch, omniCalls = [];
+        globalThis.fetch = async (url, init) => {
+          if (!String(url).includes('omni.example')) return arcaFetch(url, init);
+          if (!init.body) return new Response(null, { status: 404 });
+          const { method, params } = JSON.parse(init.body);
+          const rpc = result => Response.json({ result });
+          if (method === 'initialize') return rpc({ capabilities: { omni: { core: 6, features, inbox_cursor: true, agent_cwd: true } } });
+          const { name, arguments: args } = params;
+          omniCalls.push([name, args]);
+          if (name === 'hello') return rpc({ session: { owner_id: 'owner' }, you: { handle: 'leo' }, features });
+          if (name === 'read' && args.v7?.view === 'thread') return rpc({ content: [{ type: 'text', text: 'not_found' }], isError: true });
+          if (name === 'read') return rpc({ items: [], cursor: '' });
+          if (name === 'send') return rpc({ message: { id: 'chat:omni' }, delivery: { state: 'queued' } });
+          return rpc({});
+        };
+        try {
+          const arcaSends = sends.length;
+          const reply = await worker.send({ reply_to: 'request:duet', body: 'Resposta ao Duet' });
+          ok('§10 a reply_to without company in a multi-company Personal pane goes to the company that knows the ref', () => {
+            assert.match(reply.content[0].text, /queued/);
+            assert.equal(sends.length, arcaSends + 1);
+            assert.equal(sends.at(-1).v7.reply_to, 'request:duet');
+            assert.equal(omniCalls.some(([name]) => name === 'send'), false);
+          });
+        } finally {
+          globalThis.fetch = arcaFetch;
+          rmSync(omniDir, { recursive: true, force: true });
+        }
         await worker.handlers.get('before_agent_start')({ messageType: 'custom', message: { customType: 'arca-megamind-msg', details: {} } }, ctx);
         const count = sends.length;
         assert.match((await worker.send({ company: 'arca', reply_to: 'chat:foreign', body: 'Do not route' })).content[0].text, /not_found/);

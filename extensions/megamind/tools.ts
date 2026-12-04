@@ -509,7 +509,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             return toolResult({ content: results.flatMap(([company, result]) => [{ type: "text", text: `Company: ${company}` }, ...result.content]), details: {} });
           }
           const target = oneLine(sending ? args.to : read ? args.with : undefined).trim();
-          const route = await companies.select(args.company, target, args.confirm_cross_company === true ? deps.companyIntent ?? (deps.canConfirmCompany?.() !== false) : false, deps.core, signal);
+          const route = await companies.select(args.company, target, args.confirm_cross_company === true ? deps.companyIntent ?? (deps.canConfirmCompany?.() !== false) : false, deps.core, signal, sending ? text(args.reply_to) : undefined);
           if (!route) return await run();
           // Same rule for read, who and send: a consented company pair is still
           // only reached from a turn the local user typed.
