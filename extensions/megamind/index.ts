@@ -282,6 +282,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let locallyPrompted = false;
   /** ask_user answers typed at this terminal during the current turn. */
   let terminalAnswers: { asked: string; answer: string }[] = [];
+  /** The <megamind_harness> block, fixed at the first turn of the session. */
+  let harnessBlock: string | undefined;
   let originRef: string | undefined;
   // The hub accepts a member turn_origin only for a reply_ref it committed to
   // this session's v7 intake; any other delivery speaks as data.
@@ -598,6 +600,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     settledOrigin = DATA;
     humanInputs = [];
     terminalAnswers = [];
+    harnessBlock = undefined;
     nextUserInput = false;
     locallyPrompted = false;
     deliveryOrigins.clear();
@@ -1673,6 +1676,13 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // the one door to another project (session_start through mm).
   pi.on("before_agent_start", event => {
     if (megamindDisabled() || typeof event?.systemPrompt !== "string" || (process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1") return;
+    // Frozen at the session's first turn: a later project or presence change must
+    // not rewrite the system prompt and invalidate the prompt cache (§9.2).
+    harnessBlock ??= harnessText();
+    return { systemPrompt: `${event.systemPrompt}\n\n${harnessBlock}` };
+  });
+
+  function harnessText(): string {
     const profile = megamindProfile();
     const company = profile.id === "personal"
       ? `a Personal pane (enrolled in ${companies.configured().join(", ") || "no company"}; pass company when it is ambiguous)`
@@ -1684,8 +1694,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const report = originSession && /^[0-9a-f-]{8,64}$/iu.test(originSession)
       ? `\nThis session was opened by session ${originSession}${command && /^[\w:-]{1,128}$/u.test(command) ? ` (open command ${command})` : ""}. When the work is done or blocked, report to that session only, never to a person's handle: megamind_send({ to: "${originSession}", body: "${command && /^[\w:-]{1,128}$/u.test(command) ? `[${command}] ` : ""}<what changed, how it was verified, what is open>" }). Write the report in Portuguese (pt-BR).`
       : "";
-    return { systemPrompt: `${event.systemPrompt}\n\n<megamind_harness>\nMegamind: ${company}${project ? `, project ${project}` : ""}${(presence?.session_id ?? sessionId) ? `, session ${presence?.session_id ?? sessionId}` : ""}. To work in another project, open another Agent there with megamind_session({ action: "start", project_id, prompt, worktree? }): mm opens it as an App tab or a standalone Agent, and its result returns to this session (megamind_await or the inbox). To map this machine's clones to the company projects, use megamind_onboard: mm makes the plan, the user approves it once. Reports addressed to the owner are written in Portuguese (pt-BR).${report}\n</megamind_harness>` };
-  });
+    return `<megamind_harness>\nMegamind: ${company}${project ? `, project ${project}` : ""}${(presence?.session_id ?? sessionId) ? `, session ${presence?.session_id ?? sessionId}` : ""}. To work in another project, open another Agent there with megamind_session({ action: "start", project_id, prompt, worktree? }): mm opens it as an App tab or a standalone Agent, and its result returns to this session (megamind_await or the inbox). To map this machine's clones to the company projects, use megamind_onboard: mm makes the plan, the user approves it once. Reports addressed to the owner are written in Portuguese (pt-BR).${report}\n</megamind_harness>`;
+  }
 
   pi.on("before_agent_start", event => {
     originRef = undefined;

@@ -2607,9 +2607,18 @@ try {
         const harnessed = await worker.starts[0]({ systemPrompt: 'BASE' }, ctx);
         process.env.MEGAMIND_ORIGIN_SESSION = '01a24125-3412-7479-8ed2-5e343bf69747';
         process.env.MEGAMIND_OPEN_COMMAND_ID = 'cmd_42';
-        let opened;
-        try { opened = await worker.starts[0]({ systemPrompt: 'BASE' }, ctx); }
-        finally { delete process.env.MEGAMIND_ORIGIN_SESSION; delete process.env.MEGAMIND_OPEN_COMMAND_ID; }
+        let opened, frozen;
+        try {
+          frozen = await worker.starts[0]({ systemPrompt: 'BASE' }, ctx);
+          // A new session (here a reload) builds the block again.
+          await worker.handlers.get('session_shutdown')({ reason: 'reload' }, ctx);
+          await worker.handlers.get('session_start')({}, ctx);
+          opened = await worker.starts[0]({ systemPrompt: 'BASE' }, ctx);
+          await worker.handlers.get('input')({ source: 'rpc', text: 'Tell Ana hello.' }, ctx);
+          await worker.handlers.get('before_agent_start')({ messageType: 'user' }, ctx);
+        } finally { delete process.env.MEGAMIND_ORIGIN_SESSION; delete process.env.MEGAMIND_OPEN_COMMAND_ID; }
+        ok('§9.2 the harness block is fixed at the first turn: later changes never rewrite the system prompt', () =>
+          assert.equal(frozen.systemPrompt, harnessed.systemPrompt));
         ok('the Agent knows its company, project and session and the one door to another project', () => {
           assert.match(harnessed.systemPrompt, /^BASE\n\n<megamind_harness>\nMegamind: a Personal pane \(enrolled in arca; pass company when it is ambiguous\)/);
           assert.match(harnessed.systemPrompt, new RegExp(`session ${session}\\.`));
