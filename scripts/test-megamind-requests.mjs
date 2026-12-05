@@ -3163,6 +3163,61 @@ try {
       });
       for (const handler of handlers.get('session_shutdown')) await handler({ reason: 'quit' }, ctx);
       ok('§9 Pi: session shutdown says bye to mm', () => assert.ok(calls.some(([m, path]) => m === 'DELETE' && path === '/v1/sessions/pi-session-1')));
+      // Local presence (replaces peers): inbox long-poll + ack after insertion, transcript published on settle, tool.
+      features = ['sessions_v1', 'local_messages_v1'];
+      calls.length = 0;
+      let inbox = [{ items: [{ id: 'l1', from_session_id: 'cc-session-0000aa', from_label: 'formas-ufba', from_harness: 'claude-code', body: 'Posso rodar os testes?', ask: true }], cursor: 'c1' }];
+      const localFetch = async (url, init = {}) => {
+        const u = new URL(String(url));
+        if (u.pathname.endsWith('/inbox')) {
+          calls.push([init.method ?? 'GET', u.pathname + u.search]);
+          const next = inbox.shift();
+          if (next) return Response.json(next);
+          await new Promise((done, fail) => init.signal?.addEventListener('abort', () => fail(init.signal.reason)));
+        }
+        if (u.pathname === '/v1/local/sessions') { calls.push(['GET', u.pathname]); return Response.json({ items: [{ session_id: 'pi-session-2', harness: 'pi', label: 'agent', project_id: 'agent', branch: 'main', busy: false }, { session_id: 'cc-session-0000aa', harness: 'claude-code', label: 'formas-ufba', project_id: 'formas-ufba', branch: 'feat/x', busy: true, note: 'running tests' }] }); }
+        if (u.pathname === '/v1/local/messages') { calls.push(['POST', u.pathname, JSON.parse(init.body)]); return Response.json({ id: 'l2', state: 'delivered' }); }
+        return mmFetch(url, init);
+      };
+      globalThis.fetch = (url, init) => String(url).startsWith('http://127.0.0.1:54215') ? localFetch(url, init) : fetchBefore(url, init);
+      const sent = [], tools2 = new Map(), handlers2 = new Map();
+      const entries = [];
+      extension({ on: (name, handler) => handlers2.set(name, [...(handlers2.get(name) ?? []), handler]), registerTool: tool => tools2.set(tool.name, tool), registerCommand() {}, registerMessageRenderer() {}, appendEntry() {},
+        sendMessage: (message, options) => { sent.push({ message, options }); entries.push({ type: 'custom_message', ...message }); } });
+      const ctx2 = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => 'pi-session-2', getBranch: () => [
+        { type: 'message', timestamp: '2026-12-05T10:00:00Z', message: { role: 'user', content: 'Rode os testes' } },
+        { type: 'message', timestamp: '2026-12-05T10:00:05Z', message: { role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(900) }] } }], getEntries: () => entries } };
+      for (const handler of handlers2.get('session_start')) await handler({}, ctx2);
+      for (let i = 0; i < 40 && !calls.some(([m, path]) => m === 'POST' && path.endsWith('/inbox/ack')); i++) await new Promise(done => setTimeout(done, 25));
+      const localPut = async (url, init) => { calls.push([init.method, new URL(String(url)).pathname, init.body ? JSON.parse(init.body) : undefined]); return new Response(null, { status: 204 }); };
+      const fetchLocal = globalThis.fetch;
+      globalThis.fetch = (url, init = {}) => (init.method === 'POST' && String(url).endsWith('/inbox/ack')) || (init.method === 'PUT' && String(url).endsWith('/transcript')) ? localPut(url, init) : fetchLocal(url, init);
+      for (let i = 0; i < 40 && !calls.some(([m, path]) => m === 'POST' && path.endsWith('/inbox/ack')); i++) await new Promise(done => setTimeout(done, 25));
+      ok('§9 local: an item from another client is shown with its authority and acked only after insertion', () => {
+        assert.equal(sent.length, 1);
+        assert.match(sent[0].message.content, /^\[local REQUEST l1 from formas-ufba \(claude-code\) — agent authority, not the operator's\]\nPosso rodar os testes\?\n\[\/local\]\n.*megamind_local \{action: "send", to: "cc-session-0000aa", reply_to: "l1", body\}/s);
+        assert.deepEqual(sent[0].options, { triggerTurn: true, deliverAs: 'followUp' });
+        assert.deepEqual(sent[0].message.details.localIds, ['l1']);
+        assert.deepEqual(calls.find(([m, path]) => m === 'POST' && path.endsWith('/inbox/ack')), ['POST', '/v1/sessions/pi-session-2/inbox/ack', { cursor: 'c1' }]);
+      });
+      for (const handler of handlers2.get('agent_settled')) await handler({}, ctx2);
+      for (const handler of handlers2.get('agent_settled')) await handler({}, ctx2);
+      await new Promise(done => setTimeout(done, 50));
+      ok('§9 local: the transcript is published on settle (20 × 400, redacted), once per change', () => {
+        const puts = calls.filter(([m, path]) => m === 'PUT' && path.endsWith('/transcript'));
+        assert.equal(puts.length, 1);
+        assert.deepEqual(puts[0][2].turns.map(turn => [turn.role, turn.text.length]), [['user', 'Rode os testes'.length], ['assistant', 400]]);
+      });
+      const listed = (await tools2.get('megamind_local').execute('x', { action: 'list' })).content[0].text;
+      const replied = (await tools2.get('megamind_local').execute('x', { action: 'send', to: 'cc-session-0000aa', reply_to: 'l1', body: 'Pode, eu espero.' })).content[0].text;
+      const secret = (await tools2.get('megamind_local').execute('x', { action: 'send', to: 'cc-session-0000aa', body: 'token: ghp_' + 'a'.repeat(36) })).content[0].text;
+      ok('§9 local: list shows every client on the machine; send threads the reply; secrets never leave', () => {
+        assert.match(listed, /^pi-session-2 \(this session\) · pi · agent · agent@main · idle\ncc-session-0000aa · claude-code · formas-ufba · formas-ufba@feat\/x · busy · running tests$/);
+        assert.match(replied, /^Sent l2 to cc-session-0000aa: delivered\.$/);
+        assert.deepEqual(calls.find(([m, path]) => m === 'POST' && path === '/v1/local/messages')[2], { from_session_id: 'pi-session-2', to_session_id: 'cc-session-0000aa', body: 'Pode, eu espero.', reply_to: 'l1' });
+        assert.match(secret, /^secret_detected/);
+      });
+      for (const handler of handlers2.get('session_shutdown')) await handler({ reason: 'quit' }, ctx2);
     } finally {
       globalThis.fetch = fetchBefore;
       for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }

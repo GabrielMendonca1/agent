@@ -8,6 +8,7 @@ import { buildOpsSkill, type OpsSkill } from "./ops-skill.ts";
 import { CompanyRouting } from "./company-routing.ts";
 import { registerOnboardTool } from "./onboard.ts";
 import { MmSession } from "./mm-local.ts";
+import { LOCAL_MESSAGE_TYPE, LocalPresence, formatLocalItem, registerLocalTool, type LocalItem } from "./local.ts";
 
 const MM_CONTEXT_TYPE = "megamind-context";
 import { birthFields, selfBirth } from "./process-identity.ts";
@@ -291,6 +292,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let mmSessionId: string | undefined;
   let mmOpening: Promise<unknown> | undefined;
   let mmBeat: ReturnType<typeof setInterval> | undefined;
+  let mmContext: ExtensionContext | undefined;
+  const localSession = () => mmSession.has("local_messages_v1") ? mmSessionId : undefined;
+  let local: LocalPresence | undefined;
+  let localTool = false;
   let originRef: string | undefined;
   // The hub accepts a member turn_origin only for a reply_ref it committed to
   // this session's v7 intake; any other delivery speaks as data.
@@ -1712,14 +1717,44 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         ...(origin ? { origin_session_id: origin } : {}), ...(command ? { open_command_id: command } : {}) }, AbortSignal.timeout(3000));
     })().catch(() => undefined);
     await mmOpening;
+    mmContext = ctx;
+    if (localSession()) {
+      // The tool exists only where mm offers local sessions; elsewhere peers_* stay the way.
+      if (!localTool) { localTool = true; registerLocalTool(pi, { session: localSession }); }
+      const presence = local = new LocalPresence({ session: localSession });
+      // Items this session already inserted (a crash between insertion and ack).
+      const seen = (itemId: string) => (mmContext?.sessionManager.getEntries?.() ?? []).some(entry => entry.type === "custom_message"
+        && entry.customType === LOCAL_MESSAGE_TYPE && object(entry.details) && Array.isArray(entry.details.localIds) && entry.details.localIds.includes(itemId));
+      const deliver = (items: LocalItem[]) => {
+        const steer = mmContext?.isIdle() === false && items.some(item => item.steer);
+        pi.sendMessage({ customType: LOCAL_MESSAGE_TYPE, content: items.map(formatLocalItem).join("\n\n"), display: true,
+          details: { localIds: items.map(item => item.id) } }, { triggerTurn: true, deliverAs: steer ? "steer" : "followUp" });
+      };
+      void (async () => {
+        while (local === presence) {
+          const began = Date.now();
+          try { await presence.pollOnce(deliver, seen); }
+          catch { await new Promise(done => setTimeout(done, 5000).unref?.()); }
+          // A long-poll returns early only with news; never spin on a fast answer.
+          if (Date.now() - began < 1000) await new Promise(done => setTimeout(done, 1000).unref?.());
+        }
+      })();
+    }
     mmBeat = setInterval(() => void mmSession.heartbeat(id, isIdle?.() === false, currentNote(), lastInputAt, true).catch(() => undefined), 30_000);
     mmBeat.unref?.();
   });
   pi.on("agent_start", () => { if (mmSessionId) void mmSession.heartbeat(mmSessionId, true, currentNote(), lastInputAt).catch(() => undefined); });
-  pi.on("agent_settled", () => { if (mmSessionId) void mmSession.heartbeat(mmSessionId, false, currentNote(), lastInputAt).catch(() => undefined); });
+  pi.on("agent_settled", (_event, ctx) => {
+    if (mmSessionId) void mmSession.heartbeat(mmSessionId, false, currentNote(), lastInputAt).catch(() => undefined);
+    // mm serves the latest excerpt at once to whoever asks (Amendment 4).
+    if (local) void local.publish(ctx.sessionManager.getBranch()).catch(() => undefined);
+  });
   pi.on("session_shutdown", async () => {
     if (mmBeat) clearInterval(mmBeat);
     mmBeat = undefined;
+    local?.stop();
+    local = undefined;
+    mmContext = undefined;
     const id = mmSessionId;
     mmSessionId = undefined;
     mmOpening = undefined;
