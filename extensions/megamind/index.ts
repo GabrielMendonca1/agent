@@ -7,6 +7,9 @@ import { EffectAudit } from "./effect-audit.ts";
 import { buildOpsSkill, type OpsSkill } from "./ops-skill.ts";
 import { CompanyRouting } from "./company-routing.ts";
 import { registerOnboardTool } from "./onboard.ts";
+import { MmSession } from "./mm-local.ts";
+
+const MM_CONTEXT_TYPE = "megamind-context";
 import { birthFields, selfBirth } from "./process-identity.ts";
 import { buildTranscript } from "./transcript.ts";
 import { coreErrorMessage } from "./error-message.ts";
@@ -284,6 +287,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let terminalAnswers: { asked: string; answer: string }[] = [];
   /** The <megamind_harness> block, fixed at the first turn of the session. */
   let harnessBlock: string | undefined;
+  const mmSession = new MmSession();
+  let mmSessionId: string | undefined;
+  let mmOpening: Promise<unknown> | undefined;
+  let mmBeat: ReturnType<typeof setInterval> | undefined;
   let originRef: string | undefined;
   // The hub accepts a member turn_origin only for a reply_ref it committed to
   // this session's v7 intake; any other delivery speaks as data.
@@ -1674,12 +1681,49 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   // The Agent knows its harness: Megamind, company, project and session, and
   // the one door to another project (session_start through mm).
-  pi.on("before_agent_start", event => {
-    if (megamindDisabled() || typeof event?.systemPrompt !== "string" || (process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1") return;
+  pi.on("before_agent_start", async event => {
+    if (typeof event?.systemPrompt !== "string" || (process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1") return;
+    const id = mmSessionId;
     // Frozen at the session's first turn: a later project or presence change must
-    // not rewrite the system prompt and invalidate the prompt cache (§9.2).
-    harnessBlock ??= harnessText();
-    return { systemPrompt: `${event.systemPrompt}\n\n${harnessBlock}` };
+    // not rewrite the system prompt and invalidate the prompt cache (§9.2). mm's
+    // Layer 1 joins it once; its later versions apply to the next session.
+    if (harnessBlock === undefined) {
+      await mmOpening;
+      const layer1 = id ? await mmSession.staticContext(id).catch(() => undefined) : undefined;
+      harnessBlock = [megamindDisabled() ? "" : harnessText(), layer1 ? `<megamind_context>\n${layer1}\n</megamind_context>` : ""].filter(Boolean).join("\n\n");
+    }
+    // Layer 2 rides the user's turn, only when mm says something changed.
+    const delta = event.messageType === "user" && id ? await mmSession.delta(id).catch(() => undefined) : undefined;
+    return { ...(harnessBlock ? { systemPrompt: `${event.systemPrompt}\n\n${harnessBlock}` } : {}),
+      ...(delta ? { message: { customType: MM_CONTEXT_TYPE, content: `<megamind_context_delta>\n${delta}\n</megamind_context_delta>`, display: false } } : {}) };
+  });
+
+  // §9 V1: this session in mm's local registry (presence for every client on the
+  // machine, and the source of its context). Absent or older mm: nothing happens.
+  pi.on("session_start", async (_event, ctx) => {
+    if ((process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1") return;
+    const id = ctx.sessionManager.getSessionId();
+    if (!id) return;
+    mmSessionId = id;
+    const origin = process.env.MEGAMIND_ORIGIN_SESSION?.trim(), command = process.env.MEGAMIND_OPEN_COMMAND_ID?.trim();
+    mmOpening = (async () => {
+      const birth = await selfBirth().catch(() => undefined);
+      await mmSession.open({ session_id: id, cwd: ctx.cwd, pid: process.pid, ...(birth ? { pid_birth: birth } : {}),
+        ...(origin ? { origin_session_id: origin } : {}), ...(command ? { open_command_id: command } : {}) }, AbortSignal.timeout(3000));
+    })().catch(() => undefined);
+    await mmOpening;
+    mmBeat = setInterval(() => void mmSession.heartbeat(id, isIdle?.() === false, currentNote(), lastInputAt, true).catch(() => undefined), 30_000);
+    mmBeat.unref?.();
+  });
+  pi.on("agent_start", () => { if (mmSessionId) void mmSession.heartbeat(mmSessionId, true, currentNote(), lastInputAt).catch(() => undefined); });
+  pi.on("agent_settled", () => { if (mmSessionId) void mmSession.heartbeat(mmSessionId, false, currentNote(), lastInputAt).catch(() => undefined); });
+  pi.on("session_shutdown", async () => {
+    if (mmBeat) clearInterval(mmBeat);
+    mmBeat = undefined;
+    const id = mmSessionId;
+    mmSessionId = undefined;
+    mmOpening = undefined;
+    if (id) await mmSession.close(id);
   });
 
   function harnessText(): string {

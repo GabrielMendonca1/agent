@@ -3,13 +3,13 @@
 // matches clones to each company's GitHub catalog; the Agent only reads that
 // plan and, after the user approves it here, asks mm to apply it. It never
 // scans disks or asks for folders itself.
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { object, text, toolError, type JsonObject } from "./gateway.ts";
 import { safeInline } from "./messaging.ts";
+import { mmCall as mmLocalCall, MmUnavailableError } from "./mm-local.ts";
+
+export { mmEndpoint, MmUnavailableError } from "./mm-local.ts";
 
 export type OnboardDeps = {
   /** Origin of the current turn: only the user typing here may apply a plan. */
@@ -22,41 +22,15 @@ export type OnboardDeps = {
   env?: NodeJS.ProcessEnv;
 };
 
-type Endpoint = { url: string; token: string };
 type Plan = JsonObject & { plan_id: string; companies: JsonObject[] };
 
-export class MmUnavailableError extends Error {}
-
-/** api.json of the running mm: MEGAMIND_HOME or ~/.config/megamind, then mm/api.json. */
-export async function mmEndpoint(env: NodeJS.ProcessEnv = process.env): Promise<Endpoint> {
-  const home = env.MEGAMIND_HOME?.trim();
-  const root = home && isAbsolute(home) ? home : join(homedir(), ".config", "megamind");
-  let raw: unknown;
-  try { raw = JSON.parse(await readFile(join(root, "mm", "api.json"), "utf8")); }
-  catch { throw new MmUnavailableError("mm_unavailable: mm is not running on this machine. Next: open the Megamind app (or run mm), then retry."); }
-  const url = object(raw) ? text(raw.url) : undefined, token = object(raw) ? text(raw.token) : undefined;
-  // The local API only listens on loopback; anything else is not mm's.
-  if (!url || !token || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(url)) throw new MmUnavailableError("mm_unavailable: mm's api.json is invalid. Next: restart the Megamind app.");
-  return { url, token };
-}
-
 async function mmCall(deps: OnboardDeps, method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
-  const { url, token } = await mmEndpoint(deps.env);
-  let response: Response;
-  try {
-    response = await (deps.fetch ?? fetch)(`${url}${path}`, { method, signal: signal ?? AbortSignal.timeout(120_000),
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    throw new MmUnavailableError("mm_unavailable: mm did not answer. Next: open the Megamind app (or run mm), then retry.");
+  try { return await mmLocalCall(deps, method, path, body, signal); }
+  catch (error) {
+    if (error instanceof MmUnavailableError && /^plan_stale\b/u.test(error.message)) throw new MmUnavailableError(`${error.message}. Next: call megamind_onboard {action:"plan"} again and show the new plan.`);
+    if (error instanceof MmUnavailableError && /^mm_outdated:/u.test(error.message)) throw new MmUnavailableError("mm_outdated: this mm has no project onboarding yet. Next: update the Megamind app, then retry.");
+    throw error;
   }
-  const payload: unknown = await response.json().catch(() => undefined);
-  if (response.ok) return payload;
-  const code = object(payload) ? text(payload.error) : undefined;
-  if (response.status === 404 && !code) throw new MmUnavailableError("mm_outdated: this mm has no project onboarding yet. Next: update the Megamind app, then retry.");
-  const message = object(payload) ? text(payload.message) : undefined;
-  throw new MmUnavailableError(`${safeInline(code ?? `http_${response.status}`, 64)}${message ? `: ${safeInline(message, 300)}` : ""}${code === "plan_stale" ? ". Next: call megamind_onboard {action:\"plan\"} again and show the new plan." : ""}`);
 }
 
 const list = (value: unknown): JsonObject[] => Array.isArray(value) ? value.filter(object) : [];

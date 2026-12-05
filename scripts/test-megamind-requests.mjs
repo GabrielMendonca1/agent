@@ -3077,6 +3077,98 @@ try {
     });
   }
 
+  {
+    // §9 V1: the session in mm's registry and the two-layer context, only behind mm's features.
+    const { MmSession } = await jiti.import(join(repo, 'extensions/megamind/mm-local.ts'));
+    const mmHome = join(root, 'mm-local-home');
+    mkdirSync(join(mmHome, 'mm'), { recursive: true });
+    writeFileSync(join(mmHome, 'mm', 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54215', token: 'fixture-mm-local', pid: 1, version: 't' }));
+    let features = [], deltaText = 'Branch main, dirty. Another session (Claude Code) is editing this repo.';
+    const calls = [];
+    const mmFetch = async (url, init = {}) => {
+      const u = new URL(String(url));
+      calls.push([init.method ?? 'GET', u.pathname + u.search, init.body ? JSON.parse(init.body) : undefined]);
+      if (u.pathname === '/v1/status') return Response.json({ version: 't', features });
+      if (u.pathname === '/v1/sessions' && init.method === 'POST') return Response.json({ session_id: 's1', company: 'arca', project_id: 'formas-ufba', context: { static: { hash: 'h1', text: 'Session s1 · company ARCA · project formas-ufba. Reports in pt-BR.' } } });
+      if (u.pathname.endsWith('/context/delta')) return u.searchParams.get('since') === 'd1' ? new Response(null, { status: 204 }) : Response.json({ hash: 'd1', text: deltaText });
+      return new Response(null, { status: 204 });
+    };
+    const deps = { fetch: mmFetch, env: { MEGAMIND_HOME: mmHome } };
+    const old = new MmSession(deps);
+    await old.open({ session_id: 's1', cwd: '/w', pid: 7 });
+    const oldLayer = await old.staticContext('s1');
+    ok('§9 an mm without sessions_v1 gets only the status probe: the Agent stays as it was', () => {
+      assert.deepEqual(calls.map(([m, path]) => `${m} ${path}`), ['GET /v1/status']);
+      assert.equal(oldLayer, undefined);
+    });
+    features = ['sessions_v1', 'context_v1'];
+    calls.length = 0;
+    const session = new MmSession(deps);
+    await session.open({ session_id: 's1', cwd: '/w', pid: 7, pid_birth: '2026-12-05T00:00:00Z' });
+    const layer1 = await session.staticContext('s1');
+    const first = await session.delta('s1'), second = await session.delta('s1');
+    deltaText = 'x'.repeat(5000);
+    ok('§9 open registers this Pi session (hub_presence self until mcp_v1); Layer 1 comes once; Layer 2 only on change', () => {
+      assert.deepEqual(calls[1], ['POST', '/v1/sessions', { session_id: 's1', cwd: '/w', pid: 7, pid_birth: '2026-12-05T00:00:00Z', harness: 'pi', hub_presence: 'self' }]);
+      assert.equal(layer1, 'Session s1 · company ARCA · project formas-ufba. Reports in pt-BR.');
+      assert.equal(calls.filter(([, path]) => path.includes('/context/static')).length, 0, 'Layer 1 came with the open; no second read');
+      assert.match(first, /^Branch main, dirty/);
+      assert.equal(second, undefined);
+      assert.deepEqual(calls.filter(([, path]) => path.includes('/context/delta')).map(([, path]) => path), ['/v1/sessions/s1/context/delta', '/v1/sessions/s1/context/delta?since=d1']);
+    });
+    await session.heartbeat('s1', true, 'editing', undefined);
+    await session.heartbeat('s1', true, 'editing', undefined);
+    await session.heartbeat('s1', false, 'editing', undefined);
+    await session.close('s1');
+    ok('§9 heartbeat only on change (busy/idle, note) and bye on close', () => {
+      const writes = calls.filter(([m]) => m === 'PUT' || m === 'DELETE').map(([m, path, body]) => [m, path, body]);
+      assert.deepEqual(writes, [['PUT', '/v1/sessions/s1', { busy: true, note: 'editing' }], ['PUT', '/v1/sessions/s1', { busy: false, note: 'editing' }], ['DELETE', '/v1/sessions/s1', undefined]]);
+    });
+    features = ['sessions_v1', 'context_v1', 'mcp_v1'];
+    calls.length = 0;
+    const capped = new MmSession(deps);
+    await capped.open({ session_id: 's3', cwd: '/w', pid: 7 });
+    const long = await capped.delta('s3');
+    ok('§9 with mcp_v1 mm mirrors to the hub (no hub_presence self); a delta never exceeds 800 chars', () => {
+      assert.equal(calls[1][2].hub_presence, undefined);
+      assert.equal(long.length, 800);
+    });
+    // The extension: Layer 1 frozen in the system prompt, Layer 2 as a hidden message on user turns only.
+    features = ['sessions_v1', 'context_v1'];
+    deltaText = 'Inbox: 1 pending.';
+    calls.length = 0;
+    const previous = Object.fromEntries(['MEGAMIND_HOME', 'MEGAMIND_CONFIG'].map(key => [key, process.env[key]]));
+    process.env.MEGAMIND_HOME = mmHome;
+    process.env.MEGAMIND_CONFIG = 'none';
+    const fetchBefore = globalThis.fetch;
+    globalThis.fetch = (url, init) => String(url).startsWith('http://127.0.0.1:54215') ? mmFetch(url, init) : fetchBefore(url, init);
+    try {
+      const handlers = new Map();
+      extension({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {} });
+      const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => 'pi-session-1', getBranch: () => [], getEntries: () => [] } };
+      for (const handler of handlers.get('session_start')) await handler({}, ctx);
+      const start = async event => Object.assign({}, ...await Promise.all(handlers.get('before_agent_start').map(handler => handler(event, ctx))).then(r => r.filter(Boolean)));
+      const turn1 = await start({ systemPrompt: 'BASE', messageType: 'user' });
+      deltaText = 'changed but not a user turn';
+      const turn2 = await start({ systemPrompt: 'BASE', messageType: 'custom', message: { customType: 'x' } });
+      const turn3 = await start({ systemPrompt: 'BASE', messageType: 'user' });
+      ok('§9 Pi: Layer 1 enters the system prompt once and stays byte-identical; Layer 2 is a hidden message on user turns, only when changed', () => {
+        assert.equal(turn1.systemPrompt, 'BASE\n\n<megamind_context>\nSession s1 · company ARCA · project formas-ufba. Reports in pt-BR.\n</megamind_context>');
+        assert.equal(turn2.systemPrompt, turn1.systemPrompt);
+        assert.equal(turn3.systemPrompt, turn1.systemPrompt);
+        assert.deepEqual(turn1.message, { customType: 'megamind-context', content: '<megamind_context_delta>\nInbox: 1 pending.\n</megamind_context_delta>', display: false });
+        assert.equal(turn2.message, undefined);
+        assert.equal(turn3.message, undefined, 'the hash d1 is unchanged, mm answers 204');
+        assert.equal(calls.find(([m, path]) => m === 'POST' && path === '/v1/sessions')[2].session_id, 'pi-session-1');
+      });
+      for (const handler of handlers.get('session_shutdown')) await handler({ reason: 'quit' }, ctx);
+      ok('§9 Pi: session shutdown says bye to mm', () => assert.ok(calls.some(([m, path]) => m === 'DELETE' && path === '/v1/sessions/pi-session-1')));
+    } finally {
+      globalThis.fetch = fetchBefore;
+      for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    }
+  }
+
 } finally {
   globalThis.fetch = savedFetch;
   if (savedConfig === undefined) delete process.env.ARCA_MEGAMIND_CONFIG;
