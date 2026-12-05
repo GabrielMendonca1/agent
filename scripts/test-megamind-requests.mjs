@@ -3145,7 +3145,7 @@ try {
     try {
       const handlers = new Map();
       extension({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {} });
-      const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => 'pi-session-1', getBranch: () => [], getEntries: () => [] } };
+      const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => 'pi-session-1', getSessionName: () => 'corrigir build', getBranch: () => [], getEntries: () => [] } };
       for (const handler of handlers.get('session_start')) await handler({}, ctx);
       const start = async event => Object.assign({}, ...await Promise.all(handlers.get('before_agent_start').map(handler => handler(event, ctx))).then(r => r.filter(Boolean)));
       const turn1 = await start({ systemPrompt: 'BASE', messageType: 'user' });
@@ -3154,7 +3154,8 @@ try {
       const turn3 = await start({ systemPrompt: 'BASE', messageType: 'user' });
       ok('§9 Pi: the open request carries only fields mm accepts (no pid_birth: mm rejects unknown fields)', () => {
         const open = calls.find(([m, path]) => m === 'POST' && path === '/v1/sessions');
-        assert.deepEqual(Object.keys(open[2]).sort(), ['cwd', 'harness', 'hub_presence', 'pid', 'session_id']);
+        assert.deepEqual(Object.keys(open[2]).sort(), ['cwd', 'harness', 'hub_presence', 'label', 'pid', 'session_id']);
+        assert.equal(open[2].label, 'corrigir build');
       });
       ok('§9 Pi: Layer 1 enters the system prompt once and stays byte-identical; Layer 2 is a hidden message on user turns, only when changed', () => {
         assert.equal(turn1.systemPrompt, 'BASE\n\n<megamind_context>\nSession s1 · company ARCA · project formas-ufba. Reports in pt-BR.\n</megamind_context>');
@@ -3180,7 +3181,7 @@ try {
           if (next) return Response.json(next);
           await new Promise((done, fail) => init.signal?.addEventListener('abort', () => fail(init.signal.reason)));
         }
-        if (u.pathname === '/v1/local/sessions') { calls.push(['GET', u.pathname]); return Response.json({ items: [{ session_id: 'pi-session-2', harness: 'pi', label: 'agent', project_id: 'agent', branch: 'main', busy: false }, { session_id: 'cc-session-0000aa', harness: 'claude-code', label: 'formas-ufba', project_id: 'formas-ufba', branch: 'feat/x', busy: true, note: 'running tests' }] }); }
+        if (u.pathname === '/v1/local/sessions') { calls.push(['GET', u.pathname]); return Response.json({ items: [{ session_id: 'pi-session-2', harness: 'pi', label: 'agent', project_id: 'agent', branch: 'main', busy: false }, { session_id: 'cc-session-0000aa', harness: 'claude-code', label: 'formas-ufba', project_id: 'formas-ufba', branch: 'feat/x', busy: true, note: 'running tests' }, { session_id: 'cx-1', harness: 'codex', label: 'codex · megamind', cwd: '/Users/x/Projects/megamind', branch: 'ssh-key', busy: false }] }); }
         if (u.pathname === '/v1/local/transcript/r1/result') { calls.push(['POST', u.pathname, JSON.parse(init.body)]); return new Response(null, { status: 204 }); }
         if (u.pathname === '/v1/local/messages') { calls.push(['POST', u.pathname, JSON.parse(init.body)]); return Response.json({ id: 'l2', state: 'delivered' }); }
         return mmFetch(url, init);
@@ -3220,7 +3221,7 @@ try {
       const replied = (await tools2.get('megamind_local').execute('x', { action: 'send', to: 'cc-session-0000aa', reply_to: 'l1', body: 'Pode, eu espero.' })).content[0].text;
       const secret = (await tools2.get('megamind_local').execute('x', { action: 'send', to: 'cc-session-0000aa', body: 'token: ghp_' + 'a'.repeat(36) })).content[0].text;
       ok('§9 local: list shows every client on the machine; send threads the reply; secrets never leave', () => {
-        assert.match(listed, /^pi-session-2 \(this session\) · pi · agent · agent@main · idle\ncc-session-0000aa · claude-code · formas-ufba · formas-ufba@feat\/x · busy · running tests$/);
+        assert.match(listed, /^pi-session-2 \(this session\) · pi · agent · agent@main · idle\ncc-session-0000aa · claude-code · formas-ufba · formas-ufba@feat\/x · busy · running tests\ncx-1 · codex · codex · megamind · megamind@ssh-key · idle$/);
         assert.match(replied, /^Sent l2 to cc-session-0000aa: delivered\.$/);
         assert.deepEqual(calls.find(([m, path]) => m === 'POST' && path === '/v1/local/messages')[2], { from_session_id: 'pi-session-2', to_session_id: 'cc-session-0000aa', body: 'Pode, eu espero.', reply_to: 'l1' });
         assert.match(secret, /^secret_detected/);

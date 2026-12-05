@@ -133,7 +133,7 @@ export function registerLocalTool(pi: Pick<ExtensionAPI, "registerTool">, deps: 
         if (args.action === "list") {
           const listed = await mmCall(deps, "GET", "/v1/local/sessions", undefined, signal);
           const rows = object(listed) && Array.isArray(listed.items) ? listed.items.filter(object) : Array.isArray(listed) ? listed.filter(object) : [];
-          const lines = rows.map(row => `${s(row.session_id, 64)}${row.session_id === self ? " (this session)" : ""} · ${s(row.harness, 32)}${text(row.label) && row.label !== row.harness ? ` · ${s(row.label, 80)}` : ""} · ${[s(row.project_id, 64), s(row.branch, 80)].filter(Boolean).join("@") || s(row.cwd, 200)} · ${row.busy === true || row.state === "busy" ? "busy" : "idle"}${text(row.note) ? ` · ${s(row.note, 120)}` : ""}`);
+          const lines = rows.map(row => `${s(row.session_id, 64)}${row.session_id === self ? " (this session)" : ""} · ${s(row.harness, 32)}${text(row.label) && row.label !== row.harness ? ` · ${s(row.label, 80)}` : ""} · ${s(row.project_id, 64) || s(text(row.cwd)?.split(/[\\/]/u).filter(Boolean).pop(), 80) || "?"}${text(row.branch) ? `@${s(row.branch, 80)}` : ""} · ${row.busy === true || row.state === "busy" ? "busy" : "idle"}${text(row.note) ? ` · ${s(row.note, 120)}` : ""}`);
           return { content: [{ type: "text" as const, text: lines.join("\n") || "No other sessions on this machine." }], details: { sessions: rows.length } };
         }
         const to = text(args.to)?.trim();

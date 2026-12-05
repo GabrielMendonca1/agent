@@ -1713,7 +1713,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const origin = process.env.MEGAMIND_ORIGIN_SESSION?.trim(), command = process.env.MEGAMIND_OPEN_COMMAND_ID?.trim();
     mmOpening = (async () => {
       // mm reads the pid's birth itself; its open request takes no pid_birth.
-      await mmSession.open({ session_id: id, cwd: ctx.cwd, pid: process.pid,
+      // The session name labels it for the other clients; without one mm says "<harness> · <project or folder>".
+      const label = safeInline(ctx.sessionManager.getSessionName?.() ?? "", 80);
+      await mmSession.open({ session_id: id, cwd: ctx.cwd, pid: process.pid, ...(label ? { label } : {}),
         ...(origin ? { origin_session_id: origin } : {}), ...(command ? { open_command_id: command } : {}) }, AbortSignal.timeout(3000));
     })().catch(() => undefined);
     await mmOpening;
