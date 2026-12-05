@@ -16,11 +16,14 @@ const BODY_MAX = 8 * 1024;
 const AUTHORITY = "agent authority, not the operator's";
 
 export type LocalItem = { id: string; from_session_id: string; from_label?: string; from_harness?: string; body: string;
-  reply_to?: string; ask?: boolean; steer?: { mode: "queue" | "interrupt" }; created_at?: string };
+  reply_to?: string; ask?: boolean; steer?: { mode: "queue" | "interrupt" }; created_at?: string;
+  control?: { kind: "transcript"; request_id: string; max_chars: number } };
 
 export type LocalDeps = MmDeps & {
   /** This session's id once mm registered it with local_messages_v1; undefined otherwise. */
   session: () => string | undefined;
+  /** The active branch, to answer a transcript control when nothing was published yet. */
+  branch?: () => SessionEntry[];
 };
 
 function parseItem(value: unknown): LocalItem | undefined {
@@ -30,7 +33,9 @@ function parseItem(value: unknown): LocalItem | undefined {
   return { id, from_session_id: from, body, ...(text(value.from_label) ? { from_label: text(value.from_label) } : {}),
     ...(text(value.from_harness) ? { from_harness: text(value.from_harness) } : {}), ...(text(value.reply_to) ? { reply_to: text(value.reply_to) } : {}),
     ...(value.ask === true ? { ask: true } : {}), ...(object(value.steer) ? { steer: { mode: value.steer.mode === "interrupt" ? "interrupt" as const : "queue" as const } } : {}),
-    ...(text(value.created_at) ? { created_at: text(value.created_at) } : {}) };
+    ...(text(value.created_at) ? { created_at: text(value.created_at) } : {}),
+    ...(object(value.control) && value.control.kind === "transcript" && text(value.control.request_id) ? { control: { kind: "transcript" as const,
+      request_id: text(value.control.request_id)!, max_chars: typeof value.control.max_chars === "number" ? value.control.max_chars : 6000 } } : {}) };
 }
 
 /** How a local item reads in the conversation: who sent it, under whose authority, and how to answer. */
@@ -43,7 +48,7 @@ export function formatLocalItem(item: LocalItem): string {
 
 /** Last 20 turns × 400 chars, secrets already redacted (buildTranscript), for mm to serve at once. */
 export function localTranscript(branch: SessionEntry[]): { role: string; at: string; text: string }[] {
-  return buildTranscript(branch, 20).map(row => ({ role: row.role, at: row.at, text: row.text.length > 400 ? `${row.text.slice(0, 399)}…` : row.text }));
+  return buildTranscript(branch, 20).map(row => ({ role: row.role, at: row.at, text: [...row.text].length > 400 ? `${[...row.text].slice(0, 399).join("")}…` : row.text }));
 }
 
 export class LocalPresence {
@@ -79,7 +84,11 @@ export class LocalPresence {
     try {
       const batch = await mmCall(this.deps, "GET", `/v1/sessions/${encodeURIComponent(id)}/inbox?cursor=${encodeURIComponent(this.cursor)}&wait_s=25`, undefined, AbortSignal.any([signal ?? AbortSignal.timeout(35_000), this.lifetime.signal]));
       if (!object(batch)) return;
-      const items = (Array.isArray(batch.items) ? batch.items : []).map(parseItem).filter((item): item is LocalItem => !!item && !seen(item.id));
+      const parsed = (Array.isArray(batch.items) ? batch.items : []).map(parseItem).filter((item): item is LocalItem => !!item);
+      // A transcript control (the asker found nothing published) is answered
+      // here and never enters the conversation.
+      for (const item of parsed) if (item.control) await this.answer(item.control);
+      const items = parsed.filter(item => !item.control && !seen(item.id));
       const cursor = text(batch.cursor);
       if (items.length) deliver(items);
       if (cursor && cursor !== this.cursor) {
@@ -87,6 +96,13 @@ export class LocalPresence {
         this.cursor = cursor;
       }
     } finally { this.polling = false; }
+  }
+
+  private async answer(control: NonNullable<LocalItem["control"]>): Promise<void> {
+    const max = Math.max(1, Math.min(24_000, Math.floor(control.max_chars)));
+    const body = localTranscript(this.deps.branch?.() ?? []).map(turn => `${turn.role}: ${turn.text}`).join("\n");
+    await mmCall(this.deps, "POST", `/v1/local/transcript/${encodeURIComponent(control.request_id)}/result`,
+      { text: body.length > max ? body.slice(body.length - max) : body }, AbortSignal.timeout(5000)).catch(() => undefined);
   }
 
   /** Ends the loop and the long-poll in flight, so a closing session does not wait for it. */
@@ -117,7 +133,7 @@ export function registerLocalTool(pi: Pick<ExtensionAPI, "registerTool">, deps: 
         if (args.action === "list") {
           const listed = await mmCall(deps, "GET", "/v1/local/sessions", undefined, signal);
           const rows = object(listed) && Array.isArray(listed.items) ? listed.items.filter(object) : Array.isArray(listed) ? listed.filter(object) : [];
-          const lines = rows.map(row => `${s(row.session_id, 64)}${row.session_id === self ? " (this session)" : ""} · ${s(row.harness, 32)} · ${s(row.label, 80)} · ${[s(row.project_id, 64), s(row.branch, 80)].filter(Boolean).join("@") || s(row.cwd, 200)} · ${row.busy === true || row.state === "busy" ? "busy" : "idle"}${text(row.note) ? ` · ${s(row.note, 120)}` : ""}`);
+          const lines = rows.map(row => `${s(row.session_id, 64)}${row.session_id === self ? " (this session)" : ""} · ${s(row.harness, 32)}${text(row.label) && row.label !== row.harness ? ` · ${s(row.label, 80)}` : ""} · ${[s(row.project_id, 64), s(row.branch, 80)].filter(Boolean).join("@") || s(row.cwd, 200)} · ${row.busy === true || row.state === "busy" ? "busy" : "idle"}${text(row.note) ? ` · ${s(row.note, 120)}` : ""}`);
           return { content: [{ type: "text" as const, text: lines.join("\n") || "No other sessions on this machine." }], details: { sessions: rows.length } };
         }
         const to = text(args.to)?.trim();

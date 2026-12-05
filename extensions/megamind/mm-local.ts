@@ -85,8 +85,9 @@ export class MmSession {
   async open(info: MmSessionInfo, signal?: AbortSignal): Promise<void> {
     this.features = await mmFeatures(this.deps, signal);
     if (!this.features.has("sessions_v1")) return;
-    const opened = await mmCall(this.deps, "POST", "/v1/sessions", { ...info, harness: "pi",
-      ...(this.features.has("mcp_v1") ? {} : { hub_presence: "self" }) }, signal);
+    // Pi keeps its own hub hello and intake until the Agent moves its hub
+    // traffic to mm (V1.1), whatever mm offers; otherwise mm would mirror it twice.
+    const opened = await mmCall(this.deps, "POST", "/v1/sessions", { ...info, harness: "pi", hub_presence: "self" }, signal);
     this.opened = true;
     const context = object(opened) && object(opened.context) ? opened.context : undefined;
     const fixed = context && object(context.static) ? context.static : undefined;

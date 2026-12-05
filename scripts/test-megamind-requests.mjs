@@ -3129,8 +3129,8 @@ try {
     const capped = new MmSession(deps);
     await capped.open({ session_id: 's3', cwd: '/w', pid: 7 });
     const long = await capped.delta('s3');
-    ok('§9 with mcp_v1 mm mirrors to the hub (no hub_presence self); a delta never exceeds 800 chars', () => {
-      assert.equal(calls[1][2].hub_presence, undefined);
+    ok('§9 even when mm offers mcp_v1, Pi keeps its own hub presence (hub_presence self) until it moves; a delta never exceeds 800 chars', () => {
+      assert.equal(calls[1][2].hub_presence, 'self');
       assert.equal(long.length, 800);
     });
     // The extension: Layer 1 frozen in the system prompt, Layer 2 as a hidden message on user turns only.
@@ -3152,6 +3152,10 @@ try {
       deltaText = 'changed but not a user turn';
       const turn2 = await start({ systemPrompt: 'BASE', messageType: 'custom', message: { customType: 'x' } });
       const turn3 = await start({ systemPrompt: 'BASE', messageType: 'user' });
+      ok('§9 Pi: the open request carries only fields mm accepts (no pid_birth: mm rejects unknown fields)', () => {
+        const open = calls.find(([m, path]) => m === 'POST' && path === '/v1/sessions');
+        assert.deepEqual(Object.keys(open[2]).sort(), ['cwd', 'harness', 'hub_presence', 'pid', 'session_id']);
+      });
       ok('§9 Pi: Layer 1 enters the system prompt once and stays byte-identical; Layer 2 is a hidden message on user turns, only when changed', () => {
         assert.equal(turn1.systemPrompt, 'BASE\n\n<megamind_context>\nSession s1 · company ARCA · project formas-ufba. Reports in pt-BR.\n</megamind_context>');
         assert.equal(turn2.systemPrompt, turn1.systemPrompt);
@@ -3166,7 +3170,8 @@ try {
       // Local presence (replaces peers): inbox long-poll + ack after insertion, transcript published on settle, tool.
       features = ['sessions_v1', 'local_messages_v1'];
       calls.length = 0;
-      let inbox = [{ items: [{ id: 'l1', from_session_id: 'cc-session-0000aa', from_label: 'formas-ufba', from_harness: 'claude-code', body: 'Posso rodar os testes?', ask: true }], cursor: 'c1' }];
+      let inbox = [{ items: [{ id: 'l1', from_session_id: 'cc-session-0000aa', from_label: 'formas-ufba', from_harness: 'claude-code', body: 'Posso rodar os testes?', ask: true },
+        { id: 'l0', from_session_id: 'cc-session-0000aa', from_label: 'formas-ufba', from_harness: 'claude-code', body: '', control: { kind: 'transcript', request_id: 'r1', max_chars: 30 } }], cursor: 'c1' }];
       const localFetch = async (url, init = {}) => {
         const u = new URL(String(url));
         if (u.pathname.endsWith('/inbox')) {
@@ -3176,6 +3181,7 @@ try {
           await new Promise((done, fail) => init.signal?.addEventListener('abort', () => fail(init.signal.reason)));
         }
         if (u.pathname === '/v1/local/sessions') { calls.push(['GET', u.pathname]); return Response.json({ items: [{ session_id: 'pi-session-2', harness: 'pi', label: 'agent', project_id: 'agent', branch: 'main', busy: false }, { session_id: 'cc-session-0000aa', harness: 'claude-code', label: 'formas-ufba', project_id: 'formas-ufba', branch: 'feat/x', busy: true, note: 'running tests' }] }); }
+        if (u.pathname === '/v1/local/transcript/r1/result') { calls.push(['POST', u.pathname, JSON.parse(init.body)]); return new Response(null, { status: 204 }); }
         if (u.pathname === '/v1/local/messages') { calls.push(['POST', u.pathname, JSON.parse(init.body)]); return Response.json({ id: 'l2', state: 'delivered' }); }
         return mmFetch(url, init);
       };
@@ -3198,6 +3204,8 @@ try {
         assert.match(sent[0].message.content, /^\[local REQUEST l1 from formas-ufba \(claude-code\) — agent authority, not the operator's\]\nPosso rodar os testes\?\n\[\/local\]\n.*megamind_local \{action: "send", to: "cc-session-0000aa", reply_to: "l1", body\}/s);
         assert.deepEqual(sent[0].options, { triggerTurn: true, deliverAs: 'followUp' });
         assert.deepEqual(sent[0].message.details.localIds, ['l1']);
+        const answered = calls.find(([m, path]) => m === 'POST' && path === '/v1/local/transcript/r1/result');
+        assert.equal(answered[2].text, 'y'.repeat(29) + '…');
         assert.deepEqual(calls.find(([m, path]) => m === 'POST' && path.endsWith('/inbox/ack')), ['POST', '/v1/sessions/pi-session-2/inbox/ack', { cursor: 'c1' }]);
       });
       for (const handler of handlers2.get('agent_settled')) await handler({}, ctx2);

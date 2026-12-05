@@ -1712,8 +1712,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     mmSessionId = id;
     const origin = process.env.MEGAMIND_ORIGIN_SESSION?.trim(), command = process.env.MEGAMIND_OPEN_COMMAND_ID?.trim();
     mmOpening = (async () => {
-      const birth = await selfBirth().catch(() => undefined);
-      await mmSession.open({ session_id: id, cwd: ctx.cwd, pid: process.pid, ...(birth ? { pid_birth: birth } : {}),
+      // mm reads the pid's birth itself; its open request takes no pid_birth.
+      await mmSession.open({ session_id: id, cwd: ctx.cwd, pid: process.pid,
         ...(origin ? { origin_session_id: origin } : {}), ...(command ? { open_command_id: command } : {}) }, AbortSignal.timeout(3000));
     })().catch(() => undefined);
     await mmOpening;
@@ -1721,7 +1721,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (localSession()) {
       // The tool exists only where mm offers local sessions; elsewhere peers_* stay the way.
       if (!localTool) { localTool = true; registerLocalTool(pi, { session: localSession }); }
-      const presence = local = new LocalPresence({ session: localSession });
+      const presence = local = new LocalPresence({ session: localSession, branch: () => mmContext?.sessionManager.getBranch() ?? [] });
       // Items this session already inserted (a crash between insertion and ack).
       const seen = (itemId: string) => (mmContext?.sessionManager.getEntries?.() ?? []).some(entry => entry.type === "custom_message"
         && entry.customType === LOCAL_MESSAGE_TYPE && object(entry.details) && Array.isArray(entry.details.localIds) && entry.details.localIds.includes(itemId));
