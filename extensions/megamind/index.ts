@@ -85,7 +85,7 @@ import {
   type Presence,
 } from "./tools.ts";
 import { MEGAMIND_STATUS_KEY, megamindStatus, type MegamindState } from "./status.ts";
-import { companyOf, isCompanySlug, megamindName, megamindProfile } from "./profile.ts";
+import { companyOf, isCompanySlug, megamindName, megamindOffMessage, megamindProfile } from "./profile.ts";
 import { changedPaths, currentBranch, registeredWorktree, repoKeyOf, repoRoot } from "./repos.ts";
 import { coordinateHint, localityOf } from "./devices.ts";
 import {
@@ -1973,7 +1973,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         return;
       }
       if (megamindDisabled()) {
-        if (ctx.hasUI) ctx.ui.notify(MEGAMIND_OFF, "info");
+        if (ctx.hasUI) ctx.ui.notify(megamindOffMessage(), "info");
         return;
       }
       const inboxCommand = args.trim().split(/\s+/u);

@@ -25,7 +25,7 @@ import { attachmentDir, chatChannelOf, DownloadDirectoryError, downloadFiles, in
 import { localityOf, localMark } from "./devices.ts";
 import { checkedToolCall, resultRecord, GatewayPreSendError, GatewayCallError, withGatewayAuth, withGatewayCompany, MEGAMIND_OFF, object, redactBearer, stripControl, text, toolError, toolResult, type JsonObject } from "./gateway.ts";
 import { LocalError, type LocalIssue } from "./local-error.ts";
-import { companyOf, isCompanySlug, megamindName, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
+import { companyOf, isCompanySlug, megamindName, megamindOffMessage, megamindProfile, otherEnrollments, type MegamindProfile } from "./profile.ts";
 import type { RenderTheme } from "./render.ts";
 import {
   formatInboxItem,
@@ -522,7 +522,7 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
         } catch (error) { return toolError(formatCoreError(error, profile)); }
       },
     };
-    pi.registerTool(deps.disabled?.() ? { ...tool, execute: async () => toolError(MEGAMIND_OFF) } : tool);
+    pi.registerTool(deps.disabled?.() ? { ...tool, execute: async () => toolError(megamindOffMessage()) } : tool);
   };
   const noPresence = `${megamindName(profile)} has no presence in this session yet: wait for the Mainframe registration`;
   const noSession = (company: string) => `unsupported_feature: this pane holds no session in ${company} (its hub lacks v7 hidden sessions), so it can only send there and nothing comes back to it. Next: do this from a pane opened in ${company}.`;

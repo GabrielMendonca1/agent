@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { URL } from "node:url";
 import { eventsUrl, FIELD } from "./contract.ts";
-import { enrolledCompanies, megamindName, megamindProfile, type MegamindCompanyId, type MegamindProfile } from "./profile.ts";
+import { enrolledCompanies, megamindName, megamindOffMessage, megamindProfile, type MegamindCompanyId, type MegamindProfile } from "./profile.ts";
 
 const PROTOCOL = "2025-03-26";
 const TIMEOUT_MS = 15_000;
@@ -178,7 +178,7 @@ async function loadAuth() {
   const profile = megamindProfile();
   const scope = gatewayScope();
   try {
-    if (profile.id === "none") throw new Error(MEGAMIND_OFF);
+    if (profile.id === "none") throw new Error(megamindOffMessage(profile));
     const selected = scope === undefined || scope === profile.id ? profile : enrolledCompanies().find(company => company.id === scope);
     if (!selected?.configPath) throw new Error(MEGAMIND_OFF);
     const path = resolve(selected.configPath);

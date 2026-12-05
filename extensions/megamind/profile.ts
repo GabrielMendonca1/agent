@@ -21,6 +21,8 @@ export type MegamindProfile = {
   label?: string;
   configPath?: string;
   enrollment?: Enrollment;
+  /** Why a pane that asked for a company has Megamind off, with the next step. */
+  offReason?: string;
 };
 
 const PERSONAL: MegamindProfile = { id: "personal", label: "Personal" };
@@ -134,16 +136,38 @@ export function megamindProfile(env = process.env, home = homedir()): MegamindPr
   const path = raw ? absolute(raw, home) : undefined;
   const app = appCompanies(home);
   if (app !== undefined) {
-    const selected = path ? app.find(company => company.id === raw || company.configPath === path) : app[0];
-    return selected ? toProfile(selected) : app.length ? { id: "none" } : PERSONAL;
+    if (!path) return app[0] ? toProfile(app[0]) : PERSONAL;
+    const selected = app.find(company => company.id === raw || company.configPath === path);
+    if (selected) return toProfile(selected);
+    // A pane launched with an old desktop config (e.g. ~/.config/omni-megamind/config.json)
+    // still names its company. Once mm is active, that company's mm enrollment is the
+    // only credential: the legacy file and token are never read.
+    const legacy = legacyCompanyOf(path, env, home);
+    if (legacy) {
+      const enrolled = app.find(company => company.id === legacy.id);
+      if (enrolled) return toProfile(enrolled);
+      return { id: "none", offReason: `this pane was opened for ${legacy.label} (${raw}), but your Megamind account has no ${legacy.id} enrollment. Next: join ${legacy.label} in the Megamind app (or mm login with that account), then reopen this pane.` };
+    }
+    if (!app.length) return PERSONAL;
+    return { id: "none", offReason: `MEGAMIND_CONFIG ${JSON.stringify(raw)} is none of your Megamind companies (${app.map(company => company.id).join(", ")}). Next: open this pane from the Megamind app, or set MEGAMIND_CONFIG to one of those slugs.` };
   }
   if (!path) {
     const selected = legacyCompanies(env, home).find(company => legacyPathAllowed(company.configPath, home) && existsSync(company.configPath));
     return selected ? toProfile(selected) : PERSONAL;
   }
   if (!legacyPathAllowed(path, home)) return PERSONAL;
+  const legacy = legacyCompanyOf(path, env, home);
+  return legacy ? { id: legacy.id, label: legacy.label, configPath: path } : { id: "custom", label: basename(dirname(path)), configPath: path };
+}
+
+/** The company an old desktop config path names: its env path, its folder, or a path inside it. */
+function legacyCompanyOf(path: string, env: NodeJS.ProcessEnv, home: string): { id: MegamindCompanyId; label: string } | undefined {
   const folder = basename(dirname(path));
-  const legacy = legacyCompanies(env, home).find(company => company.configPath === path) ??
+  return legacyCompanies(env, home).find(company => company.configPath === path) ??
     LEGACY_COMPANIES.find(company => inside(path, join(home, ".config", company.dir)) || folder === company.dir);
-  return legacy ? { id: legacy.id, label: legacy.label, configPath: path } : { id: "custom", label: folder, configPath: path };
+}
+
+/** "Megamind is off" plus, when the pane asked for a company, why and what to do. */
+export function megamindOffMessage(profile = megamindProfile()): string {
+  return profile.offReason ? `Megamind is off for this session: ${profile.offReason}` : "Megamind is off for this session";
 }

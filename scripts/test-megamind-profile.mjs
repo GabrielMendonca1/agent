@@ -23,7 +23,7 @@ const piRoot = findTestPiRoot();
 const { createJiti } = createRequire(join(piRoot, "package.json"))("jiti");
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const load = (name) => jiti.import(join(repo, "extensions", "megamind", `${name}.ts`));
-const { megamindApp, megamindName, megamindProfile } = await load("profile");
+const { megamindApp, megamindName, megamindOffMessage, megamindProfile } = await load("profile");
 const { chatGroup, eventsUrl, groupAddress, serverProfile } = await load("contract");
 const { resetCore, resolveCore } = await load("core");
 
@@ -202,6 +202,47 @@ try {
 			await new Promise((done) => server.close(done));
 		}
 	});
+
+	{
+		// mm active (active.json + accounts/<acc>/companies/*.json) next to the old desktop configs
+		// the daily App still passes as MEGAMIND_CONFIG.
+		const mm = home("mm-active", ["arca-projects", "omni-megamind"]);
+		const account = "acc_kxi54melezu2dv5zeikk";
+		const companiesDir = join(mm, ".config", "megamind", "accounts", account, "companies");
+		mkdirSync(companiesDir, { recursive: true });
+		writeFileSync(join(mm, ".config", "megamind", "active.json"), JSON.stringify({ account }));
+		const enroll = (slug, name) => writeFileSync(join(companiesDir, `${slug}.json`), JSON.stringify({ slug, name, account,
+			mcp_url: `https://${slug}.example/api/${slug}/mcp`, events_url: `https://${slug}.example/api/${slug}/events`, token_file: join(companiesDir, `${slug}.token`) }));
+		enroll("omni", "Omni");
+		enroll("lumen", "Lumen");
+		const omniLegacy = join(mm, ".config", "omni-megamind", "config.json");
+		const arcaLegacy = join(mm, ".config", "arca-projects", "config.json");
+		test("App pane with the legacy Omni config + mm active: the mm omni enrollment, never the legacy token", () => {
+			for (const env of [{ MEGAMIND_CONFIG: omniLegacy }, { ARCA_MEGAMIND_CONFIG: omniLegacy }, { MEGAMIND_CONFIG: "~/.config/omni-megamind/config.json" }]) {
+				const profile = megamindProfile(env, mm);
+				assert.equal(profile.id, "omni");
+				assert.equal(profile.label, "Omni");
+				assert.equal(profile.configPath, join(companiesDir, "omni.json"));
+				assert.equal(profile.enrollment.tokenFile, join(companiesDir, "omni.token"));
+			}
+		});
+		test("App pane for a company mm does not enroll: off with the reason and the next step", () => {
+			const profile = megamindProfile({ MEGAMIND_CONFIG: arcaLegacy }, mm);
+			assert.equal(profile.id, "none");
+			assert.equal(profile.configPath, undefined);
+			assert.match(megamindOffMessage(profile), /^Megamind is off for this session: this pane was opened for ARCA \(.*arca-projects.*\), but your Megamind account has no arca enrollment\. Next: join ARCA in the Megamind app/);
+		});
+		test("with mm active, slug, Personal, none and an unknown path keep their meaning", () => {
+			assert.equal(megamindProfile({ MEGAMIND_CONFIG: "lumen" }, mm).id, "lumen");
+			assert.equal(megamindProfile({}, mm).id, "lumen");
+			assert.deepEqual(megamindProfile({ MEGAMIND_CONFIG: "personal" }, mm), { id: "personal", label: "Personal" });
+			assert.deepEqual(megamindProfile({ MEGAMIND_CONFIG: "none" }, mm), { id: "none" });
+			assert.equal(megamindOffMessage(megamindProfile({ MEGAMIND_CONFIG: "none" }, mm)), "Megamind is off for this session");
+			const unknown = megamindProfile({ MEGAMIND_CONFIG: join(mm, "elsewhere", "config.json") }, mm);
+			assert.equal(unknown.id, "none");
+			assert.match(megamindOffMessage(unknown), /is none of your Megamind companies \(lumen, omni\)\. Next: /);
+		});
+	}
 
 	console.log(`${checks} checks passed`);
 } finally {
