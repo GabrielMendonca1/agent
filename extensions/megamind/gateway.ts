@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { URL } from "node:url";
 import { eventsUrl, FIELD } from "./contract.ts";
+import { hubProxy, hubProxyEndpoint, isHubProxyUrl } from "./hub-proxy.ts";
 import { enrolledCompanies, megamindName, megamindOffMessage, megamindProfile, type MegamindCompanyId, type MegamindProfile } from "./profile.ts";
 
 const PROTOCOL = "2025-03-26";
@@ -147,6 +148,7 @@ export function safeMessage(error: unknown): string {
 /** Mesmo crivo de transporte para MCP e SSE: HTTPS (ou localhost explícito), sem credencial na URL. */
 export function assertSafeUrl(value: string): URL {
   const url = new URL(value);
+  if (isHubProxyUrl(url) && !url.username && !url.password && !url.search && !url.hash) return url;
   if (url.username || url.password || url.search || url.hash || (url.protocol !== "https:" && !(url.protocol === "http:" && process.env.ARCA_ALLOW_INSECURE_LOCALHOST === "1" && ["localhost", "127.0.0.1", "::1"].includes(url.hostname)))) {
     throw new Error(`${megamindName()} gateway must use HTTPS`);
   }
@@ -182,20 +184,26 @@ async function loadAuth() {
     const selected = scope === undefined || scope === profile.id ? profile : enrolledCompanies().find(company => company.id === scope);
     if (!selected?.configPath) throw new Error(MEGAMIND_OFF);
     const path = resolve(selected.configPath);
+    // A company mm enrolled goes through mm's hub proxy when it offers one: the
+    // company token is then never read here (§9 V1.1). The auth context keeps
+    // naming the hub and the enrollment, not mm's port or local bearer, so an mm
+    // restart is not an enrollment change (presence, journals and grants stay).
+    const proxy = selected.enrollment ? await hubProxy() : undefined;
     const config = await readMetadata(selected);
     const url = assertSafeUrl(config.endpoint);
-    const endpoint = url.href;
+    const hub = url.href;
+    const endpoint = proxy ? assertSafeUrl(hubProxyEndpoint(proxy, selected.id)).href : hub;
     // A custom config file can still be enrolled at a canonical tenant MCP route.
     const id = selected.id === "custom" ? /\/api\/(arca|omni)\/mcp\/?$/u.exec(url.pathname)?.[1] ?? selected.id : selected.id;
-    const bearer = await token(config.tokenFile);
+    const bearer = proxy ? proxy.token : await token(config.tokenFile);
     observedSecrets.set(scope, bearer);
-    const credentialHash = createHash("sha256").update(bearer).digest("hex");
+    const credentialHash = createHash("sha256").update(proxy ? `mm-hub-proxy\n${resolve(config.tokenFile)}` : bearer).digest("hex");
     let context = observedAuth.get(scope);
-    if (context?.company !== id || context.configPath !== path || context.endpoint !== endpoint || context.credentialHash !== credentialHash) {
-      context = { company: id, configPath: path, endpoint, credentialHash };
+    if (context?.company !== id || context.configPath !== path || context.endpoint !== hub || context.credentialHash !== credentialHash) {
+      context = { company: id, configPath: path, endpoint: hub, credentialHash };
       observedAuth.set(scope, context);
     }
-    return { endpoint, bearer, context, eventsEndpoint: config.eventsUrl };
+    return { endpoint, bearer, context, eventsEndpoint: proxy ? undefined : config.eventsUrl, viaMm: proxy !== undefined };
   } catch (error) {
     observedAuth.delete(scope);
     throw error;

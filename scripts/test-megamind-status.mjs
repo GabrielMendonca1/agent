@@ -206,6 +206,40 @@ try {
   assert.ok(calls.some(({ path }) => path === '/stream/lumen'), 'events_url was not used');
   assert.ok(calls.every(({ path }) => path.startsWith('/api/lumen/') || path === '/stream/lumen'));
   console.log('ok headless Lumen uses the active account MCP, events and bearer; legacy and other tenants are not loaded');
+
+  // §9 V1.1: with mm offering hub_proxy_v1, every hub call goes through mm and the company token is never read.
+  {
+    const apiDir = join(directory, 'mm');
+    mkdirSync(apiDir, { recursive: true });
+    writeFileSync(join(apiDir, 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54299', token: 'mm-local-fictional', pid: 1, version: 'test' }));
+    chmodSync(tokenFile, 0o644); // a token read would now throw "must be mode 0600"
+    const hubFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = new URL(url);
+      if (u.origin !== 'http://127.0.0.1:54299') { calls.push({ path: u.pathname, direct: true }); return new Response(null, { status: 599 }); }
+      if (u.pathname === '/v1/status') return Response.json({ features: ['hub_proxy_v1'] });
+      assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer mm-local-fictional');
+      const hub = u.pathname.replace(/^\/hub\/lumen\//u, '/api/lumen/');
+      if (hub === u.pathname) throw new Error(`outside the proxy: ${u.pathname}`);
+      calls.push({ proxied: u.pathname });
+      const forwarded = new Headers(init?.headers); forwarded.set('Authorization', 'Bearer device-credential-fictional');
+      return hubFetch(`https://mainframe.example${hub}`, { ...init, headers: forwarded });
+    };
+    calls.length = 0;
+    await session(linked, async (tools, ctx, fire) => {
+      assert.match((await who(tools, ctx, 'lumen', { limit: 1 })).content[0].text, /ana/u);
+      await fire('resources_discover');
+    }, false);
+    globalThis.fetch = hubFetch;
+    chmodSync(tokenFile, 0o600);
+    rmSync(apiDir, { recursive: true, force: true });
+    const proxied = calls.filter(call => call.proxied).map(call => call.proxied);
+    assert.deepEqual(calls.filter(call => call.direct), [], 'a hub call bypassed mm');
+    assert.ok(proxied.includes('/hub/lumen/mcp') && proxied.includes('/hub/lumen/ops'), JSON.stringify(proxied));
+    assert.ok(proxied.includes('/hub/lumen/events'), 'events did not go through the proxy');
+    assert.ok(calls.some(({ tool }) => tool === 'who'));
+  }
+  console.log('ok with mm hub_proxy_v1 every hub call (mcp, events, ops) goes through mm with its local bearer; the company token is never read');
   assert.ok(!existsSync(skillPath), 'generated skill is removed at shutdown');
   const pendingDir = join(root, 'audit-cache', 'pending-effect-activity-v1');
   const [slot] = readdirSync(pendingDir);

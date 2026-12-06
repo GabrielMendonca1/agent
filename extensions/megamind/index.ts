@@ -53,6 +53,7 @@ import {
   GatewayCallError,
   MEGAMIND_OFF,
   megamindDisabled,
+  gatewayAuth,
   metadata,
   object,
   openEvents,
@@ -1921,10 +1922,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       return;
     }
     try {
-      const config = await metadata();
+      // The same door as every hub call: mm's proxy when offered, else the company credential.
+      const config = await gatewayAuth();
       lifetime.throwIfAborted();
-      const bearer = await token(config.tokenFile);
-      lifetime.throwIfAborted();
+      const bearer = config.bearer;
       const company = companyOf(megamindProfile().id);
       if (!sshTask && company) {
         // Não aguarda rede/keygen no session_start. Só /megamind espera pelo diagnóstico.
@@ -2088,14 +2089,20 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       let credential = "ausente";
       let host = "endpoint desconhecido";
       try {
-        const config = await metadata();
-        try {
-          host = new URL(config.endpoint).hostname;
-        } catch {
-          // endpoint ilegal já aparece como erro de conexão; aqui só o host falta
+        const auth = await gatewayAuth();
+        if (auth.viaMm) {
+          host = "via mm";
+          credential = "do mm (hub_proxy_v1; o Agent não lê o token da empresa)";
+        } else {
+          const config = await metadata();
+          try {
+            host = new URL(config.endpoint).hostname;
+          } catch {
+            // endpoint ilegal já aparece como erro de conexão; aqui só o host falta
+          }
+          await token(config.tokenFile);
+          credential = `ok (${configPath()})`;
         }
-        await token(config.tokenFile);
-        credential = `ok (${configPath()})`;
       } catch {
         credential = "ausente/inválida";
       }

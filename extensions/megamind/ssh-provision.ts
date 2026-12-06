@@ -1,4 +1,5 @@
 // Provisionamento sem dependência do Pi. I/O injetável para verificação local sem rede.
+import { isHubProxyUrl } from "./hub-proxy.ts";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
@@ -103,7 +104,7 @@ export async function provisionSsh(options: Options): Promise<SshProvisionResult
   try {
     if (!/^[a-z][a-z0-9_-]*$/u.test(company)) throw new Error("empresa inválida");
     const url = new URL(endpoint);
-    if (url.username || url.password || url.search || url.hash || (url.protocol !== "https:" && !(url.protocol === "http:" && process.env.ARCA_ALLOW_INSECURE_LOCALHOST === "1" && ["localhost", "127.0.0.1", "::1"].includes(url.hostname)))) {
+    if (url.username || url.password || url.search || url.hash || (!isHubProxyUrl(url) && url.protocol !== "https:" && !(url.protocol === "http:" && process.env.ARCA_ALLOW_INSECURE_LOCALHOST === "1" && ["localhost", "127.0.0.1", "::1"].includes(url.hostname)))) {
       throw new Error("endpoint inválido");
     }
     const base = endpoint.replace(/\/mcp\/?$/u, "").replace(/\/$/u, "");

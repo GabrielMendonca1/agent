@@ -3,9 +3,7 @@
 // (§9 V1): features in /v1/status, the session registry (§1) and the two-layer
 // context (§2). Every part is used only when mm announces its feature, so an
 // older mm leaves the Agent exactly as it was.
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { readMmApi } from "./hub-proxy.ts";
 import { object, text } from "./gateway.ts";
 import { safeInline } from "./messaging.ts";
 
@@ -16,15 +14,9 @@ export type MmDeps = { fetch?: typeof fetch; env?: NodeJS.ProcessEnv };
 
 /** api.json of the running mm: MEGAMIND_HOME or ~/.config/megamind, then mm/api.json. */
 export async function mmEndpoint(env: NodeJS.ProcessEnv = process.env): Promise<Endpoint> {
-  const home = env.MEGAMIND_HOME?.trim();
-  const root = home && isAbsolute(home) ? home : join(homedir(), ".config", "megamind");
-  let raw: unknown;
-  try { raw = JSON.parse(await readFile(join(root, "mm", "api.json"), "utf8")); }
-  catch { throw new MmUnavailableError("mm_unavailable: mm is not running on this machine. Next: open the Megamind app (or run mm), then retry."); }
-  const url = object(raw) ? text(raw.url) : undefined, token = object(raw) ? text(raw.token) : undefined;
-  // The local API only listens on loopback; anything else is not mm's.
-  if (!url || !token || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(url)) throw new MmUnavailableError("mm_unavailable: mm's api.json is invalid. Next: restart the Megamind app.");
-  return { url, token };
+  const api = await readMmApi(env);
+  if (!api) throw new MmUnavailableError("mm_unavailable: mm is not running on this machine. Next: open the Megamind app (or run mm), then retry.");
+  return api;
 }
 
 /** One call to mm. 204 resolves to undefined; errors carry mm's flat {error,message}. */
