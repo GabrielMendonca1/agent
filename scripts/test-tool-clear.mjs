@@ -147,7 +147,8 @@ try {
     const p = spawn(process.execPath, [join(piRoot, 'dist/cli.js'), '-p', '--no-session', '--no-extensions',
       '-e', join(repo, 'agent/extensions/brain-live/codemode-mode.ts'),
       '-e', join(repo, 'extensions/megamind/index.ts'), '-e', activate, '--model', 'fake/claude-test', 'hello'], {
-      cwd: root, env: { ...process.env, PI_OFFLINE: '1', ARCA_MEGAMIND_CONFIG: 'none', AGENT_CODEMODE_MODE: mode },
+      // The pane this runs in may name a company (MEGAMIND_CONFIG/COMPANY): Megamind is off here regardless.
+      cwd: root, env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^MEGAMIND_(?:CONFIG|COMPANY|ACCOUNT)$/u.test(key))), PI_OFFLINE: '1', ARCA_MEGAMIND_CONFIG: 'none', AGENT_CODEMODE_MODE: mode },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = ''; p.stderr.on('data', data => stderr += data); p.stdout.resume();

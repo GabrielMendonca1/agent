@@ -3235,9 +3235,12 @@ try {
       // The next session in this process starts clean (here mm maps nothing).
       const mmOpenBefore = globalThis.fetch;
       globalThis.fetch = (url, init = {}) => new URL(String(url)).pathname === '/v1/sessions' && init.method === 'POST' ? Promise.resolve(Response.json({ session_id: 's2' })) : mmOpenBefore(url, init);
-      for (const handler of handlers4.get('session_start')) await handler({}, ctx2);
+      // A fresh instance (as after /reload) still knows the leftover value is its own.
+      const handlers5 = new Map();
+      extension({ on: (name, handler) => handlers5.set(name, [...(handlers5.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {} });
+      for (const handler of handlers5.get('session_start')) await handler({}, ctx2);
       const nextProfile = profileModule.megamindProfile().id, nextEnv = process.env.MEGAMIND_COMPANY;
-      for (const handler of handlers4.get('session_shutdown')) await handler({ reason: 'quit' }, ctx2);
+      for (const handler of handlers5.get('session_shutdown')) await handler({ reason: 'quit' }, ctx2);
       globalThis.fetch = mmOpenBefore;
       if (arcaConfigBefore !== undefined) process.env.ARCA_MEGAMIND_CONFIG = arcaConfigBefore;
       ok('a pane without MEGAMIND_CONFIG takes the company mm mapped its cwd to; children inherit it; it lasts through shutdown, not into the next session', () => {
