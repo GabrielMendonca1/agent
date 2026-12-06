@@ -253,6 +253,13 @@ try {
 			const missing = megamindProfile({ MEGAMIND_COMPANY: "arca" }, mm);
 			assert.equal(missing.id, "none");
 			assert.match(megamindOffMessage(missing), /MEGAMIND_COMPANY "arca" is none of your Megamind companies \(lumen, omni\)/);
+			// A folder pinned to Personal (or off) names it the same way.
+			assert.deepEqual(megamindProfile({ MEGAMIND_COMPANY: "personal" }, mm), { id: "personal", label: "Personal" });
+			assert.deepEqual(megamindProfile({ MEGAMIND_COMPANY: "none" }, mm), { id: "none" });
+			// An account-bound pane never falls back to a legacy credential when no account is active.
+			const legacyOnly = home("legacy-only", ["arca-projects"]);
+			assert.equal(megamindProfile({ MEGAMIND_COMPANY: "arca" }, legacyOnly).id, "arca");
+			assert.equal(megamindProfile({ MEGAMIND_COMPANY: "arca", MEGAMIND_ACCOUNT: account }, legacyOnly).id, "none");
 			// The legacy variable still wins while an old App sets it.
 			assert.equal(megamindProfile({ MEGAMIND_COMPANY: "omni", MEGAMIND_CONFIG: "lumen" }, mm).id, "lumen");
 			setCwdCompany("omni");

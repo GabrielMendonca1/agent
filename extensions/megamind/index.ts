@@ -8,7 +8,7 @@ import { buildOpsSkill, type OpsSkill } from "./ops-skill.ts";
 import { CompanyRouting } from "./company-routing.ts";
 import { registerOnboardTool } from "./onboard.ts";
 import { MmSession } from "./mm-local.ts";
-import { LOCAL_MESSAGE_TYPE, LocalPresence, formatLocalItem, registerLocalTool, sendLocalIfHere, type LocalItem } from "./local.ts";
+import { LOCAL_MESSAGE_TYPE, LocalPresence, formatLocalItem, registerLocalTool, type LocalItem } from "./local.ts";
 
 const MM_CONTEXT_TYPE = "megamind-context";
 import { birthFields, selfBirth } from "./process-identity.ts";
@@ -90,7 +90,7 @@ import {
   type Presence,
 } from "./tools.ts";
 import { MEGAMIND_STATUS_KEY, megamindStatus, type MegamindState } from "./status.ts";
-import { companyOf, isCompanySlug, megamindName, megamindOffMessage, megamindProfile, setCwdCompany } from "./profile.ts";
+import { companyOf, isCompanySlug, megamindName, megamindOffMessage, megamindProfile, setCwdCompany, cwdCompanyOf } from "./profile.ts";
 import { changedPaths, currentBranch, registeredWorktree, repoKeyOf, repoRoot } from "./repos.ts";
 import { coordinateHint, localityOf } from "./devices.ts";
 import {
@@ -292,6 +292,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   const mmSession = new MmSession();
   let mmSessionId: string | undefined;
   let mmOpening: Promise<unknown> | undefined;
+  /** MEGAMIND_COMPANY this extension exported from mm's cwd map, so children inherit it. */
+  let cwdCompanyEnv: string | undefined;
   let mmBeat: ReturnType<typeof setInterval> | undefined;
   let mmContext: ExtensionContext | undefined;
   const localSession = () => mmSession.has("local_messages_v1") ? mmSessionId : undefined;
@@ -1664,7 +1666,6 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // The hub accepts a send's repo only when a project of this company lists it;
       // a repo outside the catalog is omitted (it would be invalid_request).
       repoKey: () => repo.project_id ? repo.repo_key : undefined,
-      localSend: (to, body, signal) => sendLocalIfHere({ session: localSession }, to, body, signal),
       claimRepo: async key => {
         const selected = key ?? repo.repo_key;
         if (selected && discoveryAuth && await registeredWorktree(discoveryAuth.company, selected, repo.root, authWork.signal)) return selected;
@@ -1716,6 +1717,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (!id) return;
     mmSessionId = id;
     const origin = process.env.MEGAMIND_ORIGIN_SESSION?.trim(), command = process.env.MEGAMIND_OPEN_COMMAND_ID?.trim();
+    // A previous session's mapping never names this one's company.
+    setCwdCompany(undefined);
     mmOpening = (async () => {
       // mm reads the pid's birth itself; its open request takes no pid_birth.
       // The session name labels it for the other clients; without one mm says "<harness> · <project or folder>".
@@ -1723,7 +1726,13 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       await mmSession.open({ session_id: id, cwd: ctx.cwd, pid: process.pid, ...(label ? { label } : {}),
         ...(origin ? { origin_session_id: origin } : {}), ...(command ? { open_command_id: command } : {}) }, AbortSignal.timeout(3000));
       // The App no longer names the company with MEGAMIND_CONFIG: mm's cwd map does.
+      // Children (subagents) skip mm and inherit only the env: hand it to them.
       setCwdCompany(mmSession.company);
+      const mapped = cwdCompanyOf();
+      if (mapped && !process.env.MEGAMIND_COMPANY && !process.env.MEGAMIND_CONFIG && !process.env.ARCA_MEGAMIND_CONFIG) {
+        process.env.MEGAMIND_COMPANY = mapped;
+        cwdCompanyEnv = mapped;
+      }
     })().catch(() => undefined);
     await mmOpening;
     mmContext = ctx;
@@ -1765,6 +1774,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const id = mmSessionId;
     mmSessionId = undefined;
     mmOpening = undefined;
+    setCwdCompany(undefined);
+    if (cwdCompanyEnv && process.env.MEGAMIND_COMPANY === cwdCompanyEnv) delete process.env.MEGAMIND_COMPANY;
+    cwdCompanyEnv = undefined;
     if (id) await mmSession.close(id);
   });
 

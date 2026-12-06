@@ -3206,25 +3206,22 @@ try {
         assert.deepEqual(calls.find(([m, path]) => m === 'POST' && path === '/v1/local/messages')[2], { from_session_id: 'pi-session-2', to_session_id: 'cc-session-0000aa', body: 'Pode, eu espero.', reply_to: 'l1' });
         assert.match(secret, /^secret_detected/);
       });
-      // megamind_send to a session on this machine goes through mm (peers is gone), hub or not.
+      // megamind_send keeps the company rules: a session on this machine is reached explicitly with megamind_local.
       const here = '01a24a00-0000-7000-8000-0000000000aa';
       localExtra = [{ session_id: here, harness: 'claude-code', busy: false }];
-      // A Personal pane (Megamind on, no hub registration here) sends through mm.
+      process.env.AGENT_TEST_PASSWORD = 'opaque-value-9f8e7d6c';
+      const configured = (await tools2.get('megamind_local').execute('x', { action: 'send', to: here, body: 'the value is opaque-value-9f8e7d6c' })).content[0].text;
+      delete process.env.AGENT_TEST_PASSWORD;
+      ok('megamind_local refuses a configured secret value, like a hub send', () => assert.match(configured, /^secret_detected/));
       // The enrollment lives under MEGAMIND_HOME (not ~/.config/megamind).
       const account = 'acc_' + 'a'.repeat(20), accountDir = join(mmHome, 'accounts', account);
       mkdirSync(join(accountDir, 'companies'), { recursive: true });
       writeFileSync(join(accountDir, 'arca.token'), 'fictional-device-credential');
       writeFileSync(join(accountDir, 'companies', 'arca.json'), JSON.stringify({ account, slug: 'arca', name: 'ARCA', mcp_url: 'https://hub.invalid/api/arca/mcp', events_url: 'https://hub.invalid/api/arca/events', token_file: join(accountDir, 'arca.token') }));
       writeFileSync(join(mmHome, 'active.json'), JSON.stringify({ account }));
-      process.env.MEGAMIND_CONFIG = 'personal';
       process.env.ARCA_MEGAMIND_AUTO = '0';
-      const tools3 = new Map(), handlers3 = new Map();
-      extension({ on: (name, handler) => handlers3.set(name, [...(handlers3.get(name) ?? []), handler]), registerTool: tool => tools3.set(tool.name, tool), registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {} });
-      for (const handler of handlers3.get('session_start')) await handler({}, ctx2);
-      const viaMm = (await tools3.get('megamind_send').execute('x', { to: here, body: 'Pelo mm local' }, undefined, undefined, ctx2)).content[0].text;
-      const localSends = calls.filter(([m, path]) => m === 'POST' && path === '/v1/local/messages');
-      for (const handler of handlers3.get('session_shutdown')) await handler({ reason: 'quit' }, ctx2);
-      // No MEGAMIND_CONFIG from the App: the company mm mapped the cwd to (arca here) names the pane.
+      // No MEGAMIND_CONFIG from the App: the company mm mapped the cwd to (arca here) names the pane,
+      // and children inherit it through MEGAMIND_COMPANY until the session ends.
       delete process.env.MEGAMIND_CONFIG;
       const arcaConfigBefore = process.env.ARCA_MEGAMIND_CONFIG;
       delete process.env.ARCA_MEGAMIND_CONFIG;
@@ -3232,18 +3229,19 @@ try {
       const handlers4 = new Map();
       extension({ on: (name, handler) => handlers4.set(name, [...(handlers4.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {} });
       for (const handler of handlers4.get('session_start')) await handler({}, ctx2);
-      const cwdProfile = profileModule.megamindProfile().id;
+      const cwdProfile = profileModule.megamindProfile().id, childEnv = process.env.MEGAMIND_COMPANY;
       for (const handler of handlers4.get('session_shutdown')) await handler({ reason: 'quit' }, ctx2);
-      profileModule.setCwdCompany(undefined);
+      const afterEnv = process.env.MEGAMIND_COMPANY, afterProfile = profileModule.megamindProfile().id;
       if (arcaConfigBefore !== undefined) process.env.ARCA_MEGAMIND_CONFIG = arcaConfigBefore;
-      ok('a pane without MEGAMIND_CONFIG takes the company mm mapped its cwd to', () => assert.equal(cwdProfile, 'arca'));
+      ok('a pane without MEGAMIND_CONFIG takes the company mm mapped its cwd to; children inherit it; it ends with the session', () => {
+        assert.equal(cwdProfile, 'arca');
+        assert.equal(childEnv, 'arca');
+        assert.equal(afterEnv, undefined);
+        assert.equal(afterProfile, 'personal');
+      });
       process.env.MEGAMIND_CONFIG = 'none';
       delete process.env.ARCA_MEGAMIND_AUTO;
       rmSync(join(mmHome, 'active.json'));
-      ok('megamind_send to a session on this machine goes through the local mm, never the hub', () => {
-        assert.match(viaMm, /^message l2 to 01a24a00-0000-7000-8000-0000000000aa on this machine: delivered\.$/);
-        assert.deepEqual(localSends.at(-1)[2], { from_session_id: 'pi-session-2', to_session_id: here, body: 'Pelo mm local' });
-      });
       ok('peers_* no longer exist: megamind_local is the only local tool', () => {
         assert.equal([...tools2.keys()].some(name => name.startsWith('peers_')), false);
         assert.ok(tools2.has('megamind_local'));

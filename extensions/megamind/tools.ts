@@ -91,8 +91,6 @@ export type ToolDeps = {
   origin?: () => TurnOrigin;
   userPrompt?: () => PromptPart[];
   repoKey?: () => string | undefined;
-  /** Sends through mm when `to` is a session on this machine; `undefined` lets the hub route it. */
-  localSend?: (to: string, body: string, signal?: AbortSignal) => Promise<{ ok: boolean; text: string; id?: string } | undefined>;
   claimRepo?: (key?: string) => Promise<string | undefined>;
   setFollow?: (follow: JsonObject) => Promise<void>;
   activeTask?: (op: string, id: string) => void;
@@ -404,22 +402,6 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
 
         const args: JsonObject = object(params) ? params : {};
         const read = tool.name === "megamind_read";
-        // A plain message to a session on this machine goes through the local mm,
-        // whatever its hub (no company named, no files, threads or parts).
-        const localTo = oneLine(args.to).trim();
-        if (tool.name === "megamind_send" && deps.localSend && SESSION_UUID.test(localTo)
-          && Object.keys(args).every(key => key === "to" || key === "body")) {
-          const body = outgoing(redactBearer(text(args.body) ?? ""), LIMITS.body);
-          if (body.trim()) {
-            try { scanOutbound(args.body); } catch { return toolError("secret_detected"); }
-            if (looksSecret(localTo, body)) return toolError(`megamind_send: the message ${SECRET_MSG}`);
-            try {
-              const sent = await deps.localSend(localTo, body, signal);
-              if (sent?.ok) return toolResult({ content: [{ type: "text", text: sent.text }], details: { to: localTo, body, id: sent.id } });
-              if (sent) return toolError(sent.text);
-            } catch (error) { return toolError(`megamind_send: the local mm refused it (${safeInline(error instanceof Error ? error.message : String(error), 200)}). Next: retry, or megamind_local {action: "list"}.`); }
-          }
-        }
         const run = async () => {
           const route = scoped.getStore();
           const v7Only = v7Name === "task" || v7Name === "follow" || (v7Name === "read" && args.view !== undefined)

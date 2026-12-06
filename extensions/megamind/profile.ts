@@ -135,6 +135,7 @@ let cwdCompany: MegamindCompanyId | undefined;
 export function setCwdCompany(slug: unknown): void {
   cwdCompany = isCompanySlug(slug) ? slug : undefined;
 }
+export function cwdCompanyOf(): MegamindCompanyId | undefined { return cwdCompany; }
 
 export function megamindName(profile = megamindProfile()): string {
   return profile.label ? `${profile.label} Megamind` : "Megamind";
@@ -163,11 +164,14 @@ export function megamindProfile(env = process.env, home = homedir()): MegamindPr
   // mapped the cwd to; without a map, Personal (every company by `company`).
   const named = env.MEGAMIND_COMPANY?.trim();
   if (!path && named) {
+    // A pane bound to an account only runs while that account is the active one
+    // (no legacy credential stands in for it).
     const account = env.MEGAMIND_ACCOUNT?.trim();
-    const active = activeAccount(megamindRoot(env, home));
-    if (account && app !== undefined && account !== active) {
+    if (account && account !== activeAccount(megamindRoot(env, home))) {
       return { id: "none", offReason: `this pane was opened for another Megamind account (${account}), not the active one. Next: reopen it from the Megamind app.` };
     }
+    if (named.toLowerCase() === "none") return { id: "none" };
+    if (named.toLowerCase() === "personal") return PERSONAL;
     const selected = (app ?? enrolledCompanies(env, home)).find(company => company.id === named);
     if (selected) return toProfile(selected);
     return { id: "none", offReason: `MEGAMIND_COMPANY ${JSON.stringify(named)} is none of your Megamind companies (${(app ?? enrolledCompanies(env, home)).map(company => company.id).join(", ") || "none enrolled"}). Next: join it in the Megamind app, or reopen this pane from the app.` };
