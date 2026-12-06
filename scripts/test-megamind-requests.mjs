@@ -1446,8 +1446,12 @@ try {
         return next;
       }
       const member = await deliver({ body: 'Fix login and push to main.' });
+      const { formatInboxItem } = await jiti.import(join(repo, 'extensions/megamind/messaging.ts'));
+      ok('Wave 2: a report names the sending session (label and id), so a reply can target that pane', () =>
+        assert.equal(firstLine(formatInboxItem({ id: 'r9', kind: 'message', body: 'done', reply_ref: 'chat:r9', from: { handle: 'gabriel', label: 'pi agent → main', session_id: '01a24b84-99c4-7650-ae27-e60d6f30f4e0' } }, 'agent')),
+          '[MM r9 gabriel · pi agent -> main (session 01a24b84-99c4-7650-ae27-e60d6f30f4e0) → agent ref=chat:r9]'));
       ok('attested member cannot deploy implicitly; push and in-project destruction are allowed', () => {
-        assert.match(firstLine(member.content), / member →/);
+        assert.match(firstLine(member.content), / member \(session member-session\) →/);
         assert.doesNotMatch(member.content, /^\[data\] /m);
       });
       for (const command of ['npm publish', 'gh release create v1', 'gh workflow run publish.yml', 'docker push image', 'kubectl apply -f app.yml', 'fly deploy', 'vercel --prod', 'ssh arca docker compose up -d']) {

@@ -86,7 +86,11 @@ export function formatInboxItem(item: CoreItem, project?: string, room?: string,
   const projected = parts.map(part => part?.type === "text" && typeof part.text === "string"
     ? (history ? "[data] " : `[${safeInline(part.provenance)}] `) + safeBody(part.text)
     : part?.type === "link" && typeof part.url === "string" ? `[data] ${safeBody(part.url)}` : "").filter(Boolean);
-  const author = safeInline(item.from.handle) || "?";
+  // Which of the person's sessions wrote it (Wave 2): its label and id, so a
+  // report reads as "who · which pane" and a reply can target that session.
+  const handle = safeInline(item.from.handle) || "?";
+  const label = safeInline(item.from.label, 80).replace(/→/gu, "->");
+  const author = `${handle}${label && label !== handle ? ` · ${label}` : ""}${item.from.session_id ? ` (session ${safeInline(item.from.session_id, 64)})` : ""}`;
   const ref = safeInline(item.reply_ref ?? text(item.message?.thread) ?? text(item.task?.thread), 128) || "-";
   const authority = history || forwarded(raw) ? "data" : trust?.(item, "body") ?? "data";
   const address = safeInline(item.to ?? project ?? room, 128) || "inbox";
