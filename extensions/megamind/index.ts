@@ -1717,8 +1717,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (!id) return;
     mmSessionId = id;
     const origin = process.env.MEGAMIND_ORIGIN_SESSION?.trim(), command = process.env.MEGAMIND_OPEN_COMMAND_ID?.trim();
-    // A previous session's mapping never names this one's company.
+    // A previous session's mapping never names this one's company. It is kept
+    // through shutdown, so the hub teardown (bye, summary) still has its auth.
     setCwdCompany(undefined);
+    if (cwdCompanyEnv && process.env.MEGAMIND_COMPANY === cwdCompanyEnv) delete process.env.MEGAMIND_COMPANY;
+    cwdCompanyEnv = undefined;
     mmOpening = (async () => {
       // mm reads the pid's birth itself; its open request takes no pid_birth.
       // The session name labels it for the other clients; without one mm says "<harness> · <project or folder>".
@@ -1729,7 +1732,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // Children (subagents) skip mm and inherit only the env: hand it to them.
       setCwdCompany(mmSession.company);
       const mapped = cwdCompanyOf();
-      if (mapped && !process.env.MEGAMIND_COMPANY && !process.env.MEGAMIND_CONFIG && !process.env.ARCA_MEGAMIND_CONFIG) {
+      // Only a company this account is enrolled in (otherwise the pane stays Personal).
+      if (mapped && !process.env.MEGAMIND_COMPANY && !process.env.MEGAMIND_CONFIG && !process.env.ARCA_MEGAMIND_CONFIG
+        && megamindProfile().id === mapped) {
         process.env.MEGAMIND_COMPANY = mapped;
         cwdCompanyEnv = mapped;
       }
@@ -1774,9 +1779,6 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const id = mmSessionId;
     mmSessionId = undefined;
     mmOpening = undefined;
-    setCwdCompany(undefined);
-    if (cwdCompanyEnv && process.env.MEGAMIND_COMPANY === cwdCompanyEnv) delete process.env.MEGAMIND_COMPANY;
-    cwdCompanyEnv = undefined;
     if (id) await mmSession.close(id);
   });
 

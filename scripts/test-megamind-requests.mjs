@@ -3231,13 +3231,21 @@ try {
       for (const handler of handlers4.get('session_start')) await handler({}, ctx2);
       const cwdProfile = profileModule.megamindProfile().id, childEnv = process.env.MEGAMIND_COMPANY;
       for (const handler of handlers4.get('session_shutdown')) await handler({ reason: 'quit' }, ctx2);
-      const afterEnv = process.env.MEGAMIND_COMPANY, afterProfile = profileModule.megamindProfile().id;
+      const afterProfile = profileModule.megamindProfile().id;
+      // The next session in this process starts clean (here mm maps nothing).
+      const mmOpenBefore = globalThis.fetch;
+      globalThis.fetch = (url, init = {}) => new URL(String(url)).pathname === '/v1/sessions' && init.method === 'POST' ? Promise.resolve(Response.json({ session_id: 's2' })) : mmOpenBefore(url, init);
+      for (const handler of handlers4.get('session_start')) await handler({}, ctx2);
+      const nextProfile = profileModule.megamindProfile().id, nextEnv = process.env.MEGAMIND_COMPANY;
+      for (const handler of handlers4.get('session_shutdown')) await handler({ reason: 'quit' }, ctx2);
+      globalThis.fetch = mmOpenBefore;
       if (arcaConfigBefore !== undefined) process.env.ARCA_MEGAMIND_CONFIG = arcaConfigBefore;
-      ok('a pane without MEGAMIND_CONFIG takes the company mm mapped its cwd to; children inherit it; it ends with the session', () => {
+      ok('a pane without MEGAMIND_CONFIG takes the company mm mapped its cwd to; children inherit it; it lasts through shutdown, not into the next session', () => {
         assert.equal(cwdProfile, 'arca');
         assert.equal(childEnv, 'arca');
-        assert.equal(afterEnv, undefined);
-        assert.equal(afterProfile, 'personal');
+        assert.equal(afterProfile, 'arca', 'the hub teardown still has its company');
+        assert.equal(nextProfile, 'personal');
+        assert.equal(nextEnv, undefined);
       });
       process.env.MEGAMIND_CONFIG = 'none';
       delete process.env.ARCA_MEGAMIND_AUTO;

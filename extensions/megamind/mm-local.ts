@@ -77,6 +77,7 @@ export class MmSession {
   has(feature: string): boolean { return this.features.has(feature); }
 
   async open(info: MmSessionInfo, signal?: AbortSignal): Promise<void> {
+    this.company = undefined;
     this.features = await mmFeatures(this.deps, signal);
     if (!this.features.has("sessions_v1")) return;
     // Pi keeps its own hub hello and intake until the Agent moves its hub
