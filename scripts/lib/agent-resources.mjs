@@ -66,7 +66,7 @@ export const PLAN_VERSION = 1;
 export const RECEIPT_VERSION = 1;
 export const RECEIPT_NAME = "agent-resources-receipt.json";
 /** Recursos removidos do artefato cujas cópias pessoais continuam desligadas pelo recibo. */
-export const RETIRED_EXTENSIONS = ["ipython", "read-media"];
+export const RETIRED_EXTENSIONS = ["ipython", "read-media", "peers"];
 
 /** Chaves de settings que este helper pode escrever. Nada mais é lido para o plano nem gravado. */
 export const MANAGED_SETTINGS_KEYS = ["extensions", "skills", "warnings"];

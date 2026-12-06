@@ -23,7 +23,7 @@ const piRoot = findTestPiRoot();
 const { createJiti } = createRequire(join(piRoot, "package.json"))("jiti");
 const jiti = createJiti(import.meta.url, { fsCache: false });
 const load = (name) => jiti.import(join(repo, "extensions", "megamind", `${name}.ts`));
-const { megamindApp, megamindName, megamindOffMessage, megamindProfile } = await load("profile");
+const { megamindApp, megamindName, megamindOffMessage, megamindProfile, setCwdCompany } = await load("profile");
 const { chatGroup, eventsUrl, groupAddress, serverProfile } = await load("contract");
 const { resetCore, resolveCore } = await load("core");
 
@@ -234,13 +234,45 @@ try {
 		});
 		test("with mm active, slug, Personal, none and an unknown path keep their meaning", () => {
 			assert.equal(megamindProfile({ MEGAMIND_CONFIG: "lumen" }, mm).id, "lumen");
-			assert.equal(megamindProfile({}, mm).id, "lumen");
+			// Without a name or a cwd map: Personal (every company by `company`), never the first alphabetical one.
+			assert.deepEqual(megamindProfile({}, mm), { id: "personal", label: "Personal" });
 			assert.deepEqual(megamindProfile({ MEGAMIND_CONFIG: "personal" }, mm), { id: "personal", label: "Personal" });
 			assert.deepEqual(megamindProfile({ MEGAMIND_CONFIG: "none" }, mm), { id: "none" });
 			assert.equal(megamindOffMessage(megamindProfile({ MEGAMIND_CONFIG: "none" }, mm)), "Megamind is off for this session");
 			const unknown = megamindProfile({ MEGAMIND_CONFIG: join(mm, "elsewhere", "config.json") }, mm);
 			assert.equal(unknown.id, "none");
 			assert.match(megamindOffMessage(unknown), /is none of your Megamind companies \(lumen, omni\)\. Next: /);
+		});
+
+		test("App pane without MEGAMIND_CONFIG: MEGAMIND_COMPANY/ACCOUNT, then mm's cwd map, then Personal", () => {
+			assert.equal(megamindProfile({ MEGAMIND_COMPANY: "omni" }, mm).id, "omni");
+			assert.equal(megamindProfile({ MEGAMIND_COMPANY: "omni", MEGAMIND_ACCOUNT: account }, mm).enrollment.account, account);
+			const foreign = megamindProfile({ MEGAMIND_COMPANY: "omni", MEGAMIND_ACCOUNT: "acc_aaaaaaaaaaaaaaaaaaaa" }, mm);
+			assert.equal(foreign.id, "none");
+			assert.match(megamindOffMessage(foreign), /another Megamind account \(acc_a+\).*Next: reopen it from the Megamind app/);
+			const missing = megamindProfile({ MEGAMIND_COMPANY: "arca" }, mm);
+			assert.equal(missing.id, "none");
+			assert.match(megamindOffMessage(missing), /MEGAMIND_COMPANY "arca" is none of your Megamind companies \(lumen, omni\)/);
+			// The legacy variable still wins while an old App sets it.
+			assert.equal(megamindProfile({ MEGAMIND_COMPANY: "omni", MEGAMIND_CONFIG: "lumen" }, mm).id, "lumen");
+			setCwdCompany("omni");
+			try {
+				assert.equal(megamindProfile({}, mm).id, "omni");
+				assert.equal(megamindProfile({ MEGAMIND_COMPANY: "lumen" }, mm).id, "lumen");
+				setCwdCompany("arca"); // mapped by mm but not enrolled here
+				assert.deepEqual(megamindProfile({}, mm), { id: "personal", label: "Personal" });
+			} finally { setCwdCompany(undefined); }
+		});
+		test("MEGAMIND_HOME replaces ~/.config/megamind for the enrollment", () => {
+			const custom = join(root, "custom-megamind-home");
+			const dir = join(custom, "accounts", account, "companies");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(custom, "active.json"), JSON.stringify({ account }));
+			writeFileSync(join(dir, "zeta.json"), JSON.stringify({ slug: "zeta", name: "Zeta", account,
+				mcp_url: "https://zeta.example/api/zeta/mcp", events_url: "https://zeta.example/api/zeta/events", token_file: join(dir, "zeta.token") }));
+			assert.equal(megamindProfile({ MEGAMIND_HOME: custom, MEGAMIND_COMPANY: "zeta" }, mm).enrollment.tokenFile, join(dir, "zeta.token"));
+			assert.equal(megamindProfile({ MEGAMIND_HOME: custom, MEGAMIND_COMPANY: "omni" }, mm).id, "none");
+			assert.equal(megamindProfile({ MEGAMIND_COMPANY: "omni" }, mm).id, "omni");
 		});
 	}
 

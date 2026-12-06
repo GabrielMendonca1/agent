@@ -1,6 +1,6 @@
 /**
  * Heurística de segredo compartilhada por tudo que sai desta sessão: Megamind
- * (outra máquina) e peers (mesma máquina). Prefixos conhecidos de credencial,
+ * pelo hub (outra máquina) e pelo mm local (mesma máquina). Prefixos conhecidos de credencial,
  * campos nomeados, JWT e URL com credencial.
  */
 export const SECRET_PATTERNS: readonly RegExp[] = [

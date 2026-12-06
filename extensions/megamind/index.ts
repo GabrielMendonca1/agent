@@ -8,7 +8,7 @@ import { buildOpsSkill, type OpsSkill } from "./ops-skill.ts";
 import { CompanyRouting } from "./company-routing.ts";
 import { registerOnboardTool } from "./onboard.ts";
 import { MmSession } from "./mm-local.ts";
-import { LOCAL_MESSAGE_TYPE, LocalPresence, formatLocalItem, registerLocalTool, type LocalItem } from "./local.ts";
+import { LOCAL_MESSAGE_TYPE, LocalPresence, formatLocalItem, registerLocalTool, sendLocalIfHere, type LocalItem } from "./local.ts";
 
 const MM_CONTEXT_TYPE = "megamind-context";
 import { birthFields, selfBirth } from "./process-identity.ts";
@@ -90,7 +90,7 @@ import {
   type Presence,
 } from "./tools.ts";
 import { MEGAMIND_STATUS_KEY, megamindStatus, type MegamindState } from "./status.ts";
-import { companyOf, isCompanySlug, megamindName, megamindOffMessage, megamindProfile } from "./profile.ts";
+import { companyOf, isCompanySlug, megamindName, megamindOffMessage, megamindProfile, setCwdCompany } from "./profile.ts";
 import { changedPaths, currentBranch, registeredWorktree, repoKeyOf, repoRoot } from "./repos.ts";
 import { coordinateHint, localityOf } from "./devices.ts";
 import {
@@ -296,7 +296,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let mmContext: ExtensionContext | undefined;
   const localSession = () => mmSession.has("local_messages_v1") ? mmSessionId : undefined;
   let local: LocalPresence | undefined;
-  let localTool = false;
+  // The only local channel: registered up front so the tool set never changes mid-session.
+  registerLocalTool(pi, { session: localSession });
   let originRef: string | undefined;
   // The hub accepts a member turn_origin only for a reply_ref it committed to
   // this session's v7 intake; any other delivery speaks as data.
@@ -1663,6 +1664,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // The hub accepts a send's repo only when a project of this company lists it;
       // a repo outside the catalog is omitted (it would be invalid_request).
       repoKey: () => repo.project_id ? repo.repo_key : undefined,
+      localSend: (to, body, signal) => sendLocalIfHere({ session: localSession }, to, body, signal),
       claimRepo: async key => {
         const selected = key ?? repo.repo_key;
         if (selected && discoveryAuth && await registeredWorktree(discoveryAuth.company, selected, repo.root, authWork.signal)) return selected;
@@ -1720,12 +1722,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const label = safeInline(ctx.sessionManager.getSessionName?.() ?? "", 80);
       await mmSession.open({ session_id: id, cwd: ctx.cwd, pid: process.pid, ...(label ? { label } : {}),
         ...(origin ? { origin_session_id: origin } : {}), ...(command ? { open_command_id: command } : {}) }, AbortSignal.timeout(3000));
+      // The App no longer names the company with MEGAMIND_CONFIG: mm's cwd map does.
+      setCwdCompany(mmSession.company);
     })().catch(() => undefined);
     await mmOpening;
     mmContext = ctx;
     if (localSession()) {
-      // The tool exists only where mm offers local sessions; elsewhere peers_* stay the way.
-      if (!localTool) { localTool = true; registerLocalTool(pi, { session: localSession }); }
       const presence = local = new LocalPresence({ session: localSession, branch: () => mmContext?.sessionManager.getBranch() ?? [] });
       // Items this session already inserted (a crash between insertion and ack).
       const seen = (itemId: string) => (mmContext?.sessionManager.getEntries?.() ?? []).some(entry => entry.type === "custom_message"
@@ -1874,6 +1876,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // Auto-ativação: config presente e credencial legível bastam.
   pi.on("session_start", async (_event, ctx) => {
     const lifetime = lifecycle.signal;
+    // The profile depends on the company mm mapped the cwd to.
+    await mmOpening;
     if (megamindProfile().id === "personal") {
       if (megamindDisabled()) return;
       if (ctx.hasUI) await loadRender();

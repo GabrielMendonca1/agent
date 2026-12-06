@@ -1,39 +1,22 @@
-// Onde a outra sessão está: mesma máquina (peers_*) ou outra máquina/outro sócio
-// (megamind_*). Quem responde isso é o servidor, em `same_device` de `who`; aqui
-// só mora a frase que o agente lê.
-import { megamindApp } from "./profile.ts";
+// Onde a outra sessão está: nesta máquina (qualquer harness, pelo mm local) ou
+// em outra máquina/outro sócio (pelo hub). Quem responde isso é o servidor, em
+// `same_device` de `who`; aqui só mora a frase que o agente lê.
 
-/** `peers_send`/`pi-peers send` endereçam pelos 6 últimos chars do uuid da sessão. */
-export function short6(session_id: string): string {
-  return session_id.slice(-6);
-}
+/** `local` = esta máquina (Pi, Claude Code, Codex…), alcançável pelo mm. `remote` = outra máquina ou outro sócio. */
+export type Locality = "local" | "remote";
 
-/**
- * `peers` = mesma máquina e sessão Pi (alcançável por `peers_send`).
- * `local` = mesma máquina, mas outro harness (Claude Code, Codex): o `peers` não
- * chega lá. `remote` = outra máquina ou outro sócio.
- */
-export type Locality = "peers" | "local" | "remote";
-
-/** `same_device` do `who` mais o harness da sessão. */
-export function localityOf(session: { same_device?: boolean; harness?: string } | undefined): Locality {
-  if (!session?.same_device) return "remote";
-  return session.harness === "pi" ? "peers" : "local";
+/** `same_device` do `who`. */
+export function localityOf(session: { same_device?: boolean } | undefined): Locality {
+  return session?.same_device ? "local" : "remote";
 }
 
 /** Como falar com a outra sessão, em uma frase, conforme onde ela está. */
 export function coordinateHint(session_id: string, place: Locality, harness?: string): string {
-  if (place === "peers") return `It is on this same machine. Use megamind_send {to: "${session_id}"}.`;
-  if (place === "local") {
-    const what = harness ? ` (${harness})` : "";
-    return `It is on this same machine but is not a Pi session${what}: peers cannot reach it; coordinate through ${megamindApp()} or with your user, and use megamind_send {to: "${session_id}"} only as a last resort.`;
-  }
+  if (place === "local") return `It is on this same machine${harness ? ` (${harness})` : ""}. Use megamind_send {to: "${session_id}"}; it goes through the local mm.`;
   return `Use megamind_send {to: "${session_id}"}.`;
 }
 
 /** Sufixo de `megamind_who` para sessão desta mesma máquina. */
 export function localMark(_session_id: string, place: Locality, harness?: string): string | undefined {
-  if (place === "peers") return "this machine";
-  if (place === "local") return `this machine${harness ? ` (${harness})` : ""}, outside peers`;
-  return undefined;
+  return place === "local" ? `this machine${harness && harness !== "pi" ? ` (${harness})` : ""}` : undefined;
 }

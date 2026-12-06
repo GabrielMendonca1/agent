@@ -79,7 +79,7 @@ function firstText(content: unknown): string {
 function isBoilerplate(text: string): boolean {
   const flat = text.trimStart();
   return (
-    /^\[(Base|Sistema|peers |pi-relay|system)/i.test(flat) ||
+    /^\[(Base|Sistema|local |pi-relay|system)/i.test(flat) ||
     /^You are operating/i.test(flat) ||
     /^<\/?[a-z]/i.test(flat) ||
     flat.startsWith("{")

@@ -68,6 +68,8 @@ export class MmSession {
   private features = new Set<string>();
   private opened = false;
   private staticText?: string;
+  /** The company mm mapped the cwd to at open, when any. */
+  company?: string;
   private deltaHash?: string;
   private last?: { busy: boolean; note?: string };
   constructor(private readonly deps: MmDeps = {}) {}
@@ -81,6 +83,7 @@ export class MmSession {
     // traffic to mm (V1.1), whatever mm offers; otherwise mm would mirror it twice.
     const opened = await mmCall(this.deps, "POST", "/v1/sessions", { ...info, harness: "pi", hub_presence: "self" }, signal);
     this.opened = true;
+    this.company = object(opened) && typeof opened.company === "string" ? opened.company : undefined;
     const context = object(opened) && object(opened.context) ? opened.context : undefined;
     const fixed = context && object(context.static) ? context.static : undefined;
     if (fixed && typeof fixed.text === "string") this.staticText = fixed.text;

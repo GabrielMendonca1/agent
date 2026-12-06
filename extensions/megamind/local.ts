@@ -1,8 +1,7 @@
 // Local presence through mm (§9 V1, docs/mm-context-mcp.md §4 + Amendments 3-4):
 // the sessions on this machine, from any client (Pi, Claude Code, Codex, …),
-// messages between them, and a transcript excerpt. It replaces peers once
-// parity is proven; until then both exist. Everything runs only when mm
-// announces local_messages_v1.
+// messages between them, and a transcript excerpt. It is the only local
+// channel: everything runs only when mm announces local_messages_v1.
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -111,6 +110,25 @@ export class LocalPresence {
 
 const s = (value: unknown, max = 200) => safeInline(text(value) ?? "", max);
 
+const UNAVAILABLE = "unavailable: mm on this machine does not offer local sessions (needs local_messages_v1). Next: update or open the Megamind app; megamind_send still reaches sessions through the hub.";
+
+/**
+ * megamind_send to a session on this machine goes through mm, not the hub:
+ * `undefined` when the target is not one of mm's local sessions (the hub
+ * routes it), the send result otherwise.
+ */
+export async function sendLocalIfHere(deps: LocalDeps, to: string, body: string, signal?: AbortSignal): Promise<{ ok: boolean; text: string; id?: string } | undefined> {
+  const self = deps.session();
+  if (!self || to === self) return undefined;
+  const listed = await mmCall(deps, "GET", "/v1/local/sessions", undefined, signal).catch(() => undefined);
+  const rows = object(listed) && Array.isArray(listed.items) ? listed.items.filter(object) : [];
+  if (!rows.some(row => text(row.session_id)?.toLowerCase() === to.toLowerCase())) return undefined;
+  if (Buffer.byteLength(body, "utf8") > BODY_MAX) return { ok: false, text: "invalid_request: body exceeds 8 KB for a session on this machine. Next: send a summary and point to a file path." };
+  const sent = await mmCall(deps, "POST", "/v1/local/messages", { from_session_id: self, to_session_id: to, body }, signal);
+  const id = object(sent) ? s(sent.id, 64) : "";
+  return { ok: true, id: id || undefined, text: `message ${id || "(no id)"} to ${safeInline(to, 64)} on this machine: ${object(sent) ? s(sent.state, 16) || "queued" : "queued"}.` };
+}
+
 export function registerLocalTool(pi: Pick<ExtensionAPI, "registerTool">, deps: LocalDeps): void {
   pi.registerTool({
     exposure: "deferred",
@@ -128,7 +146,7 @@ export function registerLocalTool(pi: Pick<ExtensionAPI, "registerTool">, deps: 
     async execute(_id, params, signal) {
       const args: JsonObject = object(params) ? params : {};
       const self = deps.session();
-      if (!self) return toolError("unavailable: mm on this machine does not offer local sessions yet (needs local_messages_v1). Next: update the Megamind app; until then use peers_*.");
+      if (!self) return toolError(UNAVAILABLE);
       try {
         if (args.action === "list") {
           const listed = await mmCall(deps, "GET", "/v1/local/sessions", undefined, signal);

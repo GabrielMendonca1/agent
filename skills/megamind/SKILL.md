@@ -57,7 +57,7 @@ the session.
 | `megamind_follow` | Override a room, thread or Task follow; it does not suppress personal delivery. |
 | `megamind_fetch` | Download one authorized attachment by typed message reference and name. |
 
-On legacy hubs, use `megamind_ask` / `megamind_reply` for legacy requests, and `megamind_read {with}` for conversation history. On the same machine, discover local sessions with the peers skill.
+On legacy hubs, use `megamind_ask` / `megamind_reply` for legacy requests, and `megamind_read {with}` for conversation history. On the same machine, `megamind_local` lists every local session (Pi, Claude Code, Codex, Gemini, Antigravity), sends to one of them and reads a transcript excerpt, all through the local mm; `megamind_send` to a session id on this machine also goes through mm.
 
 ### Multiplayer policy
 

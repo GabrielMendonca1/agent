@@ -181,17 +181,17 @@ try {
   setFixtureTui(info);
   rmSync(join(info.agentDir, 'auth.json'), { force: true });
   writeFileSync(join(info.agentDir, 'models.json'), JSON.stringify({ providers: { anthropic: { baseUrl: fake.baseUrl, apiKey: 'fake-key', compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true } } } }));
-  // Megamind e peers não existem num perfil de teste (sem enrollment, sem malha):
+  // Megamind e o mm local não existem num perfil de teste (sem enrollment, sem daemon):
   // uma extensão fixa publica os mesmos statuses que eles publicariam, para a
   // linha acima do input ser conferida na tela real.
-  // Os status são reescritos algumas vezes porque as extensões reais de peers e
-  // megamind publicam as mesmas chaves depois (e limpam quando não há malha).
+  // Os status são reescritos algumas vezes porque a extensão real do megamind
+  // publica as mesmas chaves depois (e limpa quando não há enrollment).
   writeFileSync(join(info.agentDir, 'extensions/agent-tui-coordination.ts'), `export default function (pi) {
   pi.on('session_start', async (_event, ctx) => {
     if (!ctx.hasUI) return;
     const publish = () => {
       ctx.ui.setStatus('megamind', '◈ megamind · ARCA');
-      ctx.ui.setStatus('agent-meta-peers', '4 sessões');
+      ctx.ui.setStatus('agent-meta-local', '4 sessões');
     };
     publish();
     const timer = setInterval(publish, 500); timer.unref?.();
@@ -217,7 +217,7 @@ try {
   // Compact startup + native editor/footer; statuses each have one producer.
   await waitScreen(/claude-haiku-5-5/, 'modelo no status nativo');
   assert.doesNotMatch(screen(), /simple|complex/, 'sem modos legados');
-  await waitScreen(/4 sessões/u, 'peers no rodapé nativo');
+  await waitScreen(/4 sessões/u, 'sessões locais no rodapé nativo');
   const startup = tmux('capture-pane', '-p', '-S', '-500', '-t', session).stdout;
   assert.match(startup, /✳ Agent/, 'marca compacta no startup');
   assert.match(startup, /Use \/skill:arca-ops para operar o projeto/);
@@ -238,7 +238,7 @@ try {
   let s = await waitScreen(/plano 1\/3/, 'turno publica plano');
   await waitScreen(/◈ megamind · ARCA/u, 'coordenação preservada');
   await waitScreen(/4 sessões/, 'status Peers após o turno');
-  assert.equal(screen().split('4 sessões').length - 1, 1, 'peers não duplicado na conversa');
+  assert.equal(screen().split('4 sessões').length - 1, 1, 'sessões locais não duplicadas na conversa');
 
   // 5) Plano ABAIXO do input: ↓ vazio foca, Enter alterna, ←/→ fecham/abrem, ↑/esc voltam.
   const lines = () => screen().split('\n');

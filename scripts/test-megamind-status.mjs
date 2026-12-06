@@ -338,7 +338,8 @@ try {
     await session(linked, async (tools, ctx, fire) => {
       assert.deepEqual(await fire('resources_discover'), [undefined]);
       if (state.account) assert.match((await who(tools, ctx, 'lumen')).content[0].text, /off for this session/u);
-      else assert.equal(tools.size, 0);
+      // Only the local mm channel, which needs no company.
+      else assert.deepEqual([...tools.keys()], ['megamind_local']);
     }, false);
     assert.deepEqual(calls, [], JSON.stringify(state));
   }

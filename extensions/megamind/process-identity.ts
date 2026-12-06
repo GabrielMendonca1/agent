@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 let birth: Promise<string | undefined> | undefined;
 
-// MCP presence requires a wall-clock RFC3339 process birth, not a local peers token.
+// MCP presence requires a wall-clock RFC3339 process birth, not a local process token.
 export async function readSelfBirth(platform = process.platform, pid = process.pid, run = exec): Promise<string | undefined> {
   const options = { timeout: 3000, windowsHide: true, env: { ...process.env, LC_ALL: "C" } };
   if (platform === "linux") {

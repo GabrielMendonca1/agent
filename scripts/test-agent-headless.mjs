@@ -2,7 +2,7 @@
 /**
  * Perfil Agent headless (scripts/lib/agent-headless.mjs): `pi -p --mode json` com provider falso numa HOME
  * temporária. Prova política estável com subagentes sempre ligados (diretriz de orquestrador), sem ledger,
- * que nada de TUI/peers/megamind/brain-live extra entra, e
+ * que nada de TUI/megamind/brain-live extra entra, e
  * que o prompt de sistema é menor que o do perfil completo (bytes impressos).
  *
  * Usa o Pi do store (`<store>/current`); sua ausência é erro. Nenhuma chamada de rede real.
@@ -105,13 +105,13 @@ try {
 	const names = (s) => s.extensions.map((e) => e.split('/').slice(-2).join('/').replace(/\.ts$/, ''));
 
 	assert.deepEqual(names(headless.settings).sort(), ['brain-live/project-prompt', 'brain-live/subagent']);
-	for (const entry of ['agent/tui', 'agent/peers', 'extensions/megamind']) {
+	for (const entry of ['agent/tui', 'extensions/megamind']) {
 		assert.ok(full.settings.extensions.some((e) => e.endsWith(entry)), `perfil completo sem ${entry}`);
 		assert.ok(!headless.settings.extensions.some((e) => e.includes(entry)), `headless carrega ${entry}`);
 	}
 	assert.equal(headless.settings.tuiMode, undefined);
 	assert.equal(headless.settings.theme, undefined);
-	ok('settings headless: só project-prompt e subagent; tui/peers/megamind fora');
+	ok('settings headless: só project-prompt e subagent; tui/megamind fora');
 
 	const fullRun = await run(full, 'full-default');
 	const enabled = await run(headless, 'headless-default');
@@ -120,11 +120,11 @@ try {
 
 	for (const r of [enabled, disabled]) {
 		assert.ok(r.tools.includes('subagent'), `subagent ausente: ${r.tools}`);
-		for (const t of r.tools) assert.ok(!/^(peers_|megamind_|ask_user|plan$|todo|checks$|project_)/.test(t), `tool fora do perfil: ${t}`);
-		assert.ok(!/megamind|peers_list/i.test(r.system), 'prompt cita megamind/peers');
+		for (const t of r.tools) assert.ok(!/^(megamind_|ask_user|plan$|todo|checks$|project_)/.test(t), `tool fora do perfil: ${t}`);
+		assert.ok(!/megamind/i.test(r.system), 'prompt cita megamind');
 	}
 	assert.ok(fullRun.tools.includes('tool_search'), `perfil completo deveria ter tool_search para as tools deferred: ${fullRun.tools}`);
-	assert.ok(!fullRun.tools.some((t) => /^peers_|^megamind_(?!read$)/.test(t)), `peers/megamind deveriam estar deferred: ${fullRun.tools}`);
+	assert.ok(!fullRun.tools.some((t) => /^megamind_(?!read$)/.test(t)), `megamind deveria estar deferred: ${fullRun.tools}`);
 	// Decisão f (docs/harness-spec.md): plan declarada só com steps; todo fica deferred, fora do schema.
 	const planTool = fullRun.payloadTools.find((t) => t.name === 'plan');
 	assert.ok(planTool, `perfil completo sem plan declarada: ${fullRun.tools}`);

@@ -132,7 +132,7 @@ try {
 			assert.ok(system.includes(`"name":"${tool}"`), `tool ausente no startup: ${tool}`);
 		}
 		// Deferred: registradas (o loader acima carrega as extensões), mas fora da 1ª requisição.
-		for (const tool of ["project_overview", "peers_list"]) {
+		for (const tool of ["project_overview", "megamind_local"]) {
 			assert.ok(!system.includes(`"name":"${tool}"`), `tool deferred declarada no startup: ${tool}`);
 		}
 		assert.ok(!system.includes('"name":"todo"'), "todo must be merged into plan, not registered separately");

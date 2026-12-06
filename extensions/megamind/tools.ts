@@ -91,6 +91,8 @@ export type ToolDeps = {
   origin?: () => TurnOrigin;
   userPrompt?: () => PromptPart[];
   repoKey?: () => string | undefined;
+  /** Sends through mm when `to` is a session on this machine; `undefined` lets the hub route it. */
+  localSend?: (to: string, body: string, signal?: AbortSignal) => Promise<{ ok: boolean; text: string; id?: string } | undefined>;
   claimRepo?: (key?: string) => Promise<string | undefined>;
   setFollow?: (follow: JsonObject) => Promise<void>;
   activeTask?: (op: string, id: string) => void;
@@ -307,8 +309,6 @@ export function receipt(state: CoreSent["delivery"]): string {
 }
 
 export type SendResult = { ok: boolean; safeToFallback?: boolean; text: string; id?: string; destination?: string };
-type LocalSender = { peers(): { id: string; self?: boolean }[]; send(to: string, body: string): Promise<SendResult> };
-const localSenders = () => (globalThis as Record<symbol, unknown>)[Symbol.for("agent.peers.localSenders")] as Map<string, LocalSender> | undefined;
 
 export async function sendOnServer(core: MegamindCore, sessionId: string, to: string, body: string, signal?: AbortSignal, holdWithoutSession = false): Promise<SendResult> {
   const sent = await core.send(sessionId, { to, body, ...(holdWithoutSession ? { hold_without_session: true } : {}) }, signal);
@@ -404,6 +404,22 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
 
         const args: JsonObject = object(params) ? params : {};
         const read = tool.name === "megamind_read";
+        // A plain message to a session on this machine goes through the local mm,
+        // whatever its hub (no company named, no files, threads or parts).
+        const localTo = oneLine(args.to).trim();
+        if (tool.name === "megamind_send" && deps.localSend && SESSION_UUID.test(localTo)
+          && Object.keys(args).every(key => key === "to" || key === "body")) {
+          const body = outgoing(redactBearer(text(args.body) ?? ""), LIMITS.body);
+          if (body.trim()) {
+            try { scanOutbound(args.body); } catch { return toolError("secret_detected"); }
+            if (looksSecret(localTo, body)) return toolError(`megamind_send: the message ${SECRET_MSG}`);
+            try {
+              const sent = await deps.localSend(localTo, body, signal);
+              if (sent?.ok) return toolResult({ content: [{ type: "text", text: sent.text }], details: { to: localTo, body, id: sent.id } });
+              if (sent) return toolError(sent.text);
+            } catch (error) { return toolError(`megamind_send: the local mm refused it (${safeInline(error instanceof Error ? error.message : String(error), 200)}). Next: retry, or megamind_local {action: "list"}.`); }
+          }
+        }
         const run = async () => {
           const route = scoped.getStore();
           const v7Only = v7Name === "task" || v7Name === "follow" || (v7Name === "read" && args.view !== undefined)
@@ -692,22 +708,6 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
       try { scanOutbound(args.body); } catch { return toolError("secret_detected"); }
       if (looksSecret(to, body)) return toolError(`megamind_send: the message ${SECRET_MSG}`);
       try {
-        const id = route ? undefined : current?.session_id ?? deps.sessionId?.();
-        const sender = id ? localSenders()?.get(id) : undefined;
-        if (sender && !paths.length && !/^(?:[@#]|actor:|device:)/iu.test(to)) {
-          const exact = sender.peers().find((peer) => !peer.self && peer.id.toLowerCase() === to.toLowerCase());
-          let local = exact?.id;
-          if (!local && current && !SESSION_UUID.test(to) && sender.peers().some((peer) => !peer.self)) {
-            const resolved = await deps.core().then((core) => core.who(undefined, signal))
-              .then((people) => sessionOwner(people, to)).catch(() => undefined);
-            if (resolved && sender.peers().some((peer) => !peer.self && peer.id === resolved.to_session)) local = resolved.to_session;
-          }
-          if (local) {
-            const sent = await sender.send(local, body);
-            if (sent.ok) return toolResult({ content: [{ type: "text", text: sent.text }], details: { to: local, body, id: sent.id } });
-            if (!sent.safeToFallback) return toolError(sent.text);
-          }
-        }
         if (!route && !current) return toolError(noPresence);
         const core = await routeCore(signal);
         let companySender: CompanySender | undefined;

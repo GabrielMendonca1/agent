@@ -50,7 +50,7 @@ try {
   writeFileSync(join(info.agentDir, 'extensions/agent-shot-coordination.ts'), `export default function (pi) {
   pi.on('session_start', async (_event, ctx) => {
     if (!ctx.hasUI) return;
-    const publish = () => { ctx.ui.setStatus('megamind', '◈ megamind · ARCA'); ctx.ui.setStatus('peers', '\\u{F06A9} ▮▮▮▮'); };
+    const publish = () => { ctx.ui.setStatus('megamind', '◈ megamind · ARCA'); };
     publish();
     for (const ms of [500, 1500, 4000]) setTimeout(publish, ms).unref?.();
   });

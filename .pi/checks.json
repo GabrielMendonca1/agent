@@ -46,7 +46,6 @@
     {"name": "agent-skill-picker", "cmd": "node scripts/test-agent-skill-picker.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-agent-skill-picker.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "agent-editor-chrome", "cmd": "node scripts/test-agent-editor-chrome.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-editor-chrome.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "agent-header-hints", "cmd": "node scripts/test-agent-header-hints.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-header-hints.mjs", "agent/**", "scripts/lib/**"]},
-    {"name": "peers-status", "cmd": "node scripts/test-peers-status.mjs", "tags": ["fast"], "inputs": ["scripts/test-peers-status.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "agent-model-roles", "cmd": "node scripts/test-agent-model-roles.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-agent-model-roles.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "agent-compaction", "cmd": "node scripts/test-agent-compaction.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-agent-compaction.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "agent-media", "cmd": "node scripts/test-agent-media.mjs", "tags": ["integration", "agent"], "timeoutMs": 240000, "inputs": ["scripts/test-agent-media.mjs", "agent/**", "scripts/lib/**"]},

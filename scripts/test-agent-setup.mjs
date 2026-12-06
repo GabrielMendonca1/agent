@@ -65,7 +65,6 @@ try {
 			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${BRAIN_LIVE_TREE}/lib/paths.ts`,
 			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${AGENT_TREE}/accounts.ts`,
 			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${AGENT_TREE}/tui/index.ts`,
-			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${AGENT_TREE}/peers/package.json`,
 			`${AGENT_DIR}/${THEMES_SUBDIR}/grayscale-baimin-claude-cc-agent.json`,
 			`${AGENT_DIR}/${AGENTS_SUBDIR}/worker.md`,
 		]) {
@@ -99,14 +98,14 @@ try {
 		}
 	});
 
-	test("lib/ e sessions.md não contam como extensão; peers entra pelo package.json", () => {
+	test("lib/ e sessions.md não contam como extensão; peers foi aposentado", () => {
 		const tree = join(repo, AGENT_DIR, EXTENSIONS_SUBDIR);
 		const names = extensionsIn(join(tree, BRAIN_LIVE_TREE)).map((extension) => extension.name);
 		assert.ok(!names.includes("lib"));
 		assert.ok(!names.includes("sessions.md"));
 		assert.ok(names.includes("sessions"));
 		for (const removed of ["btw", "cost", "generate-image"]) assert.ok(!names.includes(removed), `extensão removida descoberta: ${removed}`);
-		assert.deepEqual(extensionsIn(join(tree, AGENT_TREE)).map((e) => e.name), ["accounts", "peers", "skim", "tui", "web", "whimsical"]);
+		assert.deepEqual(extensionsIn(join(tree, AGENT_TREE)).map((e) => e.name), ["accounts", "skim", "tui", "web", "whimsical"]);
 	});
 
 	const clean = machine("clean");

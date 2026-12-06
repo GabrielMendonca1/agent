@@ -12,7 +12,7 @@
  * as de `extensions[]`; os caminhos são diferentes, então o Pi não deduplica por nome e as mesmas
  * tools/comandos entrariam duas vezes. Por isso uma extensão do Agent cujo nome já exista na pasta
  * auto-carregada do usuário ou numa entrada de `extensions[]` **não** é registrada. Na máquina do
- * Gabriel isso significa nenhuma entrada nova: a pasta dele já tem todas, e `accounts`, `peers`,
+ * Gabriel isso significa nenhuma entrada nova: a pasta dele já tem todas, e `accounts`,
  * `whimsical` e `garime-tui` (hoje `tui`) já estão no settings apontando para `~/ARCA/arca/extensions`. O mesmo
  * vale para temas (nome duplicado é colisão de recurso no Pi) e para a pasta de papéis.
  *

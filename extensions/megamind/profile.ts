@@ -35,9 +35,23 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** The app's config root: MEGAMIND_HOME when absolute, else ~/.config/megamind (same rule as mm). */
+export function megamindRoot(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  const custom = env.MEGAMIND_HOME?.trim();
+  return custom && isAbsolute(custom) ? custom : join(home, ".config", "megamind");
+}
+
+/** The active account in active.json, when signed in to a company account. */
+function activeAccount(root: string): string | undefined {
+  try {
+    const active: unknown = JSON.parse(readFileSync(join(root, "active.json"), "utf8"));
+    return record(active) && typeof active.account === "string" ? active.account : undefined;
+  } catch { return undefined; }
+}
+
 /** Undefined means the marker is absent; an unreadable marker fails closed. */
-function appCompanies(home: string): MegamindCompany[] | undefined {
-  const root = join(home, ".config", "megamind");
+function appCompanies(home: string, env: NodeJS.ProcessEnv = process.env): MegamindCompany[] | undefined {
+  const root = megamindRoot(env, home);
   const marker = join(root, "active.json");
   let markerInfo;
   try { markerInfo = lstatSync(marker); } catch (error) {
@@ -100,17 +114,26 @@ function outsideActiveAccount(path: string, accounts: string, account?: string):
   try { return foreign(realpathSync(path), realpathSync(accounts)); } catch { return false; }
 }
 
-function legacyPathAllowed(path: string, home: string): boolean {
-  return !outsideActiveAccount(path, join(home, ".config", "megamind", "accounts"));
+function legacyPathAllowed(path: string, home: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return !outsideActiveAccount(path, join(megamindRoot(env, home), "accounts"));
 }
 
 export function enrolledCompanies(env = process.env, home = homedir()): MegamindCompany[] {
-  return appCompanies(home) ?? legacyCompanies(env, home).filter(({ configPath }) =>
-    legacyPathAllowed(configPath, home) && existsSync(configPath));
+  return appCompanies(home, env) ?? legacyCompanies(env, home).filter(({ configPath }) =>
+    legacyPathAllowed(configPath, home, env) && existsSync(configPath));
 }
 
 export function companyOf(id: MegamindProfileId): MegamindCompany | undefined {
   return (appCompanies(homedir()) ?? legacyCompanies(process.env, homedir())).find(company => company.id === id);
+}
+
+/**
+ * The company mm mapped this session's cwd to (POST /v1/sessions), set once at
+ * session start. It names the pane's company when the App did not.
+ */
+let cwdCompany: MegamindCompanyId | undefined;
+export function setCwdCompany(slug: unknown): void {
+  cwdCompany = isCompanySlug(slug) ? slug : undefined;
 }
 
 export function megamindName(profile = megamindProfile()): string {
@@ -134,9 +157,26 @@ export function megamindProfile(env = process.env, home = homedir()): MegamindPr
   if (raw.toLowerCase() === "none") return { id: "none" };
   if (raw.toLowerCase() === "personal") return PERSONAL;
   const path = raw ? absolute(raw, home) : undefined;
-  const app = appCompanies(home);
+  const app = appCompanies(home, env);
+  // The App names the pane's company (and account) when it knows them; legacy
+  // MEGAMIND_CONFIG still wins when present. Without either, the company mm
+  // mapped the cwd to; without a map, Personal (every company by `company`).
+  const named = env.MEGAMIND_COMPANY?.trim();
+  if (!path && named) {
+    const account = env.MEGAMIND_ACCOUNT?.trim();
+    const active = activeAccount(megamindRoot(env, home));
+    if (account && app !== undefined && account !== active) {
+      return { id: "none", offReason: `this pane was opened for another Megamind account (${account}), not the active one. Next: reopen it from the Megamind app.` };
+    }
+    const selected = (app ?? enrolledCompanies(env, home)).find(company => company.id === named);
+    if (selected) return toProfile(selected);
+    return { id: "none", offReason: `MEGAMIND_COMPANY ${JSON.stringify(named)} is none of your Megamind companies (${(app ?? enrolledCompanies(env, home)).map(company => company.id).join(", ") || "none enrolled"}). Next: join it in the Megamind app, or reopen this pane from the app.` };
+  }
   if (app !== undefined) {
-    if (!path) return app[0] ? toProfile(app[0]) : PERSONAL;
+    if (!path) {
+      const mapped = cwdCompany ? app.find(company => company.id === cwdCompany) : undefined;
+      return mapped ? toProfile(mapped) : PERSONAL;
+    }
     const selected = app.find(company => company.id === raw || company.configPath === path);
     if (selected) return toProfile(selected);
     // A pane launched with an old desktop config (e.g. ~/.config/omni-megamind/config.json)
@@ -152,10 +192,10 @@ export function megamindProfile(env = process.env, home = homedir()): MegamindPr
     return { id: "none", offReason: `MEGAMIND_CONFIG ${JSON.stringify(raw)} is none of your Megamind companies (${app.map(company => company.id).join(", ")}). Next: open this pane from the Megamind app, or set MEGAMIND_CONFIG to one of those slugs.` };
   }
   if (!path) {
-    const selected = legacyCompanies(env, home).find(company => legacyPathAllowed(company.configPath, home) && existsSync(company.configPath));
+    const selected = legacyCompanies(env, home).find(company => legacyPathAllowed(company.configPath, home, env) && existsSync(company.configPath));
     return selected ? toProfile(selected) : PERSONAL;
   }
-  if (!legacyPathAllowed(path, home)) return PERSONAL;
+  if (!legacyPathAllowed(path, home, env)) return PERSONAL;
   const legacy = legacyCompanyOf(path, env, home);
   return legacy ? { id: legacy.id, label: legacy.label, configPath: path } : { id: "custom", label: basename(dirname(path)), configPath: path };
 }

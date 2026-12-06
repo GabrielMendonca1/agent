@@ -54,19 +54,19 @@ function makeFixture(label, { themesLink = false, settings } = {}) {
 	const personal = join(base, "personal");
 	mkdirSync(join(agentDir, "extensions", "dup"), { recursive: true });
 	mkdirSync(join(agentDir, "skills", "shared"), { recursive: true });
-	mkdirSync(join(personal, "peers"), { recursive: true });
+	mkdirSync(join(personal, "relay"), { recursive: true });
 	mkdirSync(join(agentRoot, "extensions", "brain-live", "dup"), { recursive: true });
 	mkdirSync(join(agentRoot, "extensions", "brain-live", "fresh"), { recursive: true });
-	mkdirSync(join(agentRoot, "extensions", "agent", "peers"), { recursive: true });
+	mkdirSync(join(agentRoot, "extensions", "agent", "relay"), { recursive: true });
 	mkdirSync(join(agentRoot, "skills", "system", "renamed-shared"), { recursive: true });
 	mkdirSync(join(agentRoot, "skills", "design", "agent-only"), { recursive: true });
 	mkdirSync(join(agentRoot, "themes"), { recursive: true });
 
 	writeFileSync(join(agentDir, "extensions", "dup", "index.ts"), tool("dup_tool", "pessoal-antigo"));
-	writeFileSync(join(personal, "peers", "index.ts"), tool("peers_tool", "pessoal"));
+	writeFileSync(join(personal, "relay", "index.ts"), tool("relay_tool", "pessoal"));
 	writeFileSync(join(agentRoot, "extensions", "brain-live", "dup", "index.ts"), tool("dup_tool", "agent"));
 	writeFileSync(join(agentRoot, "extensions", "brain-live", "fresh", "index.ts"), tool("fresh_tool", "agent"));
-	writeFileSync(join(agentRoot, "extensions", "agent", "peers", "index.ts"), tool("peers_tool", "agent"));
+	writeFileSync(join(agentRoot, "extensions", "agent", "relay", "index.ts"), tool("relay_tool", "agent"));
 	writeFileSync(join(agentDir, "skills", "shared", "SKILL.md"), "---\nname: shared\ndescription: pessoal\n---\ncorpo\n");
 	writeFileSync(join(agentRoot, "skills", "system", "renamed-shared", "SKILL.md"), "---\nname: shared\ndescription: agent\n---\ncorpo\n");
 	writeFileSync(join(agentRoot, "skills", "design", "agent-only", "SKILL.md"), "---\nname: agent-only\ndescription: agent\n---\ncorpo\n");
@@ -87,7 +87,7 @@ function makeFixture(label, { themesLink = false, settings } = {}) {
 		defaultModel: "claude-opus-5-5",
 		defaultThinkingLevel: "medium",
 		theme: "pessoal",
-		extensions: [join(personal, "peers"), "-extensions/nada.ts"],
+		extensions: [join(personal, "relay"), "-extensions/nada.ts"],
 		skills: ["!cua-driver"],
 	});
 	return { base, home, agentDir, agentRoot, personal, backupDir: join(base, "backup") };
@@ -133,7 +133,7 @@ try {
     assert.equal(disabled.report.extensions.find(e => e.name === 'project-prompt').action, 'skipped-user-disabled');
   });
 
-	for (const [name, relative] of [["ipython", "ipython/index.ts"], ["read-media", "read-media.ts"]]) {
+	for (const [name, relative] of [["ipython", "ipython/index.ts"], ["read-media", "read-media.ts"], ["peers", "peers/index.ts"]]) {
 		test(`retired ${name} stays excluded; receipt undo restores personal settings`, () => {
 			const f = makeFixture(`retired-${name}`);
 			const entry = join(f.agentDir, "extensions", relative);
@@ -159,7 +159,7 @@ try {
 	const plan = planAgentResources({ agentRoot: fixture.agentRoot, agentDir: fixture.agentDir, homeDir: fixture.home });
 
 	test("candidatas do artefato e auto-descoberta pessoal são enumeradas com arquivos de entrada", () => {
-		assert.deepEqual(agentExtensionCandidates(fixture.agentRoot).map((c) => c.name), ["peers", "dup", "fresh"]);
+		assert.deepEqual(agentExtensionCandidates(fixture.agentRoot).map((c) => c.name), ["relay", "dup", "fresh"]);
 		assert.deepEqual(autoDiscoveredExtensions(fixture.agentDir).map((e) => e.name), ["dup"]);
 		assert.deepEqual(autoDiscoveredExtensions(fixture.agentDir)[0].entries, [join(fixture.agentDir, "extensions", "dup", "index.ts")]);
 	});
@@ -171,14 +171,14 @@ try {
 		assert.equal(byName.get("fresh").action, "register");
 		assert.deepEqual(byName.get("fresh").exclusions, []);
 		assert.deepEqual(byName.get("dup").exclusions, ["-extensions/dup/index.ts"]);
-		assert.deepEqual(byName.get("peers").exclusions, [`-${join(fixture.personal, "peers", "index.ts")}`]);
+		assert.deepEqual(byName.get("relay").exclusions, [`-${join(fixture.personal, "relay", "index.ts")}`]);
 		assert.deepEqual(plan.changes.settings.extensions.add, [
-			join(fixture.agentRoot, "extensions", "agent", "peers"),
+			join(fixture.agentRoot, "extensions", "agent", "relay"),
 			join(fixture.agentRoot, "extensions", "brain-live", "dup"),
 			join(fixture.agentRoot, "extensions", "brain-live", "fresh"),
 		]);
 		assert.deepEqual(plan.changes.settings.skills.add, [join(fixture.agentRoot, "skills")]);
-		assert.deepEqual(plan.report.collisions.map((c) => [c.name, c.kind]), [["peers", "settings"], ["dup", "auto"]]);
+		assert.deepEqual(plan.report.collisions.map((c) => [c.name, c.kind]), [["relay", "settings"], ["dup", "auto"]]);
 		assert.deepEqual(plan.report.skills.collisions.map((c) => c.name), ["shared"]);
 		assert.deepEqual(plan.report.themes, [{ name: "agent-theme", action: "copy-missing", path: join(fixture.agentDir, "themes", "agent-theme.json") }]);
 		// Relatório seguro: nada além de caminhos/nomes dos recursos envolvidos.
@@ -189,7 +189,7 @@ try {
 	});
 
 	test("entrada pessoal de outro nome é relatada como colisão de tool indetectável no plano", () => {
-		const other = makeFixture("unmatched", { settings: { extensions: [join(root, "unmatched", "personal", "peers"), "/fora/agent-sessions.ts"] } });
+		const other = makeFixture("unmatched", { settings: { extensions: [join(root, "unmatched", "personal", "relay"), "/fora/agent-sessions.ts"] } });
 		const otherPlan = planAgentResources({ agentRoot: other.agentRoot, agentDir: other.agentDir, homeDir: other.home });
 		assert.deepEqual(otherPlan.report.unmatchedPersonal, [{ name: "agent-sessions", path: "/fora/agent-sessions.ts" }]);
 		assert.ok(otherPlan.report.limitations.some((limitation) => limitation.includes("conflito de tool")));
@@ -224,13 +224,13 @@ try {
 	test("alias explícito de default é excluído pela entrada original sem tocar seu arquivo", () => {
 		const f = makeFixture("alias");
 		const alias = join(f.personal, "old-peer-tools.ts");
-		const body = 'export { default } from "./peers/index.ts";\n';
+		const body = 'export { default } from "./relay/index.ts";\n';
 		writeFileSync(alias, body);
 		const settings = readJson(join(f.agentDir, "settings.json"));
 		settings.extensions.push(alias);
 		writeJson(join(f.agentDir, "settings.json"), settings);
 		const p = planAgentResources({ agentRoot: f.agentRoot, agentDir: f.agentDir, homeDir: f.home });
-		assert.ok(p.report.extensions.find(e => e.name === "peers").exclusions.includes(`-${alias}`));
+		assert.ok(p.report.extensions.find(e => e.name === "relay").exclusions.includes(`-${alias}`));
 		assert.deepEqual(p.report.unmatchedPersonal, []);
 		applyAgentResources({ plan: p, backupDir: f.backupDir });
 		assert.equal(readFileSync(alias, "utf8"), body);
@@ -240,7 +240,7 @@ try {
 
 	test("plano não escreve nada", () => {
 		const settings = readJson(join(fixture.agentDir, "settings.json"));
-		assert.deepEqual(settings.extensions, [join(fixture.personal, "peers"), "-extensions/nada.ts"]);
+		assert.deepEqual(settings.extensions, [join(fixture.personal, "relay"), "-extensions/nada.ts"]);
 		assert.ok(!existsSync(fixture.backupDir));
 		assert.ok(!existsSync(join(fixture.agentDir, "themes", "agent-theme.json")));
 	});
@@ -255,11 +255,11 @@ try {
 		assert.equal(settings.defaultThinkingLevel, "medium");
 		assert.equal(settings.theme, "pessoal");
 		assert.deepEqual(settings.extensions, [
-			join(fixture.personal, "peers"),
+			join(fixture.personal, "relay"),
 			"-extensions/nada.ts",
-			`-${join(fixture.personal, "peers", "index.ts")}`,
+			`-${join(fixture.personal, "relay", "index.ts")}`,
 			"-extensions/dup/index.ts",
-			join(fixture.agentRoot, "extensions", "agent", "peers"),
+			join(fixture.agentRoot, "extensions", "agent", "relay"),
 			join(fixture.agentRoot, "extensions", "brain-live", "dup"),
 			join(fixture.agentRoot, "extensions", "brain-live", "fresh"),
 		]);
@@ -269,7 +269,7 @@ try {
 		assert.ok(existsSync(join(fixture.agentDir, "themes", "pessoal.json")));
 		// Arquivos pessoais intocados: a extensão antiga continua lá, só desligada por filtro.
 		assert.ok(existsSync(join(fixture.agentDir, "extensions", "dup", "index.ts")));
-		assert.ok(existsSync(join(fixture.personal, "peers", "index.ts")));
+		assert.ok(existsSync(join(fixture.personal, "relay", "index.ts")));
 	});
 
 	test("apply: backup seletivo em CAS, só das chaves alteradas", () => {
@@ -313,7 +313,7 @@ try {
 		assert.ok(!existsSync(join(fixture.agentDir, "keybindings.json")));
 		assert.deepEqual(result.conflicts, []);
 		const settings = readJson(join(fixture.agentDir, "settings.json"));
-		assert.deepEqual(settings.extensions, [join(fixture.personal, "peers"), "-extensions/nada.ts"]);
+		assert.deepEqual(settings.extensions, [join(fixture.personal, "relay"), "-extensions/nada.ts"]);
 		assert.deepEqual(settings.skills, ["!cua-driver"]);
 		assert.equal(settings.theme, "pessoal");
 		assert.ok(existsSync(join(fixture.agentDir, "themes", "pessoal.json")));
@@ -652,7 +652,7 @@ try {
 	} else {
 		const sdk = makeFixture("sdk");
 		const alias = join(sdk.personal, "old-peer-tools.ts");
-		writeFileSync(alias, 'export { default } from "./peers/index.ts";\n');
+		writeFileSync(alias, 'export { default } from "./relay/index.ts";\n');
 		const sdkSettings = readJson(join(sdk.agentDir, "settings.json"));
 		sdkSettings.extensions.push(alias);
 		writeJson(join(sdk.agentDir, "settings.json"), sdkSettings);
@@ -693,12 +693,12 @@ try {
 					assert.deepEqual(result.errors, [], JSON.stringify(result.errors));
 					const paths = result.extensions.map((extension) => extension.path).sort();
 					assert.deepEqual(paths, [
-						join(sdk.agentRoot, "extensions", "agent", "peers", "index.ts"),
+						join(sdk.agentRoot, "extensions", "agent", "relay", "index.ts"),
 						join(sdk.agentRoot, "extensions", "brain-live", "dup", "index.ts"),
 						join(sdk.agentRoot, "extensions", "brain-live", "fresh", "index.ts"),
 					].sort());
 					const tools = result.extensions.flatMap((extension) => extension.tools);
-					assert.deepEqual([...tools].sort(), ["dup_tool", "fresh_tool", "peers_tool"]);
+					assert.deepEqual([...tools].sort(), ["dup_tool", "fresh_tool", "relay_tool"]);
 					assert.equal(new Set(tools).size, tools.length, `tool duplicada: ${tools.join(", ")}`);
 				});
 			}

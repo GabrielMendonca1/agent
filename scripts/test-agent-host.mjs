@@ -133,7 +133,7 @@ const repo = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
       assert.equal(linked.ARCA_MEGAMIND_CONFIG, join(fakeHome, '.config/arca-projects/config.json'));
       assert.equal(linked.ARCA_MEGAMIND_CACHE, join(fakeHome, '.cache/arca-projects'));
       assert.equal(linked.PI_MESH_DIR, join(fakeHome, '.pi/mesh'));
-      console.log('ok vínculo ARCA: isolado sem flag; --link-arca aponta Megamind/peers (HOME fictício, sem rede)');
+      console.log('ok vínculo ARCA: isolado sem flag; --link-arca aponta Megamind (HOME fictício, sem rede)');
     }
   } finally { rmSync(parent, { recursive: true, force: true }); }
 }
@@ -169,7 +169,7 @@ async function runHost(host) {
       // manter os comandos e anunciar as pessoais junto das globais curadas e system/.
       mkdirSync(join(info.agentDir, 'skills'), { recursive: true });
       mkdirSync(join(info.agentDir, 'extensions'), { recursive: true });
-      const policyNames = ['arca-ops', 'omni-ops', 'peers', 'megamind', 'goal', 'grill', 'cua', 'pessoal'];
+      const policyNames = ['arca-ops', 'omni-ops', 'megamind', 'goal', 'grill', 'cua', 'pessoal'];
       for (const name of policyNames) {
         const folder = join(info.agentDir, 'skills', name);
         assert.ok(realpathSync(join(info.agentDir, 'skills')).startsWith(realpathSync(info.root) + '/'), 'pai da fixture deve ser isolado');

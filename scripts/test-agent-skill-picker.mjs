@@ -46,7 +46,7 @@ const commands = [
 
 /** Curadoria REAL do MAIN (nome + REGISTRO da categoria); a UI não tem lista própria. */
 assert.equal(typeof isAutomaticSkill, 'function', 'curadoria expõe isAutomaticSkill');
-assert.ok(AUTOMATIC_GLOBAL_SKILLS.includes('peers'), 'curadoria expõe as globais automáticas');
+assert.ok(AUTOMATIC_GLOBAL_SKILLS.includes('megamind'), 'curadoria expõe as globais automáticas');
 
 const catalog = buildCatalog({ commands, categories, isAutomaticSkill });
 

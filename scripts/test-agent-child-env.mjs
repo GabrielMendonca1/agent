@@ -17,12 +17,12 @@ assert.equal(run({ NODE_OPTIONS: url }).NODE_OPTIONS, undefined);
 assert.equal(run({ NODE_OPTIONS: `--max-old-space-size=64 ${url} --no-warnings` }).NODE_OPTIONS, '--max-old-space-size=64 --no-warnings');
 assert.equal(run({ NODE_OPTIONS: `--no-warnings --import ${rt}` }).NODE_OPTIONS, '--no-warnings');
 assert.equal(run({ NODE_OPTIONS: `--import ./other.mjs ${url}` }).NODE_OPTIONS, '--import ./other.mjs');
-assert.equal(run({ PI_AUTOMATIC_SKILLS: 'peers' }).PI_AUTOMATIC_SKILLS, 'peers'); // sem snapshot: intacto
-assert.equal(run({ PI_AUTOMATIC_SKILLS: 'peers', AGENT_SKILLS_BEFORE: 'null' }).PI_AUTOMATIC_SKILLS, undefined);
-const s = run({ PI_AUTOMATIC_SKILLS: 'peers', AGENT_SKILLS_BEFORE: '"a,b"', AGENT_JUICE_X: '1', KEEP: '1' });
+assert.equal(run({ PI_AUTOMATIC_SKILLS: 'megamind' }).PI_AUTOMATIC_SKILLS, 'megamind'); // sem snapshot: intacto
+assert.equal(run({ PI_AUTOMATIC_SKILLS: 'megamind', AGENT_SKILLS_BEFORE: 'null' }).PI_AUTOMATIC_SKILLS, undefined);
+const s = run({ PI_AUTOMATIC_SKILLS: 'megamind', AGENT_SKILLS_BEFORE: '"a,b"', AGENT_JUICE_X: '1', KEEP: '1' });
 assert.deepEqual(s, { PI_AUTOMATIC_SKILLS: 'a,b', KEEP: '1' });
 assert.equal(run({ AGENT_CHILD_SKILLS: 'debug,tdd' }).AGENT_CHILD_SKILLS, undefined, 'bash never inherits the child skill allowlist');
-const original = { NODE_OPTIONS: url, AGENT_SKILLS_BEFORE: 'null', PI_AUTOMATIC_SKILLS: 'peers' };
+const original = { NODE_OPTIONS: url, AGENT_SKILLS_BEFORE: 'null', PI_AUTOMATIC_SKILLS: 'megamind' };
 run(original);
 assert.equal(original.NODE_OPTIONS, url); // não muta
 for (const snapshot of ['{', '{}', '1', 'true']) {
@@ -33,7 +33,7 @@ for (const snapshot of ['{', '{}', '1', 'true']) {
 const parent = {
   NODE_OPTIONS: url, AGENT_RUNTIME_ENABLED: '1', AGENT_PI_ROOT: '/pi',
   AGENT_CACHE_PREFETCH: '1', AGENT_JUICE_STATE: '/legacy',
-  AGENT_SKILLS_BEFORE: 'null', PI_AUTOMATIC_SKILLS: 'peers', KEEP: 'yes',
+  AGENT_SKILLS_BEFORE: 'null', PI_AUTOMATIC_SKILLS: 'megamind', KEEP: 'yes',
 };
 assert.deepEqual(run({ ...parent, AGENT_CHILD: '1' }), { KEEP: 'yes' });
 const child = subagentEnv(parent);
@@ -45,7 +45,7 @@ assert.equal(run(child).AGENT_NO_DELEGATE, '1', "bash of a child keeps the marke
 assert.equal(run(child).AGENT_CHILD, undefined);
 assert.equal(child.AGENT_RUNTIME_ENABLED, '1');
 assert.equal(child.AGENT_PI_ROOT, '/pi');
-assert.equal(child.PI_AUTOMATIC_SKILLS, 'peers', 'Agent child retains skill policy');
+assert.equal(child.PI_AUTOMATIC_SKILLS, 'megamind', 'Agent child retains skill policy');
 assert.equal(child.AGENT_JUICE_STATE, undefined, 'no accounting env');
 assert.equal(child.AGENT_SKILLS_BEFORE, 'null');
 assert.equal(parent.AGENT_CHILD, undefined, 'parent env not mutated');

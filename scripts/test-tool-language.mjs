@@ -130,8 +130,10 @@ try {
   const { registerMegamindTools } = await jiti.import(join(repo, 'extensions/megamind/tools.ts'));
   const megamindBefore = new Set(tools.keys());
   registerMegamindTools(pi, { presence: () => undefined, core: async () => { throw new Error('offline'); }, now: Date.now });
+  const local = await jiti.import(join(repo, 'extensions/megamind/local.ts'));
+  local.registerLocalTool(pi, { session: () => undefined });
   for (const name of tools.keys()) if (!megamindBefore.has(name)) toolSource.set(name, 'megamind');
-  for (const required of ['plan', 'todo', 'subagent', 'checks', 'jobs', 'ask_user', 'skim', 'web_search', 'web_fetch', 'peers_list', 'megamind_who']) {
+  for (const required of ['plan', 'todo', 'subagent', 'checks', 'jobs', 'ask_user', 'skim', 'web_search', 'web_fetch', 'megamind_local', 'megamind_who']) {
     assert.ok(tools.has(required), `tool ${required} não registrada: ${[...tools.keys()].join(', ')}`);
   }
   // Propriedades chamadas title/description também são percorridas.
@@ -226,17 +228,8 @@ try {
   console.log('ok seções injetadas e loop guard');
 
   // Wrappers fixos em runtime: dados de fixture em inglês ASCII, para o check medir só o texto do Agent.
-  // Fora: corpo do usuário/par, ids e marcadores de protocolo ([peers …], [arca-megamind …], megamind:).
-  const mesh = await jiti.import(join(repo, 'agent/extensions/agent/peers/mesh.ts'));
-  const sender = { short: 'abc123', project: 'demo', branch: 'main' };
-  for (const [name, built] of Object.entries({
-    message: mesh.messageBlock({ id: 'p-00000001', from: sender, body: 'hello', at: Date.now(), reply_to: 'p-00000000' }),
-    ask: mesh.askBlock({ id: 'p-00000002', from: sender, title: '', body: 'context', at: Date.now() }),
-    reply: mesh.replyBlock({ id: 'p-00000002', from: sender, status: 'done', result: '', at: Date.now() }),
-  })) {
-    check(`peers ${name} block`, built.text);
-    check(`peers ${name} guidance`, built.guidance);
-  }
+  // Fora: corpo do usuário/par, ids e marcadores de protocolo ([local …], [arca-megamind …], megamind:).
+  for (const ask of [false, true]) check(`local ${ask ? 'request' : 'message'} block`, local.formatLocalItem({ id: 'l1', from_session_id: 'abcdef123456', from_label: 'demo', from_harness: 'codex', body: 'hello', ...(ask ? { ask } : {}) }));
   const messaging = await jiti.import(join(repo, 'extensions/megamind/messaging.ts'));
   const remote = { handle: 'ana', session_id: 'abcdef123456', project_id: 'proj', label: 'pi demo', kind: 'agent' };
   const at = '2026-01-01T10:00:00Z';
@@ -247,9 +240,9 @@ try {
     { id: 'm1', kind: 'message', from: remote, created_at: at, body: 'hi', attachments: [{ name: 'a.txt', size: 2048 }] },
   ]) check(`megamind ${item.kind} block`, messaging.formatInboxItem(item, undefined, 'demo'));
   const devices = await jiti.import(join(repo, 'extensions/megamind/devices.ts'));
-  const hints = ['peers', 'local', 'remote'].map(place => devices.coordinateHint('abcdef123456', place, 'codex'));
+  const hints = ['local', 'remote'].map(place => devices.coordinateHint('abcdef123456', place, 'codex'));
   hints.forEach((hint, i) => check(`megamind coordinate hint ${i}`, hint));
-  check('megamind overlap notice', messaging.overlapNotice({ who: 'pi demo', owner: 'Ana', branch: 'main', paths: 'a.ts', sameBranch: true, hint: hints[2] }));
+  check('megamind overlap notice', messaging.overlapNotice({ who: 'pi demo', owner: 'Ana', branch: 'main', paths: 'a.ts', sameBranch: true, hint: hints[1] }));
   const soft = await jiti.import(join(repo, 'agent/extensions/brain-live/subagent/child-soft-deadline.ts'));
   check('subagent soft timeout', soft.SOFT_TIMEOUT_MESSAGE);
   // ask_user bloqueado por goal em execução: o reason vai para o modelo.
@@ -259,13 +252,8 @@ try {
   const reason = blocked.find(r => r?.block)?.reason;
   assert.ok(reason, 'ask_user bloqueado com goal em execução');
   check('ask_user goal block reason', reason);
-  // Resultados e erros de runtime de peers e megamind (amostra representativa).
-  const peerRow = { id: 'abcdef123456', short: 'abcdef', project: 'demo', branch: 'main', status: 'idle', note: '', at: Date.now(), cwd: '/tmp/demo', v: 2 };
-  check('peers list (empty)', mesh.formatPeers([], Date.now()));
-  check('peers list', mesh.formatPeers([peerRow, { ...peerRow, short: 'self01', self: true, v: 1 }], Date.now(), { queued: 1, delivered: 2 }));
-  check('peers context', mesh.formatContext(peerRow, { busy: true, returned_messages: 1, total_messages: 3, char_limit: 100, truncated: true, messages: [{ role: 'user', text: 'x' }] }).replace(/\nuser: x$/, ''));
-  for (const to of ['', 'zzzzzz']) check(`peers resolveTarget ${to || 'empty'}`, mesh.resolveTarget(to, [peerRow]).error);
-  for (const body of ['', 'x'.repeat(1 << 20), 'token sk-ant-api03-' + 'a'.repeat(40)]) check('peers checkBody', mesh.checkBody(body).error);
+  // Resultados e erros de runtime do mm local e do megamind (amostra representativa).
+  check('local unavailable', (await tools.get('megamind_local').execute('t', { action: 'list' })).content[0].text);
   const megamindTools = await jiti.import(join(repo, 'extensions/megamind/tools.ts'));
   const { CoreError } = await jiti.import(join(repo, 'extensions/megamind/core.ts'));
   check('megamind conflict', megamindTools.formatCoreError(new CoreError('conflict', 'conflict', [{ session_id: 'abc', owner: '@ana', status: 'idle' }])));
@@ -279,7 +267,7 @@ try {
     check(`${name} ${JSON.stringify(params)}`, out?.content?.map(part => part.text ?? '').join('\n'));
   }
 
-  // Mais resultados de runtime: checks, web, megamind who/prioridade, nota do peers.
+  // Mais resultados de runtime: checks, web, megamind who/prioridade.
   const checksRunner = await jiti.import(join(repo, 'agent/extensions/brain-live/checks/runner.ts'));
   const sample = [{ name: 'a', ok: false, ms: 10, tail: '' }, { name: 'b', ok: false, ms: 10, tail: '' }, { name: 'c', ok: true, ms: 10, tail: '' }];
   check('checks formatResults', checksRunner.formatResults(sample, { newFailures: ['a'], stillFailing: ['b'], fixed: ['c'] }));
@@ -290,7 +278,6 @@ try {
   check('megamind who', megamindTools.formatPeople([{ handle: 'ana', name: '', app_online: true, sessions: [] }, { handle: 'bob', name: '', app_online: false, sessions: [{ session_id: 'abc', status: 'idle' }] }], undefined, Date.now()).join('\n'));
   const priorities = await jiti.import(join(repo, 'extensions/megamind/priorities.ts'));
   check('megamind priority context', priorities.formatPriorityContext({ title: 'ship', done: 1, total: 2, next: 'docs', blocked: ['ci'] }, 'demo'));
-  for (const note of ['', 'x']) check('peers note', (await tools.get('peers_status').execute('t', { note })).content[0].text.replace(/: x$/, ''));
   // Skills de sistema: o corpo do SKILL.md é lido pelo modelo.
   for (const dir of readdirSync(join(repo, 'agent/skills/system'))) {
     const file = join(repo, 'agent/skills/system', dir, 'SKILL.md');
@@ -318,7 +305,7 @@ try {
   for (const reason of ['old', 'other-branch', 'unstamped', 'missing-head', 'diverged', 'not-new']) {
     check(`handoff stale ${reason}`, handoffLib.handoffMessage(handoffText, { inject: false, ageMs: 30 * 3600_000, reason }, repoState).replace('body', ''));
   }
-  console.log('ok wrappers de runtime: peers, megamind, soft timeout, bloqueio do ask_user, erros de skills e handoff');
+  console.log('ok wrappers de runtime: mm local, megamind, soft timeout, bloqueio do ask_user, erros de skills e handoff');
 
   // Papéis: o description: entra na descrição da tool subagent.
   for (const file of readdirSync(join(repo, 'agent/agents')).filter(f => f.endsWith('.md'))) {

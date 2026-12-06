@@ -92,11 +92,12 @@ try {
   }
   policy.restoreSkillPolicyEnvironment(process.env);
   console.log('ok ResourceLoader: skills pessoais, exclusão, colisão e allowlist literal');
-  assert.deepEqual(policy.automaticSkillNames(), ['peers', 'megamind', 'computer-use', 'handoff', 'html-plan']);
+  assert.deepEqual(policy.automaticSkillNames(), ['megamind', 'computer-use', 'handoff', 'html-plan']);
   for (const name of ['arca-ops', 'omni-ops', 'pessoal']) assert.equal(policy.isAutomaticSkill(name), false, `${name}: não é um nome automático do runtime`);
   assert.equal(policy.isAutomaticSkill('debug'), false);
   assert.equal(policy.isAutomaticSkill('review'), false);
-  assert.equal(policy.isAutomaticSkill('peers'), true);
+  assert.equal(policy.isAutomaticSkill('peers'), false, 'peers foi aposentado');
+  assert.equal(policy.isAutomaticSkill('megamind'), true);
   console.log('PASS skill-policy (SDK clássico, zero provider)');
 } finally {
   for (const key of ['PI_AUTOMATIC_SKILLS', policy.PREVIOUS_SKILL_POLICY_ENV, 'AGENT_CHILD', 'AGENT_CHILD_SKILLS']) {

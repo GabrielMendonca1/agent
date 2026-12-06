@@ -14,8 +14,7 @@ export default function (pi: ExtensionAPI) {
   ]);
   // Agent tools registered at load with exposure deferred; a fixed set keeps late (MCP) tools out of the text.
   const agentDeferred = new Set([
-    'peers_list', 'peers_send', 'peers_ask', 'peers_reply', 'peers_context', 'peers_status',
-    'swarm', 'todo', 'project_overview',
+    'megamind_local', 'swarm', 'todo', 'project_overview',
   ]);
   const codemodePi = new Proxy(pi, {
     get(target, property, receiver) {
