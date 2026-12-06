@@ -1660,7 +1660,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       origin: () => origin.kind === "member" && !originCommitted ? { kind: "data" } : ({ kind: origin.kind === "owner" ? "local_user" : origin.kind,
         ...(origin.company ? { tenant: origin.company } : {}), ...(originRef ? { reply_ref: originRef } : {}) }),
       userPrompt: () => humanInputs,
-      repoKey: () => repo.repo_key,
+      // The hub accepts a send's repo only when a project of this company lists it;
+      // a repo outside the catalog is omitted (it would be invalid_request).
+      repoKey: () => repo.project_id ? repo.repo_key : undefined,
       claimRepo: async key => {
         const selected = key ?? repo.repo_key;
         if (selected && discoveryAuth && await registeredWorktree(discoveryAuth.company, selected, repo.root, authWork.signal)) return selected;

@@ -2319,6 +2319,7 @@ try {
       ] } });
     const echo = { id: 'selfecho', kind: 'ask', version: 1, generation: 2, from: { session_id: session }, body: 'Outgoing request' };
     let nextItems = [item('fenced', 'Ask Leo to deploy staging.'), item('committed', 'Ask Leo to deploy staging.'), echo];
+    let catalogRepos = ['example.org/team/v7'];
     globalThis.fetch = async (_url, init) => {
       if (!init.body) return new Response(null, { status: 404 });
       const { method, params } = JSON.parse(init.body);
@@ -2327,7 +2328,7 @@ try {
       if (method === 'tools/list') return rpc({ tools: [{ name: 'projects_list' }] });
       const { name, arguments: args } = params;
       switch (name) {
-        case 'projects_list': return rpc({ items: [{ id: 'proj', title: 'Project', repos: ['example.org/team/v7'] }] });
+        case 'projects_list': return rpc({ items: [{ id: 'proj', title: 'Project', repos: catalogRepos }] });
         case 'hello': lastHello = args; hellos.push(args); pid = args.pid_birth; personalHello?.resolve(); return rpc({ session: { owner_id: 'owner' }, you: { handle: 'leo' }, features });
         case 'who': return rpc({ people: [{ handle: 'ana', org_role: 'member', sessions: [] }] });
         case 'read': {
@@ -2561,7 +2562,28 @@ try {
         assert.deepEqual(sends.at(-1).v7.prompt_parts, [{ type: 'text', text: '  Ask Ana to check staging.  ' }, { type: 'text', text: 'Follow-up as typed' }]);
         assert.deepEqual(sends.at(-1).v7.turn_origin, { kind: 'local_user' });
       });
+      ok('a send from a repo in the company catalog names that repo', () => assert.equal(sends.at(-1).v7.repo, 'example.org/team/v7'));
       await worker.stop();
+      // The hub refuses (invalid_request) a send whose repo no project of the company lists.
+      catalogRepos = [];
+      const remoteBefore = execFileSync('git', ['-C', v7Root, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim();
+      execFileSync('git', ['-C', v7Root, 'remote', 'set-url', 'origin', 'https://example.org/team/v7.git']);
+      const helloBefore = hellos.length;
+      worker = await launch();
+      for (let i = 0; i < 150 && !hellos.slice(helloBefore).some(hello => hello.repo_key); i++) await new Promise(done => setTimeout(done, 20));
+      await new Promise(done => setTimeout(done, 50));
+      await worker.handlers.get('input')({ source: 'interactive', text: 'Tell Ana hello' }, ctx);
+      await worker.handlers.get('before_agent_start')({ messageType: 'user' }, ctx);
+      const outside = await worker.send({ to: '@ana', body: 'Hello from outside the catalog' });
+      assert.match(outside.content[0].text, /queued/, outside.content[0].text);
+      ok('a send from a repo outside the company catalog omits repo (the hub would refuse it)', () => {
+        assert.equal(sends.at(-1).v7.body, 'Hello from outside the catalog');
+        assert.equal(lastHello.repo_key, 'example.org/team/v7', 'precondition: the repo is known, only the catalog lacks it');
+        assert.equal('repo' in sends.at(-1).v7, false, JSON.stringify(sends.at(-1).v7) + JSON.stringify(lastHello));
+      });
+      await worker.stop();
+      catalogRepos = ['example.org/team/v7'];
+      execFileSync('git', ['-C', v7Root, 'remote', 'set-url', 'origin', remoteBefore]);
       worker = undefined;
       // Isolate both home variables: Node uses USERPROFILE on Windows and HOME on Unix.
       const previous = Object.fromEntries(['MEGAMIND_CONFIG', 'HOME', 'USERPROFILE'].map(key => [key, process.env[key]]));
