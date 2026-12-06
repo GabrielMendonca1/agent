@@ -214,11 +214,19 @@ try {
     writeFileSync(join(apiDir, 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54299', token: 'mm-local-fictional', pid: 1, version: 'test' }));
     chmodSync(tokenFile, 0o644); // a token read would now throw "must be mode 0600"
     const hubFetch = globalThis.fetch;
+    let token = 'mm-local-fictional', rotated = false;
     globalThis.fetch = async (url, init) => {
       const u = new URL(url);
       if (u.origin !== 'http://127.0.0.1:54299') { calls.push({ path: u.pathname, direct: true }); return new Response(null, { status: 599 }); }
       if (u.pathname === '/v1/status') return Response.json({ features: ['hub_proxy_v1'] });
-      assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer mm-local-fictional');
+      // mm restarts mid-session with a new local bearer: its own 401 (Megamind-Proxy: mm) is retried once with the new api.json.
+      if (!rotated && u.pathname === '/hub/lumen/mcp' && JSON.parse(init.body).params?.name === 'who') {
+        rotated = true; token = 'mm-local-rotated';
+        writeFileSync(join(apiDir, 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54299', token, pid: 2, version: 'test' }));
+        calls.push({ rejected: true });
+        return Response.json({ error: 'unauthenticated', message: 'stale local token' }, { status: 401, headers: { 'Megamind-Proxy': 'mm' } });
+      }
+      assert.equal(new Headers(init?.headers).get('Authorization'), `Bearer ${token}`);
       const hub = u.pathname.replace(/^\/hub\/lumen\//u, '/api/lumen/');
       if (hub === u.pathname) throw new Error(`outside the proxy: ${u.pathname}`);
       calls.push({ proxied: u.pathname });
@@ -238,8 +246,9 @@ try {
     assert.ok(proxied.includes('/hub/lumen/mcp') && proxied.includes('/hub/lumen/ops'), JSON.stringify(proxied));
     assert.ok(proxied.includes('/hub/lumen/events'), 'events did not go through the proxy');
     assert.ok(calls.some(({ tool }) => tool === 'who'));
+    assert.ok(rotated && calls.some(call => call.rejected), 'the mm 401 was not exercised');
   }
-  console.log('ok with mm hub_proxy_v1 every hub call (mcp, events, ops) goes through mm with its local bearer; the company token is never read');
+  console.log('ok with mm hub_proxy_v1 every hub call (mcp, events, ops) goes through mm with its local bearer; the company token is never read; an mm-made 401 re-reads api.json and retries once');
   assert.ok(!existsSync(skillPath), 'generated skill is removed at shutdown');
   const pendingDir = join(root, 'audit-cache', 'pending-effect-activity-v1');
   const [slot] = readdirSync(pendingDir);

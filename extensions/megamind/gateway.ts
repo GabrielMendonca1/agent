@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { URL } from "node:url";
 import { eventsUrl, FIELD } from "./contract.ts";
-import { hubProxy, hubProxyEndpoint, isHubProxyUrl } from "./hub-proxy.ts";
+import { hubProxy, hubProxyEndpoint, isHubProxyUrl, resetHubProxy } from "./hub-proxy.ts";
 import { enrolledCompanies, megamindName, megamindOffMessage, megamindProfile, type MegamindCompanyId, type MegamindProfile } from "./profile.ts";
 
 const PROTOCOL = "2025-03-26";
@@ -139,6 +139,23 @@ export function statusError(status: number): GatewayCallError {
   const code = new Map([[400, "invalid_request"], [401, "unauthenticated"], [403, "forbidden"], [404, "not_found"], [409, "conflict"], [429, "rate_limited"]]).get(status);
   const message = `${coreErrorMessage(code)} (HTTP ${status})`;
   return new GatewayCallError(message, undefined, message, status);
+}
+
+/**
+ * An error mm's hub proxy produced itself (header `Megamind-Proxy: mm`, flat
+ * {error,message}): the request never reached the hub, so it is not a hub or
+ * credential verdict. mm's api.json is re-read on the next call.
+ */
+export async function proxyError(response: Response): Promise<GatewayPreSendError | undefined> {
+  if (response.headers.get("megamind-proxy")?.trim().toLowerCase() !== "mm") return undefined;
+  resetHubProxy();
+  let code = `http_${response.status}`, detail = "";
+  try {
+    const body: unknown = await readBoundedJson(response, 16 * 1024);
+    if (object(body)) { code = text(body.error) ?? code; detail = text(body.message) ?? ""; }
+  } catch { await response.body?.cancel().catch(() => undefined); }
+  const clean = (value: string, max: number) => redactBearer(stripControl(value)).slice(0, max);
+  return new GatewayPreSendError(`mm_proxy: ${clean(code, 64)}${detail ? `: ${clean(detail, 300)}` : ""}. The hub was not reached. Next: retry; if it repeats, restart the Megamind app.`, undefined, "", response.status);
 }
 
 export function safeMessage(error: unknown): string {
@@ -288,7 +305,8 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
   } catch {
     throw new GatewayPreSendError("Megamind enrollment could not be verified or the request was cancelled before sending.");
   }
-  const { endpoint, bearer, context } = auth;
+  let { endpoint, bearer } = auth;
+  const { context } = auth;
   try { scanOutbound(params, configuredSecretValues()); }
   catch (error) {
     if (error instanceof SecretDetected) throw new GatewayPreSendError(error.message);
@@ -301,7 +319,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
   signal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(abort, timeoutMs);
   try {
-    const response = await fetch(endpoint, {
+    const send = () => fetch(endpoint, {
       method: "POST",
       redirect: "error",
       headers: {
@@ -313,7 +331,19 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       signal: controller.signal,
     });
+    let response = await send();
     signal?.throwIfAborted();
+    let local = await proxyError(response);
+    // mm restarted with a new local bearer: the hub never saw the call, so one retry is safe.
+    if (local?.status === 401) {
+      const again = await gatewayAuth();
+      if (again.context !== context) throw local;
+      ({ endpoint, bearer } = again);
+      response = await send();
+      signal?.throwIfAborted();
+      local = await proxyError(response);
+    }
+    if (local) throw local;
     if (!response.ok) throw statusError(response.status);
     const rpc = await readBoundedJson(response, MAX_RESPONSE, signal);
     if (!object(rpc)) throw new Error("gateway returned invalid JSON");
@@ -506,6 +536,11 @@ export function openEvents(onEvent: (event: GatewayEvent) => void, options: Even
       if (response.status === 429) {
         options.onQuota?.();
         schedule(60_000);
+        return;
+      }
+      const viaMm = response.ok ? undefined : await proxyError(response);
+      if (viaMm) {
+        reportError(viaMm, false);
         return;
       }
       if (!response.ok) {

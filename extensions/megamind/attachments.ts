@@ -10,7 +10,7 @@ import { lstat, mkdir, mkdtemp, open, realpath, stat, unlink } from "node:fs/pro
 import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { assertSafeUrl, gatewayAuth, object, statusError, type JsonObject } from "./gateway.ts";
+import { assertSafeUrl, gatewayAuth, object, proxyError, statusError, type JsonObject } from "./gateway.ts";
 import { normalizeInboxImage } from "./attachment-image.ts";
 import { LocalError } from "./local-error.ts";
 
@@ -125,7 +125,7 @@ export async function uploadChat(args: UploadArgs, signal?: AbortSignal): Promis
     body: form,
     signal: auth.signal,
   });
-  if (!response.ok) throw statusError(response.status);
+  if (!response.ok) throw (await proxyError(response)) ?? statusError(response.status);
   const result: unknown = await response.json();
   return object(result) ? result : {};
 }
