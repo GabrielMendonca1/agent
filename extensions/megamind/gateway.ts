@@ -220,7 +220,9 @@ async function loadAuth() {
       context = { company: id, configPath: path, endpoint: hub, credentialHash };
       observedAuth.set(scope, context);
     }
-    return { endpoint, bearer, context, eventsEndpoint: proxy ? undefined : config.eventsUrl, viaMm: proxy !== undefined };
+    // mm's proxy serves only the account this session was opened under (409 account_changed otherwise).
+    const extraHeaders: Record<string, string> = proxy && selected.enrollment ? { "Megamind-Account": selected.enrollment.account } : {};
+    return { endpoint, bearer, context, eventsEndpoint: proxy ? undefined : config.eventsUrl, viaMm: proxy !== undefined, extraHeaders };
   } catch (error) {
     observedAuth.delete(scope);
     throw error;
@@ -305,7 +307,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
   } catch {
     throw new GatewayPreSendError("Megamind enrollment could not be verified or the request was cancelled before sending.");
   }
-  let { endpoint, bearer } = auth;
+  let { endpoint, bearer, extraHeaders } = auth;
   const { context } = auth;
   try { scanOutbound(params, configuredSecretValues()); }
   catch (error) {
@@ -327,6 +329,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
         "Content-Type": "application/json",
         "MCP-Protocol-Version": PROTOCOL,
         Authorization: `Bearer ${bearer}`,
+        ...extraHeaders,
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       signal: controller.signal,
@@ -338,7 +341,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
     if (local?.status === 401) {
       const again = await gatewayAuth();
       if (again.context !== context) throw local;
-      ({ endpoint, bearer } = again);
+      ({ endpoint, bearer, extraHeaders } = again);
       response = await send();
       signal?.throwIfAborted();
       local = await proxyError(response);
@@ -522,13 +525,13 @@ export function openEvents(onEvent: (event: GatewayEvent) => void, options: Even
     controller = local;
     let stableTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const { endpoint, bearer, eventsEndpoint } = await gatewayAuth();
+      const { endpoint, bearer, eventsEndpoint, extraHeaders } = await gatewayAuth();
       const url = assertSafeUrl(eventsEndpoint ?? eventsUrl(endpoint)).toString();
       if (closed) return;
       const response = await fetch(url, {
         method: "GET",
         redirect: "error",
-        headers: { Accept: "text/event-stream", "Cache-Control": "no-store", Authorization: `Bearer ${bearer}` },
+        headers: { Accept: "text/event-stream", "Cache-Control": "no-store", Authorization: `Bearer ${bearer}`, ...extraHeaders },
         signal: local.signal,
       });
       // 429 = o dispositivo já tem conexões demais (contrato v6: 16). Nada a

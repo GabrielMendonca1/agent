@@ -13,7 +13,7 @@ const LEGACY_COMPANIES: readonly LegacyCompany[] = [
   { id: "omni", label: "Omni", app: "Omni", dir: "omni-megamind", env: "OMNI_MEGAMIND_CONFIG" },
 ];
 
-export type Enrollment = { endpoint: string; eventsUrl: string; tokenFile: string };
+export type Enrollment = { endpoint: string; eventsUrl: string; tokenFile: string; account: string };
 export type MegamindCompany = Omit<LegacyCompany, "dir" | "env"> & { configPath: string; enrollment?: Enrollment };
 
 export type MegamindProfile = {
@@ -66,7 +66,7 @@ function appCompanies(home: string): MegamindCompany[] | undefined {
             typeof config.events_url !== "string" || typeof config.token_file !== "string" || !isAbsolute(config.token_file) ||
             outsideActiveAccount(config.token_file, accounts, active.account)) continue;
         companies.push({ id: slug, label: config.name, app: `app ${config.name}`, configPath,
-          enrollment: { endpoint: config.mcp_url, eventsUrl: config.events_url, tokenFile: config.token_file } });
+          enrollment: { endpoint: config.mcp_url, eventsUrl: config.events_url, tokenFile: config.token_file, account: active.account } });
       } catch { /* A bad enrollment must not hide its siblings. */ }
     }
     return companies.sort((a, b) => a.id.localeCompare(b.id));

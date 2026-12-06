@@ -16,7 +16,7 @@ export async function buildOpsSkill(signal: AbortSignal): Promise<OpsSkill | und
   url.pathname = url.pathname.replace(/\/mcp\/?$/u, "/ops");
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
   const response = await fetch(url, { method: "GET", redirect: "error", signal: deadline,
-    headers: { Accept: "application/json", Authorization: `Bearer ${auth.bearer}` } });
+    headers: { Accept: "application/json", Authorization: `Bearer ${auth.bearer}`, ...auth.extraHeaders } });
   if (!response.ok) { await response.body?.cancel(); return; }
   const raw = await readBoundedJson(response, 256 * 1024, deadline);
   if (!object(raw) || typeof raw.manual !== "string" || !Array.isArray(raw.vms)) return;

@@ -227,6 +227,8 @@ try {
         return Response.json({ error: 'unauthenticated', message: 'stale local token' }, { status: 401, headers: { 'Megamind-Proxy': 'mm' } });
       }
       assert.equal(new Headers(init?.headers).get('Authorization'), `Bearer ${token}`);
+      // Bound to the account the session's enrollment belongs to (mm: 400 account_required / 409 account_changed otherwise).
+      assert.equal(new Headers(init?.headers).get('Megamind-Account'), account, `no account header on ${u.pathname}`);
       const hub = u.pathname.replace(/^\/hub\/lumen\//u, '/api/lumen/');
       if (hub === u.pathname) throw new Error(`outside the proxy: ${u.pathname}`);
       calls.push({ proxied: u.pathname });
@@ -248,7 +250,7 @@ try {
     assert.ok(calls.some(({ tool }) => tool === 'who'));
     assert.ok(rotated && calls.some(call => call.rejected), 'the mm 401 was not exercised');
   }
-  console.log('ok with mm hub_proxy_v1 every hub call (mcp, events, ops) goes through mm with its local bearer; the company token is never read; an mm-made 401 re-reads api.json and retries once');
+  console.log('ok with mm hub_proxy_v1 every hub call (mcp, events, ops) goes through mm with its local bearer; the company token is never read; an mm-made 401 re-reads api.json and retries once; every proxied call names its account');
   assert.ok(!existsSync(skillPath), 'generated skill is removed at shutdown');
   const pendingDir = join(root, 'audit-cache', 'pending-effect-activity-v1');
   const [slot] = readdirSync(pendingDir);

@@ -73,10 +73,10 @@ function attachmentUrl(endpoint: string, route: string, ...segments: string[]): 
   return assertSafeUrl(new URL(path, endpoint).toString());
 }
 
-async function authorized(signal?: AbortSignal): Promise<{ endpoint: string; bearer: string; signal: AbortSignal }> {
-  const { endpoint, bearer } = await gatewayAuth();
+async function authorized(signal?: AbortSignal): Promise<{ endpoint: string; bearer: string; extraHeaders: Record<string, string>; signal: AbortSignal }> {
+  const { endpoint, bearer, extraHeaders } = await gatewayAuth();
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  return { endpoint, bearer, signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
+  return { endpoint, bearer, extraHeaders, signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
 }
 
 export type UploadArgs = { session_id: string; body: string; request_id: string; files: readonly LocalFile[] }
@@ -121,7 +121,7 @@ export async function uploadChat(args: UploadArgs, signal?: AbortSignal): Promis
   const response = await fetch(attachmentUrl(auth.endpoint, ("to" in args || "v7" in args) ? "send" : "chat"), {
     method: "POST",
     redirect: "error",
-    headers: { Accept: "application/json", Authorization: `Bearer ${auth.bearer}` },
+    headers: { Accept: "application/json", Authorization: `Bearer ${auth.bearer}`, ...auth.extraHeaders },
     body: form,
     signal: auth.signal,
   });
@@ -348,7 +348,7 @@ export async function downloadFiles(message_id: string, files: { name: string; s
       let response: Response | undefined;
       for (const route of routes) {
         response = await fetch(attachmentUrl(auth.endpoint, route, message_id, "attachments", name), {
-          redirect: "error", headers: { Authorization: `Bearer ${auth.bearer}` }, signal: auth.signal,
+          redirect: "error", headers: { Authorization: `Bearer ${auth.bearer}`, ...auth.extraHeaders }, signal: auth.signal,
         });
         if (response.ok) break;
         await response.body?.cancel();

@@ -1929,7 +1929,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       const company = companyOf(megamindProfile().id);
       if (!sshTask && company) {
         // Não aguarda rede/keygen no session_start. Só /megamind espera pelo diagnóstico.
-        sshTask = provisionSsh({ company: company.id, endpoint: config.endpoint, bearer }).then((result) => {
+        sshTask = provisionSsh({ company: company.id, endpoint: config.endpoint, bearer, headers: config.extraHeaders }).then((result) => {
           if (!lifetime.aborted && result.reason && !result.silent) pi.appendEntry("megamind-ssh", { message: result.line });
           return result;
         });

@@ -12,6 +12,8 @@ type Run = (args: string[]) => Promise<string>;
 type Options = {
   company: string;
   endpoint: string;
+  /** Extra headers (mm's proxy: Megamind-Account). */
+  headers?: Record<string, string>;
   bearer: string;
   home?: string;
   machine?: string;
@@ -96,7 +98,7 @@ async function updateConfig(path: string, company: string, host: string, user: s
 }
 
 export async function provisionSsh(options: Options): Promise<SshProvisionResult> {
-  const { company, endpoint, bearer } = options;
+  const { company, endpoint, bearer, headers: extraHeaders = {} } = options;
   const home = options.home ?? homedir();
   const run = options.run ?? keygen;
   const request = options.request ?? fetch;
@@ -112,7 +114,7 @@ export async function provisionSsh(options: Options): Promise<SshProvisionResult
       const response = await request(`${base}/devices/${route}`, {
         method: publicKey === undefined ? "GET" : "PUT",
         redirect: "error",
-        headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json", ...extraHeaders },
         ...(publicKey === undefined ? {} : { body: JSON.stringify({ public_key: publicKey }) }),
         signal: AbortSignal.timeout(10_000),
       });
