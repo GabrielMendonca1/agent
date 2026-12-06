@@ -3229,7 +3229,10 @@ try {
       const handlers4 = new Map();
       extension({ on: (name, handler) => handlers4.set(name, [...(handlers4.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {} });
       for (const handler of handlers4.get('session_start')) await handler({}, ctx2);
-      const cwdProfile = profileModule.megamindProfile().id, childEnv = process.env.MEGAMIND_COMPANY;
+      const cwdProfile = profileModule.megamindProfile().id, childEnv = process.env.MEGAMIND_PARENT_COMPANY, bashEnv = process.env.MEGAMIND_COMPANY;
+      profileModule.setCwdCompany(undefined);
+      const childProfile = profileModule.megamindProfile({ ...process.env, AGENT_CHILD: '1' }).id, unrelatedProfile = profileModule.megamindProfile({ ...process.env }).id;
+      profileModule.setCwdCompany('arca');
       for (const handler of handlers4.get('session_shutdown')) await handler({ reason: 'quit' }, ctx2);
       const afterProfile = profileModule.megamindProfile().id;
       // The next session in this process starts clean (here mm maps nothing).
@@ -3239,13 +3242,16 @@ try {
       const handlers5 = new Map();
       extension({ on: (name, handler) => handlers5.set(name, [...(handlers5.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {} });
       for (const handler of handlers5.get('session_start')) await handler({}, ctx2);
-      const nextProfile = profileModule.megamindProfile().id, nextEnv = process.env.MEGAMIND_COMPANY;
+      const nextProfile = profileModule.megamindProfile().id, nextEnv = process.env.MEGAMIND_PARENT_COMPANY;
       for (const handler of handlers5.get('session_shutdown')) await handler({ reason: 'quit' }, ctx2);
       globalThis.fetch = mmOpenBefore;
       if (arcaConfigBefore !== undefined) process.env.ARCA_MEGAMIND_CONFIG = arcaConfigBefore;
       ok('a pane without MEGAMIND_CONFIG takes the company mm mapped its cwd to; children inherit it; it lasts through shutdown, not into the next session', () => {
         assert.equal(cwdProfile, 'arca');
         assert.equal(childEnv, 'arca');
+        assert.equal(bashEnv, undefined, 'MEGAMIND_COMPANY stays the App/user override');
+        assert.equal(childProfile, 'arca', 'a subagent child takes the parent company');
+        assert.equal(unrelatedProfile, 'personal', 'an unrelated agent started from bash resolves its own cwd');
         assert.equal(afterProfile, 'arca', 'the hub teardown still has its company');
         assert.equal(nextProfile, 'personal');
         assert.equal(nextEnv, undefined);

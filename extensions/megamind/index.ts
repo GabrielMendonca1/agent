@@ -292,7 +292,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   const mmSession = new MmSession();
   let mmSessionId: string | undefined;
   let mmOpening: Promise<unknown> | undefined;
-  // MEGAMIND_COMPANY this process exported from mm's cwd map, so children inherit
+  // MEGAMIND_PARENT_COMPANY this process exported from mm's cwd map, so children inherit
   // it. Kept on globalThis: after /reload a fresh instance must still know it owns the value.
   const OWNED_COMPANY = Symbol.for("agent.megamind.cwdCompanyEnv");
   const owned = globalThis as Record<symbol, string | undefined>;
@@ -1722,7 +1722,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // A previous session's mapping never names this one's company. It is kept
     // through shutdown, so the hub teardown (bye, summary) still has its auth.
     setCwdCompany(undefined);
-    if (owned[OWNED_COMPANY] && process.env.MEGAMIND_COMPANY === owned[OWNED_COMPANY]) delete process.env.MEGAMIND_COMPANY;
+    if (owned[OWNED_COMPANY] && process.env.MEGAMIND_PARENT_COMPANY === owned[OWNED_COMPANY]) delete process.env.MEGAMIND_PARENT_COMPANY;
     owned[OWNED_COMPANY] = undefined;
     mmOpening = (async () => {
       // mm reads the pid's birth itself; its open request takes no pid_birth.
@@ -1731,13 +1731,15 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       await mmSession.open({ session_id: id, cwd: ctx.cwd, pid: process.pid, ...(label ? { label } : {}),
         ...(origin ? { origin_session_id: origin } : {}), ...(command ? { open_command_id: command } : {}) }, AbortSignal.timeout(3000));
       // The App no longer names the company with MEGAMIND_CONFIG: mm's cwd map does.
-      // Children (subagents) skip mm and inherit only the env: hand it to them.
+      // Subagent children skip mm and inherit only the env: hand it to them under a
+      // name only children read, so an unrelated `agent` started from bash still
+      // resolves its own cwd.
       setCwdCompany(mmSession.company);
       const mapped = cwdCompanyOf();
       // Only a company this account is enrolled in (otherwise the pane stays Personal).
       if (mapped && !process.env.MEGAMIND_COMPANY && !process.env.MEGAMIND_CONFIG && !process.env.ARCA_MEGAMIND_CONFIG
         && megamindProfile().id === mapped) {
-        process.env.MEGAMIND_COMPANY = mapped;
+        process.env.MEGAMIND_PARENT_COMPANY = mapped;
         owned[OWNED_COMPANY] = mapped;
       }
     })().catch(() => undefined);

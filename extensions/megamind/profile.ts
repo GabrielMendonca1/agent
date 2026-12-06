@@ -178,7 +178,10 @@ export function megamindProfile(env = process.env, home = homedir()): MegamindPr
   }
   if (app !== undefined) {
     if (!path) {
-      const mapped = cwdCompany ? app.find(company => company.id === cwdCompany) : undefined;
+      // A subagent child skips mm: it takes the company its parent's cwd mapped to.
+      const child = (env.AGENT_CHILD ?? env.AGENT_JUICE_CHILD) === "1";
+      const fromCwd = cwdCompany ?? (child ? env.MEGAMIND_PARENT_COMPANY?.trim() : undefined);
+      const mapped = fromCwd ? app.find(company => company.id === fromCwd) : undefined;
       return mapped ? toProfile(mapped) : PERSONAL;
     }
     const selected = app.find(company => company.id === raw || company.configPath === path);
