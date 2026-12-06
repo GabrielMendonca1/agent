@@ -3224,6 +3224,8 @@ try {
       // and children inherit it through MEGAMIND_COMPANY until the session ends.
       delete process.env.MEGAMIND_CONFIG;
       const arcaConfigBefore = process.env.ARCA_MEGAMIND_CONFIG;
+      // An Agent started from another pane's bash inherits a value it must not keep.
+      process.env.MEGAMIND_PARENT_COMPANY = 'omni';
       delete process.env.ARCA_MEGAMIND_CONFIG;
       const profileModule = await jiti.import(join(repo, 'extensions/megamind/profile.ts'));
       const handlers4 = new Map();

@@ -292,10 +292,6 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   const mmSession = new MmSession();
   let mmSessionId: string | undefined;
   let mmOpening: Promise<unknown> | undefined;
-  // MEGAMIND_PARENT_COMPANY this process exported from mm's cwd map, so children inherit
-  // it. Kept on globalThis: after /reload a fresh instance must still know it owns the value.
-  const OWNED_COMPANY = Symbol.for("agent.megamind.cwdCompanyEnv");
-  const owned = globalThis as Record<symbol, string | undefined>;
   let mmBeat: ReturnType<typeof setInterval> | undefined;
   let mmContext: ExtensionContext | undefined;
   const localSession = () => mmSession.has("local_messages_v1") ? mmSessionId : undefined;
@@ -1722,8 +1718,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // A previous session's mapping never names this one's company. It is kept
     // through shutdown, so the hub teardown (bye, summary) still has its auth.
     setCwdCompany(undefined);
-    if (owned[OWNED_COMPANY] && process.env.MEGAMIND_PARENT_COMPANY === owned[OWNED_COMPANY]) delete process.env.MEGAMIND_PARENT_COMPANY;
-    owned[OWNED_COMPANY] = undefined;
+    // Only subagent children read it; a top-level session (this one, or an Agent
+    // started from another pane's bash) never keeps an inherited or stale value.
+    delete process.env.MEGAMIND_PARENT_COMPANY;
     mmOpening = (async () => {
       // mm reads the pid's birth itself; its open request takes no pid_birth.
       // The session name labels it for the other clients; without one mm says "<harness> · <project or folder>".
@@ -1740,7 +1737,6 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       if (mapped && !process.env.MEGAMIND_COMPANY && !process.env.MEGAMIND_CONFIG && !process.env.ARCA_MEGAMIND_CONFIG
         && megamindProfile().id === mapped) {
         process.env.MEGAMIND_PARENT_COMPANY = mapped;
-        owned[OWNED_COMPANY] = mapped;
       }
     })().catch(() => undefined);
     await mmOpening;
