@@ -1827,6 +1827,11 @@ try {
                   await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: `layout-${answer}`, isError: false, input: { question: 'Plano?' }, details: { source: 'terminal', answer } }, ctx);
                   layoutAnswers.push(await run('onboard', { action: 'apply', plan_id: 'unshown', layout: { arca: layout } }));
                 }
+                // The latest answer decides: keep after an earlier organize withdraws the move.
+                await turn('Organize meus projetos.');
+                for (const answer of ['Sim, aplicar e organizar', 'keep']) await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: `later-${answer}`, isError: false, input: { question: 'Plano?' }, details: { source: 'terminal', answer } }, ctx);
+                const withdrawn = await run('onboard', { action: 'apply', plan_id: 'unshown', layout: { arca: 'organize' } });
+                ok('a later keep withdraws an earlier organize approval', () => assert.match(withdrawn, /^approval_required: the user has not chosen organize/));
                 ok('onboarding organize needs the user to have chosen organize; keep, apply or a bare yes never authorize moving folders', () => {
                   layoutAnswers.slice(0, 3).forEach(result => assert.match(result, /^approval_required: the user has not chosen organize/));
                   layoutAnswers.slice(3).forEach(result => assert.match(result, /^not_found: this session has not shown that plan/));
@@ -3461,6 +3466,10 @@ try {
       assert.equal(grantsConsent('Sim, aprovo omni-west', 'omni-west'), true);
       assert.equal(grantsConsent('Yes, send to Arca only; exclude Omni', 'arca'), false);
       assert.equal(grantsConsent('Sim, aprovo omni', 'omni-west'), false);
+      // A yes that orders a refusal is not consent; a slug that contains a reservation word still is a company.
+      for (const said of ['Yes, block all sends to Omni', 'Sim, bloqueie o envio para omni', 'Yes, deny to omni', 'Sim, recuso para omni']) assert.equal(grantsConsent(said, 'omni'), false, said);
+      assert.equal(grantsConsent('Yes, send to no-code', 'no-code'), true);
+      assert.equal(grantsConsent('Yes, do not send to no-code', 'no-code'), false);
     });
     const { scanOutbound } = await jiti.import(join(repo, 'extensions/megamind/egress.ts'));
     const { redactLinks } = await jiti.import(join(repo, 'extensions/megamind/messaging.ts'));

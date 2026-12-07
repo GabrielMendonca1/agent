@@ -1685,8 +1685,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // needs the user's own yes in this turn (typed, or an ask_user answer here).
     registerOnboardTool(pi, {
       origin: () => ({ kind: origin.kind === "owner" ? "local_user" : origin.kind }),
-      userApproved: ({ organize }) => [...(locallyPrompted ? humanInputs.flatMap(part => part.type === "text" && grantsConsent(part.text) ? [part.text] : []) : []),
-        ...terminalAnswers.filter(answer => grantsConsent(answer) || planChoice(answer))].some(said => !organize || choosesOrganize(said)),
+      // The user's latest word decides: once ask_user was answered here, only the
+      // last answer counts (a keep after "sim, organizar" withdraws organize).
+      userApproved: ({ organize }) => (terminalAnswers.length
+        ? terminalAnswers.slice(-1).filter(answer => grantsConsent(answer) || planChoice(answer))
+        : locallyPrompted ? humanInputs.flatMap(part => part.type === "text" && grantsConsent(part.text) ? [part.text] : []) : [])
+        .some(said => !organize || choosesOrganize(said)),
       company: () => { const id = megamindProfile().id; return isCompanySlug(id) ? id : undefined; },
     });
   }
