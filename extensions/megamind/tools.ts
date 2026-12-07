@@ -455,11 +455,12 @@ export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {
             if (route && wire.reply_to && (!sender?.presence || typeof wire.reply_to !== "string"
               || !(sender.sent.has(wire.reply_to) || (turn.kind === "local_user" && !route.crossFrom)))) return toolError("not_found");
             if (!session_id) return toolError(noPresence);
+            // The body-free record is written before the send: a send that cannot be logged does not leave.
+            if (route) await auditCrossCompany(route, text(wire.to) ?? "", Buffer.byteLength(JSON.stringify(wire.body ?? wire.parts ?? "")));
             const posted = await bound(() => sendV7(session_id, wire, { company: auth?.company ?? profile.id,
               origin: turn, prompts: deps.userPrompt?.() ?? [], repo: route ? undefined : deps.repoKey?.(), cwd,
               cross: !!route?.crossFrom, filenameRunes: has("filename_runes") }, signal));
             if (!posted) return toolError("invalid_request");
-            if (route) await auditCrossCompany(route, text(wire.to) ?? "", Buffer.byteLength(JSON.stringify(wire.body ?? wire.parts ?? "")));
             if (sender) companies?.track(sender, text(resultRecord(posted.message)?.id) ?? text(posted.id));
             return toolResult(sender && !sender.presence ? { ...posted, notice: NO_REPLIES } : posted);
           }

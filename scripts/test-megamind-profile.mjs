@@ -285,6 +285,9 @@ try {
 		// P4: the company list is cached (it runs on every RPC) but stays a security boundary.
 		const { enrolledCompanies, resetCompaniesCache } = await load("profile");
 		const listed = (env = {}) => enrolledCompanies(env, mm).map(company => company.id);
+		// Past the burst window (50 ms), in which only active.json is checked again.
+		const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60);
+		const settled = (env = {}) => { wait(); return listed(env); };
 		const fresh = (env = {}) => { resetCompaniesCache(); return enrolledCompanies(env, mm); };
 		const activePath = join(mm, ".config", "megamind", "active.json");
 		test("P4 the cached company list equals a fresh read", () => {
@@ -293,25 +296,25 @@ try {
 			assert.deepEqual(fresh(), cached);
 			assert.deepEqual(cached.map(company => company.id), ["lumen", "omni"]);
 		});
-		test("P4 the cache notices a company file added, rewritten or removed at once", () => {
-			listed();
+		test("P4 the cache notices a company file added, rewritten or removed within the burst window", () => {
+			settled();
 			enroll("nova", "Nova");
-			assert.deepEqual(listed(), ["lumen", "nova", "omni"]);
+			assert.deepEqual(settled(), ["lumen", "nova", "omni"]);
 			enroll("nova", "Nova Renamed");
-			assert.equal(enrolledCompanies({}, mm).find(company => company.id === "nova").label, "Nova Renamed");
+			assert.equal((wait(), enrolledCompanies({}, mm)).find(company => company.id === "nova").label, "Nova Renamed");
 			// Rewritten to a token outside the active account: fail closed at once.
 			writeFileSync(join(companiesDir, "nova.json"), JSON.stringify({ slug: "nova", name: "Nova", account,
 				mcp_url: "https://nova.example/api/nova/mcp", events_url: "https://nova.example/api/nova/events",
 				token_file: join(mm, ".config", "megamind", "accounts", "acc_bbbbbbbbbbbbbbbbbbbb", "nova.token") }));
-			assert.deepEqual(listed(), ["lumen", "omni"]);
+			assert.deepEqual(settled(), ["lumen", "omni"]);
 			rmSync(join(companiesDir, "nova.json"));
-			assert.deepEqual(listed(), ["lumen", "omni"]);
+			assert.deepEqual(settled(), ["lumen", "omni"]);
 			enroll("nova", "Nova");
-			assert.deepEqual(listed(), ["lumen", "nova", "omni"]);
+			assert.deepEqual(settled(), ["lumen", "nova", "omni"]);
 			rmSync(join(companiesDir, "nova.json"));
-			assert.deepEqual(listed(), ["lumen", "omni"]);
+			assert.deepEqual(settled(), ["lumen", "omni"]);
 		});
-		test("P4 a cached enrollment whose token path now resolves into another account is dropped at once", () => {
+		test("P4 a cached enrollment whose token path now resolves into another account is dropped within the burst window", () => {
 			const accounts = join(mm, ".config", "megamind", "accounts");
 			const mine = join(accounts, account, "real-keys"), foreign = join(accounts, "acc_dddddddddddddddddddd", "real-keys");
 			for (const dir of [mine, foreign]) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "nova.token"), "t"); }
@@ -322,19 +325,19 @@ try {
 			writeFileSync(join(companiesDir, "nova.json"), JSON.stringify({ slug: "nova", name: "Nova", account,
 				mcp_url: "https://nova.example/api/nova/mcp", events_url: "https://nova.example/api/nova/events", token_file: join(link, "nova.token") }));
 			try {
-				assert.deepEqual(listed(), ["lumen", "nova", "omni"]);
-				assert.deepEqual(listed(), ["lumen", "nova", "omni"], "a cache hit");
+				assert.deepEqual(settled(), ["lumen", "nova", "omni"]);
+				assert.deepEqual(settled(), ["lumen", "nova", "omni"], "a cache hit");
 				// Only the directory link moves: the config, the companies dir and active.json are unchanged.
 				unlinkSync(link);
 				symlinkSync(foreign, link);
-				assert.deepEqual(listed(), ["lumen", "omni"], "the hit is revalidated before any credential is handed out");
+				assert.deepEqual(settled(), ["lumen", "omni"], "the hit is revalidated before any credential is handed out");
 			} finally {
 				rmSync(join(companiesDir, "nova.json"), { force: true });
 				rmSync(join(accounts, account, "vault"), { recursive: true, force: true });
 				rmSync(mine, { recursive: true, force: true });
 				rmSync(join(accounts, "acc_dddddddddddddddddddd"), { recursive: true, force: true });
 			}
-			assert.deepEqual(listed(), ["lumen", "omni"]);
+			assert.deepEqual(settled(), ["lumen", "omni"]);
 		});
 		test("P4 the cache notices sign-out, Personal, an account switch and a missing or odd active.json at once", () => {
 			const other = "acc_cccccccccccccccccccc";

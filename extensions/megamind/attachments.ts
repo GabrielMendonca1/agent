@@ -1,5 +1,5 @@
 import { scanAttachment, scanOutbound } from "./egress.ts";
-import { configuredSecretValues } from "./gateway.ts";
+import { currentSecretValues } from "./gateway.ts";
 import { secretStore } from "./trust.ts";
 // Arquivos no chat do Megamind: o agente manda arquivos locais e baixa os que
 // recebe. MCP não carrega bytes, então o envio é o multipart de
@@ -87,7 +87,7 @@ export async function uploadChat(args: UploadArgs, signal?: AbortSignal): Promis
   const auth = await authorized(signal);
   const form = new FormData();
   const { files: _outgoingFiles, ...metadata } = args;
-  const secrets = configuredSecretValues();
+  const secrets = await currentSecretValues();
   scanOutbound(metadata, secrets);
   if ("to" in args || "v7" in args) {
     const { files: _files, ...payload } = args;

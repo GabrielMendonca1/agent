@@ -33,7 +33,9 @@ export async function readMmApi(env: NodeJS.ProcessEnv = process.env): Promise<M
   if (apiCache?.file === file && apiCache.key === version) return apiCache.value;
   if (apiReading?.file !== file || apiReading.key !== version) {
     const reading: { file: string; key: string; pending: Promise<MmApi | undefined> } = { file, key: version, pending: parseMmApi(file).then(value => {
-      if (value && apiReading === reading) apiCache = { file, key: version, value };
+      // The cache entry and the observed bearer are published together, by the
+      // read of the current version only: a superseded read never restores an old bearer.
+      if (value && apiReading === reading) { apiCache = { file, key: version, value }; observeSecret(`mm:${file}`, value.token); }
       return value;
     }).finally(() => { if (apiReading === reading) apiReading = undefined; }) };
     apiReading = reading;
@@ -49,8 +51,6 @@ async function parseMmApi(file: string): Promise<MmApi | undefined> {
   const { url, token } = raw as Record<string, unknown>;
   // The local API only listens on loopback; anything else is not mm's.
   if (typeof url !== "string" || typeof token !== "string" || !token || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(url)) return undefined;
-  // Every mm call reads its bearer here: from now on no outbound text may carry it.
-  observeSecret(`mm:${file}`, token);
   return { url, token };
 }
 

@@ -34,7 +34,7 @@ export function grantsConsent(value: string, company?: string): boolean {
   const prose = slug ? said.replace(new RegExp(`(?<![\\p{L}\\p{N}_-])${slug}(?![\\p{L}\\p{N}_-])`, "giu"), "§") : said;
   if (!CONSENT.test(said) || /[?¿？;；\r\n]|[.!。！]\s*\p{L}/u.test(said) || RESERVATION.test(prose)) return false;
   if (company === undefined) return true;
-  return new RegExp(`(?:(?<![\\p{L}\\p{N}_])(?:to|into|para|pra|pro|approve|allow|confirm|aprovo|autorizo|permito|confirmo|na|em|in|with|com)[\\s:]+|(?:→|->|=>)\\s*)(?:(?:a|o|the|empresa|company)\\s+)*${slug}(?![\\p{L}\\p{N}_-])`, "iu").test(said);
+  return new RegExp(`(?:(?<![\\p{L}\\p{N}_])(?:to|into|para|pra|pro|approve|allow|confirm|aprovo|autorizo|permito|confirmo|na|em|in)[\\s:]+|(?:→|->|=>)\\s*)(?:(?:a|o|the|empresa|company)\\s+)*${slug}(?![\\p{L}\\p{N}_-])`, "iu").test(said);
 }
 export type CompanyRoute = { company: MegamindCompanyId; crossFrom?: MegamindCompanyId };
 

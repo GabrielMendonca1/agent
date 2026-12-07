@@ -60,8 +60,13 @@ function activeAccount(root: string): string | undefined {
 // again on every hit: a token_file that left the active account voids the hit, so
 // no credential outside it is ever handed out. A hit also expires after
 // COMPANIES_TTL_MS. A miss runs the full fail-closed check below.
+// One RPC asks several times in a row: within COMPANIES_BURST_MS of a full
+// check only active.json is lstat'ed again. Sign-out and an account switch (the
+// account boundary) are still seen at once; a company file or token path changed
+// under the same account is seen at most COMPANIES_BURST_MS later.
 const COMPANIES_TTL_MS = 1000;
-let companiesCache: { root: string; at: number; read: Map<string, string>; value: MegamindCompany[] } | undefined;
+const COMPANIES_BURST_MS = 50;
+let companiesCache: { root: string; at: number; checkedAt: number; read: Map<string, string>; value: MegamindCompany[] } | undefined;
 const statKey = (info: BigIntStats) => `${info.mode}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
 /** lstat a path and record the version that is about to be read. */
 function lstatRead(path: string, read: Map<string, string>): BigIntStats {
@@ -94,10 +99,13 @@ function appCompanies(home: string, env: NodeJS.ProcessEnv = process.env): Megam
     return record(error) && error.code === "ENOENT" ? undefined : [];
   }
   const cached = companiesCache;
-  if (cached?.root === root && Date.now() - cached.at < COMPANIES_TTL_MS && cached.read.get(marker) === read.get(marker)
-      && unchanged(cached.read, marker) && tokensInside(cached.value, join(root, "accounts"))) return cached.value.slice();
+  const now = Date.now();
+  if (cached?.root === root && now - cached.at < COMPANIES_TTL_MS && cached.read.get(marker) === read.get(marker)) {
+    if (now - cached.checkedAt < COMPANIES_BURST_MS) return cached.value.slice();
+    if (unchanged(cached.read, marker) && tokensInside(cached.value, join(root, "accounts"))) { cached.checkedAt = now; return cached.value.slice(); }
+  }
   const value = enrolledInActiveAccount(root, marker, markerInfo, read);
-  companiesCache = { root, at: Date.now(), read, value };
+  companiesCache = { root, at: now, checkedAt: now, read, value };
   return value.slice();
 }
 

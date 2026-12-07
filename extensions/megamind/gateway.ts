@@ -178,6 +178,11 @@ const observedSecrets = new Map<string | undefined, string>();
 export function configuredSecretValues(): string[] {
   return [...observedSecrets.values(), ...observedSecretValues(), ...Object.entries(process.env).flatMap(([key, value]) => /(?:TOKEN|API_KEY|PASSWORD|SECRET|PRIVATE_KEY)$/iu.test(key) && value ? [value] : [])];
 }
+/** The same values plus mm's bearer as api.json has it now (a rotation since the last read is known), whatever the transport. */
+export async function currentSecretValues(): Promise<string[]> {
+  const mm = await readMmApi();
+  return [...configuredSecretValues(), ...(mm ? [mm.token] : [])];
+}
 const observedAuth = new Map<string | undefined, AuthContext>();
 const companyScope = new AsyncLocalStorage<MegamindCompanyId>();
 export const gatewayScope = () => companyScope.getStore();
@@ -311,9 +316,8 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
   }
   let { endpoint, bearer, extraHeaders } = auth;
   const { context } = auth;
-  // mm may have rotated its bearer since the last read: record the current one before the scan.
-  await readMmApi();
-  try { scanOutbound(params, configuredSecretValues()); }
+  // mm may have rotated its bearer since the last read: the scan takes the current one.
+  try { scanOutbound(params, await currentSecretValues()); }
   catch (error) {
     if (error instanceof SecretDetected) throw new GatewayPreSendError(error.message);
     throw error;
@@ -346,7 +350,7 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
       const again = await gatewayAuth();
       if (again.context !== context) throw local;
       // The refresh may have read a bearer the first scan did not know: scan again before the retry.
-      try { scanOutbound(params, configuredSecretValues()); }
+      try { scanOutbound(params, await currentSecretValues()); }
       catch (error) {
         if (error instanceof SecretDetected) throw new GatewayPreSendError(error.message);
         throw error;

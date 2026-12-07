@@ -3489,6 +3489,8 @@ try {
       // A yes that orders a refusal is not consent; a slug that contains a reservation word still is a company.
       for (const said of ['Yes, block all sends to Omni', 'Sim, bloqueie o envio para omni', 'Yes, deny to omni', 'Sim, recuso para omni']) assert.equal(grantsConsent(said, 'omni'), false, said);
       assert.equal(grantsConsent('Yes, send to no-code', 'no-code'), true);
+      // A company named as a collaborator is not the destination.
+      for (const said of ['Yes, send to arca with omni', 'Sim, envie para arca com omni']) assert.equal(grantsConsent(said, 'omni'), false, said);
       assert.equal(grantsConsent('Yes, do not send to no-code', 'no-code'), false);
     });
     const { scanOutbound } = await jiti.import(join(repo, 'extensions/megamind/egress.ts'));
