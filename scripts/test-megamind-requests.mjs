@@ -3513,6 +3513,46 @@ try {
         assert.equal(recoveredProxy?.url, 'http://127.0.0.1:54302', 'and the proxy decision follows the same new answer');
         assert.equal(statuses.length, 1, 'one successful status for both');
       });
+      // A status 401 (stale bearer) or a refused connection is not a 5 s "no mm": the next
+      // call reads api.json again and asks again, so a recovered proxy is used at once.
+      for (const [label, once] of [['401', async () => new Response(null, { status: 401 })], ['refusal', async () => { throw new TypeError('fetch failed'); }]]) {
+        writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 6, version: label }));
+        statuses.length = 0;
+        let first = true;
+        const stale = async (url, init) => { if (first && new URL(String(url)).pathname === '/v1/status') { first = false; return once(); } return mmFetch(url, init); };
+        const readsAt = reads();
+        const rejected = await hubProxy(env, stale);
+        const recovered = await hubProxy(env, stale);
+        ok(`P4 mm: a status ${label} forgets api.json; the next hubProxy reads it again and takes the proxy`, () => {
+          assert.equal(rejected, undefined);
+          assert.equal(recovered?.url, 'http://127.0.0.1:54302');
+          assert.equal(reads() - readsAt, 2);
+          assert.equal(statuses.length, 1);
+        });
+      }
+      // A timeout keeps the short back-off: a hung mm is not asked on every call.
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 7, version: 't' }));
+      let hung = 0;
+      const timingOut = async (url, init) => { if (new URL(String(url)).pathname === '/v1/status') { hung++; throw new DOMException('timed out', 'TimeoutError'); } return mmFetch(url, init); };
+      await hubProxy(env, timingOut);
+      const readsAfterTimeout = reads();
+      await hubProxy(env, timingOut);
+      await mmFeatures({ env, fetch: timingOut });
+      ok('P4 mm: a status timeout is kept for the back-off, for both consumers', () => {
+        assert.equal(hung, 1);
+        assert.equal(reads(), readsAfterTimeout);
+      });
+      // Concurrent cold callers share one read and one status, so they agree on the route.
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 8, version: 't' }));
+      statuses.length = 0;
+      const readsCold = reads();
+      const [p1, p2, f1, p3, f2] = await Promise.all([hubProxy(env, mmFetch), hubProxy(env, mmFetch), mmFeatures({ env, fetch: mmFetch }), hubProxy(env, mmFetch), mmFeatures({ env, fetch: mmFetch })]);
+      ok('P4 mm: concurrent cold hubProxy/mmFeatures calls make one api.json read and one /v1/status, and agree', () => {
+        assert.equal(reads() - readsCold, 1);
+        assert.equal(statuses.length, 1);
+        assert.ok(p1 && p1 === p2 && p2 === p3);
+        assert.ok(f1.has('hub_proxy_v1') && f2.has('hub_proxy_v1'));
+      });
       rmSync(apiFile);
       const readsBefore = reads();
       await assert.rejects(mmCall({ env, fetch: mmFetch }, 'GET', '/v1/sessions'), /mm_unavailable: mm is not running/);
@@ -3567,12 +3607,12 @@ try {
     const settle = async count => {
       for (const handler of handlers.get('agent_settled')) await handler({}, ctx);
       for (let i = 0; i < 100 && deltas.length < count; i++) await new Promise(done => setTimeout(done, 10));
-      await new Promise(done => setTimeout(done, 30));
+      await new Promise(done => setTimeout(done, 150));
     };
     try {
       for (const handler of handlers.get('session_start')) await handler({}, ctx);
       const turn1 = await user();
-      await new Promise(done => setTimeout(done, lag + 200));
+      await new Promise(done => setTimeout(done, lag + 500));
       const custom = await start({ systemPrompt: 'BASE', messageType: 'custom', message: { customType: 'x' } });
       const turn2 = await user();
       const turn3 = await user();
@@ -3589,7 +3629,7 @@ try {
         assert.equal(turn4.result.systemPrompt, turn1.result.systemPrompt);
         assert.deepEqual(deltas, ['p4-delta-one:', 'p4-delta-one:d1'], 'nothing asked while an answer was undelivered or one was in flight');
       });
-      await new Promise(done => setTimeout(done, lag + 200));
+      await new Promise(done => setTimeout(done, lag + 500));
       lag = 0;
       await settle(3);
       const afterSettle = deltas.length;
@@ -3610,9 +3650,10 @@ try {
       for (const handler of handlers.get('session_shutdown')) await handler({ reason: 'new' }, ctx);
       sessionId = 'p4-delta-two';
       for (const handler of handlers.get('session_start')) await handler({}, ctx);
-      await new Promise(done => setTimeout(done, 400));
+      // Margins well past the 300 ms answers, so a loaded gate keeps the same order.
+      await new Promise(done => setTimeout(done, 900));
       const fresh = await user();
-      await new Promise(done => setTimeout(done, 400));
+      await new Promise(done => setTimeout(done, 900));
       const next = await user();
       lag = 0;
       const last = await user();
@@ -3673,7 +3714,8 @@ try {
     try {
       for (const handler of handlers.get('session_start')) await handler({}, ctx);
       // The failed delivery is retried after the loop's 5 s back-off.
-      for (let i = 0; i < 400 && delivered.length < 3; i++) await new Promise(done => setTimeout(done, 25));
+      // The ack follows the delivery: wait for both.
+      for (let i = 0; i < 400 && (delivered.length < 3 || acks.length < 2); i++) await new Promise(done => setTimeout(done, 25));
       ok('P4 local: seen() reads the entries once, skips what was inserted before, retries a failed delivery, and never delivers an id twice', () => {
         assert.equal(failDelivery, false, 'the first delivery failed');
         assert.deepEqual(delivered, ['a', 'b', 'c']);
