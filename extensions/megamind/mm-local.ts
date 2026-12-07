@@ -3,7 +3,7 @@
 // (§9 V1): features in /v1/status, the session registry (§1) and the two-layer
 // context (§2). Every part is used only when mm announces its feature, so an
 // older mm leaves the Agent exactly as it was.
-import { readMmApi } from "./hub-proxy.ts";
+import { forgetMmApi, mmStatusFeatures, readMmApi } from "./hub-proxy.ts";
 import { object, text } from "./gateway.ts";
 import { safeInline } from "./messaging.ts";
 
@@ -29,8 +29,12 @@ export async function mmCall(deps: MmDeps, method: "GET" | "POST" | "PUT" | "DEL
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   } catch (error) {
     if (signal?.aborted) throw error;
+    // A refused or dead connection: mm may have restarted on another port.
+    forgetMmApi();
     throw new MmUnavailableError("mm_unavailable: mm did not answer. Next: open the Megamind app (or run mm), then retry.");
   }
+  // mm rejected the bearer: a restarted mm wrote a new one; the next call re-reads api.json.
+  if (response.status === 401) forgetMmApi();
   if (response.status === 204) return undefined;
   const payload: unknown = await response.json().catch(() => undefined);
   if (response.ok) return payload;
@@ -43,9 +47,9 @@ export async function mmCall(deps: MmDeps, method: "GET" | "POST" | "PUT" | "DEL
 /** Features mm announces in /v1/status (empty when mm is absent or older). */
 export async function mmFeatures(deps: MmDeps, signal?: AbortSignal): Promise<Set<string>> {
   try {
-    const status = await mmCall(deps, "GET", "/v1/status", undefined, signal ?? AbortSignal.timeout(3000));
-    const features = object(status) && Array.isArray(status.features) ? status.features : [];
-    return new Set(features.filter((value): value is string => typeof value === "string"));
+    // The same answer the hub proxy check uses (one /v1/status per mm and 30 s).
+    const api = await readMmApi(deps.env);
+    return api ? new Set(await mmStatusFeatures(api, deps.fetch ?? fetch, signal)) : new Set();
   } catch { return new Set(); }
 }
 

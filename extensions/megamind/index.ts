@@ -7,7 +7,8 @@ import { EffectAudit } from "./effect-audit.ts";
 import { buildOpsSkill, type OpsSkill } from "./ops-skill.ts";
 import { CompanyRouting } from "./company-routing.ts";
 import { registerOnboardTool } from "./onboard.ts";
-import { MmSession } from "./mm-local.ts";
+import { DELTA_MAX_CHARS, MmSession } from "./mm-local.ts";
+import { cachedToolCapabilities, rememberToolCapabilities } from "./tool-freeze.ts";
 import { LOCAL_MESSAGE_TYPE, LocalPresence, formatLocalItem, registerLocalTool, type LocalItem } from "./local.ts";
 
 const MM_CONTEXT_TYPE = "megamind-context";
@@ -110,6 +111,13 @@ const HEARTBEAT_MS = 60_000;
 // Legacy hello requires a nonempty project_id; inbox reads themselves are session-scoped.
 const UNSCOPED_PROJECT = "unscoped";
 const IDLE_LIMIT_MS = 15 * 60_000;
+/** First turn of a session with no cached hub capabilities: how long it waits for the hub's tools. */
+const TOOLS_WAIT_MS = 1000;
+/** How long a user turn waits for mm's Layer 2; a later answer rides the next user turn. */
+const DELTA_WAIT_MS = 50;
+/** How long the first turn waits for mm's Layer 1 when the session open did not bring it. */
+const LAYER1_WAIT_MS = 1500;
+const pause = (ms: number) => new Promise<void>(done => { setTimeout(done, ms).unref?.(); });
 /**
  * Enquanto o Pi estiver aberto, a presença continua existindo: ociosa, ela se
  * renova a cada 5 min com `idle: true`, e o servidor a mostra como parada em vez
@@ -289,11 +297,37 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let terminalAnswers: { asked: string; answer: string }[] = [];
   /** The <megamind_harness> block, fixed at the first turn of the session. */
   let harnessBlock: string | undefined;
+  // §9.2: the tools declared to the model are part of the prompt cache key. They
+  // are aligned at session start from the hub's cached capabilities (or from the
+  // hub itself within TOOLS_WAIT_MS of the first turn) and frozen by the first
+  // turn; a later hub answer only updates the cache, for the next session.
+  let toolsFrozen = false;
+  let toolsPending: Promise<void> | undefined;
+  function alignHubTools(features: ReadonlySet<string> | undefined, surfaceV8: boolean, auth?: AuthContext): void {
+    if (!features) return;
+    if (auth) rememberToolCapabilities(auth, features, surfaceV8);
+    if (!toolsFrozen) alignMegamindTools(pi, features, surfaceV8);
+  }
+  pi.on("before_provider_request", () => { toolsFrozen = true; });
   const mmSession = new MmSession();
   let mmSessionId: string | undefined;
   let mmOpening: Promise<unknown> | undefined;
   let mmBeat: ReturnType<typeof setInterval> | undefined;
   let mmContext: ExtensionContext | undefined;
+  // Layer 2 answers that came after their turn had left. mm's hash already moved
+  // past them, so they are kept, in order, and delivered once with the next user turn.
+  let deltaLate: string[] = [];
+  let deltaAsking: Promise<void> | undefined;
+  /** One Layer 2 request at a time (each asks since the previous answer's hash). */
+  function fetchDelta(id: string): Promise<void> {
+    deltaAsking ??= mmSession.delta(id).then(text => { if (text && mmSessionId === id) deltaLate.push(text); }, () => undefined)
+      .finally(() => { deltaAsking = undefined; });
+    return deltaAsking;
+  }
+  function takeDelta(): string | undefined {
+    const joined = deltaLate.splice(0).join("\n");
+    return joined.length > DELTA_MAX_CHARS ? `…${joined.slice(1 - DELTA_MAX_CHARS)}` : joined || undefined;
+  }
   const localSession = () => mmSession.has("local_messages_v1") ? mmSessionId : undefined;
   let local: LocalPresence | undefined;
   // The only local channel: registered up front so the tool set never changes mid-session.
@@ -615,6 +649,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     humanInputs = [];
     terminalAnswers = [];
     harnessBlock = undefined;
+    toolsFrozen = false;
+    toolsPending = undefined;
     nextUserInput = false;
     locallyPrompted = false;
     deliveryOrigins.clear();
@@ -1199,7 +1235,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
             throw new GatewayCallError("Megamind enrollment changed. Retry the request.");
           }
           v7Inbox = engine.features?.has("inbox_eligible_only") === true;
-          alignMegamindTools(pi, engine.features, engine.surfaceV8 === true);
+          alignHubTools(engine.features, engine.surfaceV8 === true, engine.authContext);
           const owner = text(resultRecord(hello.session)?.owner_id);
           if (canUpdateProof()) {
             const reconnect = reconnectingAuth;
@@ -1428,6 +1464,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (!active || !presence) return;
     const current = presence;
     const generation = epoch;
+    // Most heartbeats bring no overlap, or only ones already announced: then no
+    // `who` at all. peerSessions is read only by this round (isSelf, hintFor), so it
+    // may stay stale between rounds; it is refreshed below before any notice.
+    const overlaps = parseOverlaps(session).filter(overlap => overlap.session_id !== current.session_id
+      && overlapsSeen.get(overlap.session_id) !== overlapFingerprint(overlap));
+    if (!overlaps.length) return;
     let people: CorePerson[];
     try {
       people = await (await core()).who(current.project_id);
@@ -1440,7 +1482,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     for (const person of people) {
       for (const peer of person.sessions) peerSessions.set(peer.session_id, { ...peer, owner: person.handle });
     }
-    for (const overlap of parseOverlaps(session)) {
+    for (const overlap of overlaps) {
       if (isSelf(overlap.session_id) || overlapsSeen.get(overlap.session_id) === overlapFingerprint(overlap)) continue;
       const known = peerSessions.get(overlap.session_id);
       // Sessão que o `who` não mostra já saiu (ou ainda nem entrou): avisar dela é ruído.
@@ -1691,18 +1733,29 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // The Agent knows its harness: Megamind, company, project and session, and
   // the one door to another project (session_start through mm).
   pi.on("before_agent_start", async event => {
+    // The tool set of the first request is the session's (§9.2): a hub without a
+    // cached answer gets TOOLS_WAIT_MS to declare its tools, then they freeze.
+    if (!toolsFrozen) {
+      if (toolsPending) await Promise.race([toolsPending, pause(TOOLS_WAIT_MS)]);
+      toolsFrozen = true;
+    }
     if (typeof event?.systemPrompt !== "string" || (process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1") return;
     const id = mmSessionId;
+    // Layer 2 is asked at once, so it runs while Layer 1 is read.
+    const asking = event.messageType === "user" && id ? fetchDelta(id) : undefined;
     // Frozen at the session's first turn: a later project or presence change must
     // not rewrite the system prompt and invalidate the prompt cache (§9.2). mm's
-    // Layer 1 joins it once; its later versions apply to the next session.
+    // Layer 1 joins it once, within LAYER1_WAIT_MS; late or absent, this session
+    // goes without it and its later versions apply to the next session.
     if (harnessBlock === undefined) {
       await mmOpening;
-      const layer1 = id ? await mmSession.staticContext(id).catch(() => undefined) : undefined;
+      const layer1 = id ? await mmSession.staticContext(id, AbortSignal.timeout(LAYER1_WAIT_MS)).catch(() => undefined) : undefined;
       harnessBlock = [megamindDisabled() ? "" : harnessText(), layer1 ? `<megamind_context>\n${layer1}\n</megamind_context>` : ""].filter(Boolean).join("\n\n");
     }
-    // Layer 2 rides the user's turn, only when mm says something changed.
-    const delta = event.messageType === "user" && id ? await mmSession.delta(id).catch(() => undefined) : undefined;
+    // Layer 2 rides the user's turn, only when mm says something changed. It never
+    // holds the turn more than DELTA_WAIT_MS: a late answer waits for the next user turn.
+    if (asking) await Promise.race([asking, pause(DELTA_WAIT_MS)]);
+    const delta = event.messageType === "user" ? takeDelta() : undefined;
     return { ...(harnessBlock ? { systemPrompt: `${event.systemPrompt}\n\n${harnessBlock}` } : {}),
       ...(delta ? { message: { customType: MM_CONTEXT_TYPE, content: `<megamind_context_delta>\n${delta}\n</megamind_context_delta>`, display: false } } : {}) };
   });
@@ -1743,9 +1796,23 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     mmContext = ctx;
     if (localSession()) {
       const presence = local = new LocalPresence({ session: localSession, branch: () => mmContext?.sessionManager.getBranch() ?? [] });
-      // Items this session already inserted (a crash between insertion and ack).
-      const seen = (itemId: string) => (mmContext?.sessionManager.getEntries?.() ?? []).some(entry => entry.type === "custom_message"
-        && entry.customType === LOCAL_MESSAGE_TYPE && object(entry.details) && Array.isArray(entry.details.localIds) && entry.details.localIds.includes(itemId));
+      // Items this session already inserted (a crash between insertion and ack). The
+      // entries are read once, at the first poll; after that the set grows by itself:
+      // pollOnce hands every item seen() answers false for to deliver in the same tick
+      // (pi.sendMessage never throws), so that answer records the id.
+      let inserted: Set<string> | undefined;
+      const seen = (itemId: string) => {
+        if (!inserted) {
+          inserted = new Set();
+          for (const entry of mmContext?.sessionManager.getEntries?.() ?? []) {
+            if (entry.type !== "custom_message" || entry.customType !== LOCAL_MESSAGE_TYPE || !object(entry.details) || !Array.isArray(entry.details.localIds)) continue;
+            for (const id of entry.details.localIds) if (typeof id === "string") inserted.add(id);
+          }
+        }
+        if (inserted.has(itemId)) return true;
+        inserted.add(itemId);
+        return false;
+      };
       const deliver = (items: LocalItem[]) => {
         const steer = mmContext?.isIdle() === false && items.some(item => item.steer);
         pi.sendMessage({ customType: LOCAL_MESSAGE_TYPE, content: items.map(formatLocalItem).join("\n\n"), display: true,
@@ -1767,6 +1834,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   pi.on("agent_start", () => { if (mmSessionId) void mmSession.heartbeat(mmSessionId, true, currentNote(), lastInputAt).catch(() => undefined); });
   pi.on("agent_settled", (_event, ctx) => {
     if (mmSessionId) void mmSession.heartbeat(mmSessionId, false, currentNote(), lastInputAt).catch(() => undefined);
+    // Prefetch: the next user turn usually finds its Layer 2 already here.
+    if (mmSessionId && mmSession.has("context_v1")) void fetchDelta(mmSessionId);
     // mm serves the latest excerpt at once to whoever asks (Amendment 4).
     if (local) void local.publish(ctx.sessionManager.getBranch()).catch(() => undefined);
   });
@@ -1779,6 +1848,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const id = mmSessionId;
     mmSessionId = undefined;
     mmOpening = undefined;
+    deltaLate = [];
     if (id) await mmSession.close(id);
   });
 
@@ -1941,10 +2011,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       registerTools();
       return;
     }
+    let hubAuth: AuthContext;
     try {
       // The same door as every hub call: mm's proxy when offered, else the company credential.
       const config = await gatewayAuth();
       lifetime.throwIfAborted();
+      hubAuth = config.context;
       const bearer = config.bearer;
       const company = companyOf(megamindProfile().id);
       if (!sshTask && company) {
@@ -1963,6 +2035,18 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (lifetime.aborted) return;
     shared[resultAuthorityKey] = resultAuthority;
     activate(ctx);
+    // After activate registered the tools (Pi activates a tool when it is registered):
+    // the tools this hub declared last time are set before the first turn. Without
+    // that answer the hub is asked now, and the first turn waits for it a little.
+    const known = cachedToolCapabilities(hubAuth);
+    if (known) alignHubTools(new Set(known.features), known.surfaceV8);
+    else if (!toolsFrozen) {
+      toolsPending = runInBackground(async () => {
+        // Only a real answer (requireProbe): a hub that did not answer must not cache "no tools".
+        const engine = await core(undefined, true).catch(() => undefined);
+        if (engine && !lifetime.aborted) alignHubTools(engine.features, engine.surfaceV8 === true, engine.authContext);
+      });
+    }
     startCompanyReplies(ctx);
   });
 
