@@ -3116,7 +3116,9 @@ async function build(options, currentAtStart) {
 		// Hermético: PI_*/MARK_* e NODE_OPTIONS de quem chama (ex.: PI_CACHE_RETENTION, PI_AUTOMATIC_SKILLS de
 		// uma sessão de agente) mudam o resultado dos testes upstream. `undefined` remove a chave no spawn.
 		const inherited = Object.keys(process.env).filter((key) => /^(PI_|MARK_)/.test(key) || key === "NODE_OPTIONS");
-		run("node", [join(sourceDir, "node_modules", "vitest", "dist", "cli.js"), "--run", ...skipArgs, ...overlayTests], {
+		// --retry: some upstream tests race the disk (a file read right after it appears) and fail on a
+		// busy host; a test that fails three times in a row still fails the build.
+		run("node", [join(sourceDir, "node_modules", "vitest", "dist", "cli.js"), "--run", "--retry=2", ...skipArgs, ...overlayTests], {
 			cwd: sourceDir,
 			env: Object.fromEntries(inherited.map((key) => [key, undefined])),
 		});

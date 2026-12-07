@@ -53,8 +53,11 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars[matrix.runner] || format('"{0}"', matrix.hosted)) }}
     steps:
       # The job's own global git config: the runner owner's ~/.gitconfig is never written.
+      # On a kept machine the build stages under RUNNER_TEMP, which the runner empties itself.
       - shell: bash
-        run: echo "GIT_CONFIG_GLOBAL=${RUNNER_TEMP}/gitconfig" >> "$GITHUB_ENV"
+        run: |
+          echo "GIT_CONFIG_GLOBAL=${RUNNER_TEMP}/gitconfig" >> "$GITHUB_ENV"
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ] && [ "$RUNNER_OS" != Windows ]; then echo "TMPDIR=${RUNNER_TEMP}" >> "$GITHUB_ENV"; fi
       # Assets (agent-distribution.mjs, install.*) must be byte-identical across hosts to merge.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7

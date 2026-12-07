@@ -268,7 +268,20 @@ Para assinar (exige tag e chave juntas): acrescente `--tag <tag> --sign-key <cha
 
 Em Windows o staging usa nomes curtos (`ad-*`, `h`, `s`); `AGENT_DIST_TMP` permite escolher uma raiz curta gravável (no CI: `C:\adtmp`). Variáveis essenciais do Windows são preservadas ao filtrar credenciais do ambiente de build. Recomenda-se uma raiz curta também para checkout e instalação.
 
-O workflow `.github/workflows/agent-dist.yml` aceita `workflow_dispatch` ou push na branch `ci/agent-dist`. Constrói em 4 plataformas (macos-latest/arm64, ubuntu-24.04/x64, ubuntu-24.04-arm/arm64, windows-2022/x64) com Node 24 e salva artifacts `agent-<plataforma>`. Os smokes Linux e Windows instalam o dist local (`AGENT_RELEASE_DIR`) em HOME/store temporários, com perfil Mark falso, e verificam que nenhuma credencial é criada. O job `publish` faz o merge dos 4 hosts com `--tag` (macOS Intel/darwin-x64 não é mais publicado), assina com `AGENT_RELEASE_SIGNING_KEY` (falha se ausente) e cria ou atualiza a release com `dist/*`, incluindo `latest.json` e `SHA256SUMS.sig`. Nenhuma execução no GitHub foi feita nesta integração.
+O workflow `.github/workflows/agent-dist.yml` aceita `workflow_dispatch` ou push na branch `ci/agent-dist`. Constrói em 4 plataformas (darwin-arm64, linux-x64, linux-arm64, win32-x64) com Node 24 e salva artifacts `agent-<plataforma>`. Os smokes Linux e Windows instalam o dist local (`AGENT_RELEASE_DIR`) em HOME/store temporários, com perfil Mark falso, e verificam que nenhuma credencial é criada. O job `publish` faz o merge dos 4 hosts com `--tag` (macOS Intel/darwin-x64 não é mais publicado), assina com `AGENT_RELEASE_SIGNING_KEY` (falha se ausente) e cria ou atualiza a release com `dist/*`, incluindo `latest.json` e `SHA256SUMS.sig`. Nenhuma execução no GitHub foi feita nesta integração.
+
+Onde cada job roda é decidido por variáveis de repositório (Settings → Secrets and variables → Actions → Variables, ou `gh variable set`). O valor é o JSON de `runs-on`; variável vazia ou ausente usa o runner hospedado do GitHub.
+
+| Variável | Jobs | Hospedado (padrão) |
+|---|---|---|
+| `AGENT_RUNNER_MAC` | build darwin-arm64 | `macos-latest` |
+| `AGENT_RUNNER_WINDOWS` | build win32-x64, smoke-windows | `windows-2022` |
+| `AGENT_RUNNER_LINUX_X64` | build linux-x64, smoke-linux, publish | `ubuntu-24.04` |
+| `AGENT_RUNNER_LINUX_ARM64` | build linux-arm64 | `ubuntu-24.04-arm` |
+
+Exemplo: `gh variable set AGENT_RUNNER_MAC --body '["self-hosted","macOS","ARM64","agent-mac"]'`. Para voltar ao hospedado, apague a variável (`gh variable delete AGENT_RUNNER_MAC`) ou dispare uma vez com `-f runners=hosted`, que ignora todas. Não há troca automática quando um runner próprio está desligado: o job fica na fila até ele voltar ou até um novo disparo com `runners=hosted`.
+
+Runner próprio: um diretório e um serviço por repositório (neste Mac, `~/actions-runners/agent`, serviço `actions.runner.GabrielMendonca1-agent.<nome>`, etiqueta `agent-mac`). Requisitos: git e bash no PATH; no Windows, também PowerShell 7 (`pwsh`) e permissão de escrita em `C:\`. O Node vem do `setup-node`. O build usa HOME e store temporários e o job usa um gitconfig global próprio (`GIT_CONFIG_GLOBAL` em `RUNNER_TEMP`), então nada do dono da máquina é lido ou alterado. O repositório é público: o workflow não tem gatilho `pull_request`, e assim deve continuar enquanto houver runner próprio, porque um PR de fork rodaria código de terceiros nessa máquina.
 
 Disparo sem publicação (padrão): `gh workflow run agent-dist.yml --ref <branch>`. O workflow precisa existir no ref e estar disponível no GitHub. Para publicação explicitamente aprovada: `gh workflow run agent-dist.yml --ref <branch> -f tag=vX.Y.Z -f publish=true`. Apenas esse opt-in habilita o job final que faz merge e `gh release create` ou `upload` (sem sobrescrever assets existentes). Não publique antes de validar os artifacts e os checks; a execução desse workflow não foi feita localmente.
 
