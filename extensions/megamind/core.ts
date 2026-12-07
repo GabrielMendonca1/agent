@@ -41,7 +41,7 @@ export type CoreSession = {
   /** `working` | `idle` | `closed`. */
   status?: string;
   last_seen?: string;
-  /** Sessão do mesmo dispositivo que chamou: fala-se com ela por Peers. */
+  /** Sessão do mesmo dispositivo que chamou: fala-se com ela por megamind_local. */
   same_device?: boolean;
   device_label?: string;
   at?: number;
