@@ -11,11 +11,26 @@ on:
         description: Publish the merged assets to a GitHub release
         default: false
         type: boolean
+      runners:
+        description: auto reads the AGENT_RUNNER_* repository variables; hosted ignores them
+        default: auto
+        type: choice
+        options: [auto, hosted]
   push:
     branches: [ci/agent-dist]
 
 permissions:
   contents: read
+
+# Where each job runs is a repository variable holding JSON for runs-on, e.g.
+# AGENT_RUNNER_MAC = ["self-hosted","macOS","ARM64","agent-mac"]. An empty or
+# missing variable, or runners=hosted, uses the GitHub-hosted runner named here.
+#   AGENT_RUNNER_MAC          build darwin-arm64            (macos-latest)
+#   AGENT_RUNNER_WINDOWS      build win32-x64, smoke        (windows-2022)
+#   AGENT_RUNNER_LINUX_X64    build linux-x64, smoke, publish (ubuntu-24.04)
+#   AGENT_RUNNER_LINUX_ARM64  build linux-arm64             (ubuntu-24.04-arm)
+# A self-hosted runner keeps its disk and its owner's settings between runs, so
+# no step may write outside the workspace, RUNNER_TEMP or a directory it removes.
 
 jobs:
   build:
@@ -23,22 +38,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - hosted: macos-latest
+            runner: AGENT_RUNNER_MAC
             platform: darwin-arm64
-          - os: ubuntu-24.04
+          - hosted: ubuntu-24.04
+            runner: AGENT_RUNNER_LINUX_X64
             platform: linux-x64
-          - os: ubuntu-24.04-arm
+          - hosted: ubuntu-24.04-arm
+            runner: AGENT_RUNNER_LINUX_ARM64
             platform: linux-arm64
-          - os: windows-2022
+          - hosted: windows-2022
+            runner: AGENT_RUNNER_WINDOWS
             platform: win32-x64
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars[matrix.runner] || format('"{0}"', matrix.hosted)) }}
     steps:
+      # The job's own global git config: the runner owner's ~/.gitconfig is never written.
+      - shell: bash
+        run: echo "GIT_CONFIG_GLOBAL=${RUNNER_TEMP}/gitconfig" >> "$GITHUB_ENV"
       # Assets (agent-distribution.mjs, install.*) must be byte-identical across hosts to merge.
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
+          package-manager-cache: false
       - run: git config --global core.longpaths true
       - name: Short Windows build root
         if: runner.os == 'Windows'
@@ -47,7 +70,7 @@ jobs:
           New-Item -ItemType Directory -Force C:\adtmp | Out-Null
           'AGENT_DIST_TMP=C:\adtmp' >> $env:GITHUB_ENV
       - run: node scripts/agent-dist.mjs --out dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: agent-${{ matrix.platform }}
           path: dist/
@@ -55,12 +78,16 @@ jobs:
 
   smoke-linux:
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+          package-manager-cache: false
+      # No checkout here: a kept workspace would add the previous run's files.
+      - shell: bash
+        run: rm -rf dist
+      - uses: actions/download-artifact@v8
         with:
           name: agent-linux-x64
           path: dist
@@ -88,12 +115,16 @@ jobs:
 
   smoke-windows:
     needs: build
-    runs-on: windows-2022
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_WINDOWS || '"windows-2022"') }}
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+          package-manager-cache: false
+      # No checkout here: a kept workspace would add the previous run's files.
+      - shell: pwsh
+        run: if (Test-Path dist) { Remove-Item -Recurse -Force dist }
+      - uses: actions/download-artifact@v8
         with:
           name: agent-win32-x64
           path: dist
@@ -132,7 +163,7 @@ jobs:
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
     needs: [build, smoke-linux, smoke-windows]
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     permissions:
       contents: write
     env:
@@ -140,11 +171,12 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag }}
       AGENT_RELEASE_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
         with:
           pattern: agent-*
           path: hosts
