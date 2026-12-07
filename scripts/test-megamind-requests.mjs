@@ -1843,6 +1843,11 @@ try {
                 for (const answer of ['Sim, aplicar e organizar', 'keep']) await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: `later-${answer}`, isError: false, input: { question: 'Plano?' }, details: { source: 'terminal', answer } }, ctx);
                 const withdrawn = await run('onboard', { action: 'apply', plan_id: 'unshown', layout: { arca: 'organize' } });
                 ok('a later keep withdraws an earlier organize approval', () => assert.match(withdrawn, /^approval_required: the user has not chosen organize/));
+                await turn('Organize meus projetos.');
+                await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: 'dismiss-yes', isError: false, input: { question: 'Plano?' }, details: { source: 'terminal', answer: 'Sim' } }, ctx);
+                await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: 'dismiss-none', isError: false, input: { question: 'Plano?' }, details: { source: 'terminal', dismissed: true } }, ctx);
+                const dismissed = await applyPlan();
+                ok('a dismissed question after a yes withdraws the approval', () => assert.match(dismissed, /^approval_required: /));
                 ok('onboarding organize needs the user to have chosen organize; keep, apply or a bare yes never authorize moving folders', () => {
                   layoutAnswers.slice(0, 3).forEach(result => assert.match(result, /^approval_required: the user has not chosen organize/));
                   layoutAnswers.slice(3).forEach(result => assert.match(result, /^not_found: this session has not shown that plan/));

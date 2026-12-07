@@ -1,6 +1,6 @@
 ---
 name: skills
-description: Write or review a Claude Code skill so it behaves predictably. Covers the leading word, model-invoked vs user-invoked, router skills, the description rules, the body's information hierarchy, when to split, the six failure modes (premature-completion, duplication, sediment, sprawl, no-op, negation), and a pruning checklist. Use before creating or editing any SKILL.md, or when asked "is this skill good?".
+description: Write or review an agent skill so it behaves predictably. Covers the leading word, model-invoked vs user-invoked, router skills, the description rules, the body's information hierarchy, when to split, the six failure modes (premature-completion, duplication, sediment, sprawl, no-op, negation), and a pruning checklist. Use before creating or editing any SKILL.md, or when asked "is this skill good?".
 disable-model-invocation: true
 ---
 

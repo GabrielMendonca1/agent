@@ -19,6 +19,8 @@ export type OnboardDeps = {
    * `organize`: the call moves folders, so the yes must have chosen organize itself.
    */
   userApproved?: (request: { organize: boolean }) => boolean;
+  /** A new plan was shown, or one was applied or undone: an earlier answer no longer approves anything. */
+  planChanged?: () => void;
   /** Company of a pane pinned to one; undefined in a Personal pane. */
   company?: () => string | undefined;
   fetch?: typeof fetch;
@@ -113,6 +115,7 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
           if (company !== undefined && !/^[a-z0-9][a-z0-9-]{0,62}$/u.test(company)) return toolError("invalid_request: company must be a company slug");
           const plan = parsePlan(await mmCall(deps, "GET", `/v1/onboard/plan${company ? `?company=${encodeURIComponent(company)}` : ""}`, undefined, signal));
           plans.set(plan.plan_id, plan);
+          deps.planChanged?.();
           if (plans.size > 20) plans.delete(plans.keys().next().value!);
           return { content: [{ type: "text" as const, text: describePlan(plan) }], details: { plan } };
         }
@@ -127,6 +130,7 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
         const planId = text(args.plan_id)?.trim() ?? "";
         if (args.action === "undo") {
           if (!planId) return toolError("invalid_request: undo needs the plan_id that was applied");
+          deps.planChanged?.();
           const undone = await mmCall(deps, "POST", "/v1/onboard/undo", { plan_id: planId }, signal);
           const moved = object(undone) ? list(undone.moved) : [];
           return { content: [{ type: "text" as const, text: `Undid plan ${s(planId, 80)}: ${moved.length ? moved.map(move => `${s(move.from, 300)} → ${s(move.to, 300)}`).join("; ") : "no folder moves to reverse"}.` }], details: { result: object(undone) ? undone : {} } };
@@ -137,6 +141,7 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
         const accept = strings(args.accept), clone = strings(args.clone);
         const refused = checkApply(plan, accept, layout, clone);
         if (refused) return toolError(`invalid_request: ${refused}. Next: apply only what the plan shows.`);
+        deps.planChanged?.();
         const result = await mmCall(deps, "POST", "/v1/onboard/apply", { plan_id: planId, accept, layout, clone }, signal);
         plans.delete(planId);
         const r = object(result) ? result : {};

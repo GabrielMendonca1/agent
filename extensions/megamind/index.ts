@@ -1729,7 +1729,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // when that option itself approves and names the company: the human picked
       // exactly that sentence at this terminal.
       companyIntent: company => (locallyPrompted && humanInputs.some(part => part.type === "text" && grantsConsent(part.text, company)))
-        || terminalAnswers.some(answer => grantsConsent(answer, company)),
+        || terminalAnswers.slice(-1).some(answer => grantsConsent(answer, company)),
     });
     // §8: mm plans the onboarding; applying it moves and clones folders, so it
     // needs the user's own yes in this turn (typed, or an ask_user answer here).
@@ -1741,6 +1741,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
         ? terminalAnswers.slice(-1).filter(answer => grantsConsent(answer) || planChoice(answer))
         : locallyPrompted ? humanInputs.flatMap(part => part.type === "text" && grantsConsent(part.text) ? [part.text] : []) : [])
         .some(said => !organize || choosesOrganize(said)),
+      // An answer is for the plan on screen: showing another plan, or applying one, spends it.
+      planChanged: () => { terminalAnswers = []; },
       company: () => { const id = megamindProfile().id; return isCompanySlug(id) ? id : undefined; },
     });
   }
@@ -1955,9 +1957,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     } catch { /* Audit cannot change tool results. */ }
     // An answer the user gave at this terminal through ask_user is the user's own
     // input for this turn: it can approve a cross-company pair like a typed line.
+    // A dismissed question is the latest word too: it withdraws an earlier yes.
     if (event.toolName === "ask_user" && !event.isError && object(event.details) && event.details.source === "terminal"
-      && typeof event.details.answer === "string" && process.env.AGENT_CHILD !== "1") {
-      terminalAnswers.push(event.details.answer);
+      && (typeof event.details.answer === "string" || event.details.dismissed === true) && process.env.AGENT_CHILD !== "1") {
+      terminalAnswers.push(typeof event.details.answer === "string" ? event.details.answer : "");
     }
     if (!event.toolName.startsWith(TOOL_PREFIX)) return;
     const details = object(event.details) ? event.details : undefined;

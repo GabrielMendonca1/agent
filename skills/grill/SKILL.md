@@ -33,7 +33,7 @@ When the choices enumerate cleanly, the `ask_user` tool renders them as a select
 
 ## Facts are yours, decisions are theirs
 
-Finding **facts** is never the user's job. When a frontier question needs something from the environment — filesystem, git, config, logs, an API — go get it. For anything that takes real digging, dispatch a background agent (`omni` scout) instead of stalling the round.
+Finding **facts** is never the user's job. When a frontier question needs something from the environment — filesystem, git, config, logs, an API — go get it. For anything that takes real digging, dispatch a background agent (`subagent`, role `scout`) instead of stalling the round.
 
 Do not block on it: a running exploration is an unsettled prerequisite, so only the questions downstream of it wait. Ask the rest of the frontier now.
 
