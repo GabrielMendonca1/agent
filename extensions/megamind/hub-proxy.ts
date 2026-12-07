@@ -13,11 +13,11 @@ export type MmApi = { url: string; token: string };
 // api.json parsed once per file version: every mm RPC and hub call asks for it,
 // so a hit costs one stat. The key is the file's identity (inode, size, mtime and
 // ctime in ns): mm rewriting it (restart, new port or bearer) misses at once, and
-// forgetMmApi drops it (and the shared status) on an auth failure or a refused
-// connection, so the next call reads the file again.
+// forgetMmApi drops it on an auth failure or a refused connection, so the next
+// call reads the file again. Each version is a new MmApi object, and the /v1/status
+// answer below hangs on that object: a new version (or a forget) has no status yet.
 let apiCache: { file: string; key: string; value: MmApi } | undefined;
-let generation = 0;
-export function forgetMmApi(): void { apiCache = undefined; status = undefined; statusFlight = undefined; generation++; }
+export function forgetMmApi(): void { apiCache = undefined; }
 
 /** api.json of the running mm (MEGAMIND_HOME or ~/.config/megamind); loopback only. */
 export async function readMmApi(env: NodeJS.ProcessEnv = process.env): Promise<MmApi | undefined> {
@@ -36,64 +36,58 @@ export async function readMmApi(env: NodeJS.ProcessEnv = process.env): Promise<M
   // The local API only listens on loopback; anything else is not mm's.
   if (typeof url !== "string" || typeof token !== "string" || !token || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(url)) return undefined;
   apiCache = { file, key: version, value: { url, token } };
-  return { url, token };
+  return apiCache.value;
 }
 
 const TTL_MS = 30_000;
-// One /v1/status per mm instance and TTL, shared by the hub proxy check and
-// mmFeatures. Keyed by mm's url and bearer (a new api.json is a new key); only
-// an answer is cached, and only when no forgetMmApi happened while it was asked.
-// A failure is asked again by the next caller.
-let status: { key: string; at: number; features: string[] } | undefined;
-let statusFlight: { key: string; pending: Promise<string[]> } | undefined;
+/** A status that did not come is asked again after this (a hung mm costs 3 s per ask). */
+const FAILED_TTL_MS = 5_000;
+// One /v1/status answer per api.json version (the MmApi object readMmApi returns),
+// shared by the hub proxy decision and mmFeatures, so both always see the same mm:
+// an answer for TTL_MS, a failure for FAILED_TTL_MS, one request in flight.
+type Status = { at: number; features?: string[]; pending?: Promise<string[] | undefined> };
+const statuses = new WeakMap<MmApi, Status>();
 
-/** The features mm announces in /v1/status (cached for 30 s); throws when mm does not answer. */
-export async function mmStatusFeatures(api: MmApi, request: typeof fetch = fetch, signal?: AbortSignal): Promise<string[]> {
-  const key = `${api.url}\n${api.token}`;
-  if (status?.key === key && Date.now() - status.at < TTL_MS) return status.features;
-  if (statusFlight?.key !== key) {
-    const asked = generation;
+async function askStatus(api: MmApi, request: typeof fetch): Promise<string[] | undefined> {
+  try {
+    const response = await request(`${api.url}/v1/status`, { headers: { authorization: `Bearer ${api.token}` }, redirect: "error", signal: AbortSignal.timeout(3000) });
+    if (!response.ok) { await response.body?.cancel().catch(() => undefined); return undefined; }
+    const body: unknown = await response.json();
+    const listed = body && typeof body === "object" && Array.isArray((body as Record<string, unknown>).features) ? (body as Record<string, unknown[]>).features : [];
+    return listed.filter((value): value is string => typeof value === "string");
+  } catch { return undefined; }
+}
+
+/** The features mm announces in /v1/status for this api.json version; undefined when mm did not answer. */
+export async function mmStatusFeatures(api: MmApi, request: typeof fetch = fetch, signal?: AbortSignal): Promise<string[] | undefined> {
+  const known = statuses.get(api);
+  if (known && !known.pending && Date.now() - known.at < (known.features ? TTL_MS : FAILED_TTL_MS)) return known.features;
+  let pending = known?.pending;
+  if (!pending) {
     // Its own timeout only: one caller's abort must not fail the others sharing it.
-    const pending = (async () => {
-      const response = await request(`${api.url}/v1/status`, { headers: { authorization: `Bearer ${api.token}` }, redirect: "error", signal: AbortSignal.timeout(3000) });
-      if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw new Error(`mm status http_${response.status}`); }
-      const body: unknown = await response.json();
-      const listed = body && typeof body === "object" && Array.isArray((body as Record<string, unknown>).features) ? (body as Record<string, unknown[]>).features : [];
-      const features = listed.filter((value): value is string => typeof value === "string");
-      if (asked === generation) status = { key, at: Date.now(), features };
-      return features;
-    })();
-    const flight = { key, pending };
-    statusFlight = flight;
-    void pending.finally(() => { if (statusFlight === flight) statusFlight = undefined; }).catch(() => undefined);
+    const asking = askStatus(api, request).then(features => { statuses.set(api, { at: Date.now(), ...(features ? { features } : {}) }); return features; });
+    statuses.set(api, { ...(known ?? { at: 0 }), pending: asking });
+    pending = asking;
   }
-  const pending = statusFlight.pending;
   if (!signal) return pending;
   signal.throwIfAborted();
-  return new Promise<string[]>((resolve, reject) => {
+  const asked = pending;
+  return new Promise<string[] | undefined>((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
-    pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    void asked.then(resolve).finally(() => signal.removeEventListener("abort", abort));
   });
 }
 
-let cache: { at: number; key: string; value?: MmApi } | undefined;
 let trusted: string | undefined;
 
-/** The proxy when mm announces hub_proxy_v1; re-checked at most every 30 s. MEGAMIND_HUB_PROXY=0 turns it off. */
+/** The proxy when mm announces hub_proxy_v1 (the shared status, re-checked every 30 s). MEGAMIND_HUB_PROXY=0 turns it off. */
 export async function hubProxy(env: NodeJS.ProcessEnv = process.env, request: typeof fetch = fetch): Promise<MmApi | undefined> {
   if (env.MEGAMIND_HUB_PROXY === "0") return undefined;
   const api = await readMmApi(env);
-  const key = api ? `${api.url}\n${api.token}` : "";
-  if (cache && cache.key === key && Date.now() - cache.at < TTL_MS) return cache.value;
-  let value: MmApi | undefined;
-  if (api) {
-    try { if ((await mmStatusFeatures(api, request)).includes("hub_proxy_v1")) value = api; }
-    catch { /* mm down: direct */ }
-  }
-  cache = { at: Date.now(), key, value };
-  if (value) trusted = value.url;
-  return value;
+  if (!api || !(await mmStatusFeatures(api, request))?.includes("hub_proxy_v1")) return undefined;
+  trusted = api.url;
+  return api;
 }
 
 /** The proxy's MCP endpoint for one company; its siblings are events, send, chat, attachments and devices. */
@@ -107,4 +101,4 @@ export function isHubProxyUrl(url: URL): boolean {
 }
 
 /** After an mm-made error, and in tests: the next call re-reads api.json and /v1/status. */
-export function resetHubProxy(): void { cache = undefined; trusted = undefined; forgetMmApi(); }
+export function resetHubProxy(): void { trusted = undefined; forgetMmApi(); }

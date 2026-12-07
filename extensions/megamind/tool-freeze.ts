@@ -5,7 +5,8 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cacheDir, type AuthContext } from "./gateway.ts";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import type { AuthContext } from "./gateway.ts";
 
 export type ToolCapabilities = { features: string[]; surfaceV8: boolean };
 type Entry = ToolCapabilities & { at: number };
@@ -13,7 +14,10 @@ type Entry = ToolCapabilities & { at: number };
 /** The features alignMegamindTools reads; nothing else is stored. */
 const TOOL_FEATURES = ["collab_v7"];
 const MAX_ENTRIES = 32;
-const file = () => join(cacheDir(), "hub-tool-capabilities-v1.json");
+// Per Agent profile (PI_CODING_AGENT_DIR): each profile decides its own tools.
+// ARCA_MEGAMIND_CACHE, the tests' cache root, replaces it.
+const dir = () => process.env.ARCA_MEGAMIND_CACHE || join(getAgentDir(), "megamind");
+const file = () => join(dir(), "hub-tool-capabilities-v1.json");
 
 // One entry per company, hub endpoint and credential (AuthContext.credentialHash,
 // itself a hash): another company, hub, account or a rotated credential never
@@ -58,7 +62,7 @@ export function rememberToolCapabilities(auth: AuthContext, features: ReadonlySe
     if (!entries[key] || !same(entries[key], next)) {
       entries[key] = { ...next, at: Date.now() };
       const kept = Object.fromEntries(Object.entries(entries).sort(([, a], [, b]) => b.at - a.at).slice(0, MAX_ENTRIES));
-      mkdirSync(cacheDir(), { recursive: true, mode: 0o700 });
+      mkdirSync(dir(), { recursive: true, mode: 0o700 });
       const temp = `${file()}.${process.pid}.tmp`;
       writeFileSync(temp, `${JSON.stringify(kept)}\n`, { mode: 0o600 });
       renameSync(temp, file());

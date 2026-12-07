@@ -55,9 +55,11 @@ function activeAccount(root: string): string | undefined {
 // every company file), and a hit needs every lstat (inode, size, mode, mtime and
 // ctime in ns) to match again: a write after its lstat only causes a miss, so a
 // sign-out, account switch, or a company file added, removed or rewritten is
-// seen at once. What the key does not see (a token_file symlink retargeted under
-// an unchanged config) expires after COMPANIES_TTL_MS. A miss runs the full
-// fail-closed check below.
+// seen at once. What the key cannot see, a token_file path resolving elsewhere
+// (a directory or symlink on it retargeted under an unchanged config), is checked
+// again on every hit: a token_file that left the active account voids the hit, so
+// no credential outside it is ever handed out. A hit also expires after
+// COMPANIES_TTL_MS. A miss runs the full fail-closed check below.
 const COMPANIES_TTL_MS = 1000;
 let companiesCache: { root: string; at: number; read: Map<string, string>; value: MegamindCompany[] } | undefined;
 const statKey = (info: BigIntStats) => `${info.mode}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
@@ -71,6 +73,12 @@ function unchanged(read: Map<string, string>, checked: string): boolean {
   try { for (const [path, key] of read) if (path !== checked && statKey(lstatSync(path, { bigint: true })) !== key) return false; }
   catch { return false; }
   return true;
+}
+/** Every cached token_file still resolves inside its account (the same check as a fresh read). */
+function tokensInside(companies: MegamindCompany[], accounts: string): boolean {
+  let real: string | undefined;
+  try { real = realpathSync(accounts); } catch { /* outsideActiveAccount decides as on a miss */ }
+  return companies.every(({ enrollment }) => enrollment && !outsideActiveAccount(enrollment.tokenFile, accounts, enrollment.account, real));
 }
 /** Tests only: forget the cached company list. */
 export function resetCompaniesCache(): void { companiesCache = undefined; }
@@ -87,7 +95,7 @@ function appCompanies(home: string, env: NodeJS.ProcessEnv = process.env): Megam
   }
   const cached = companiesCache;
   if (cached?.root === root && Date.now() - cached.at < COMPANIES_TTL_MS && cached.read.get(marker) === read.get(marker)
-      && unchanged(cached.read, marker)) return cached.value.slice();
+      && unchanged(cached.read, marker) && tokensInside(cached.value, join(root, "accounts"))) return cached.value.slice();
   const value = enrolledInActiveAccount(root, marker, markerInfo, read);
   companiesCache = { root, at: Date.now(), read, value };
   return value.slice();
@@ -146,10 +154,10 @@ function legacyCompanies(env: NodeJS.ProcessEnv, home: string): MegamindCompany[
 
 // Explicit paths and token files may live elsewhere, but never in the app's
 // account tree outside the active account (including via a legacy symlink).
-function outsideActiveAccount(path: string, accounts: string, account?: string): boolean {
+function outsideActiveAccount(path: string, accounts: string, account?: string, realAccounts?: string): boolean {
   const foreign = (file: string, root: string) => inside(file, root) && (!account || !inside(file, join(root, account)));
   if (foreign(path, accounts)) return true;
-  try { return foreign(realpathSync(path), realpathSync(accounts)); } catch { return false; }
+  try { return foreign(realpathSync(path), realAccounts ?? realpathSync(accounts)); } catch { return false; }
 }
 
 function legacyPathAllowed(path: string, home: string, env: NodeJS.ProcessEnv = process.env): boolean {

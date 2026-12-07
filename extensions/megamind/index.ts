@@ -7,7 +7,7 @@ import { EffectAudit } from "./effect-audit.ts";
 import { buildOpsSkill, type OpsSkill } from "./ops-skill.ts";
 import { CompanyRouting } from "./company-routing.ts";
 import { registerOnboardTool } from "./onboard.ts";
-import { DELTA_MAX_CHARS, MmSession } from "./mm-local.ts";
+import { MmSession } from "./mm-local.ts";
 import { cachedToolCapabilities, rememberToolCapabilities } from "./tool-freeze.ts";
 import { LOCAL_MESSAGE_TYPE, LocalPresence, formatLocalItem, registerLocalTool, type LocalItem } from "./local.ts";
 
@@ -314,19 +314,27 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let mmOpening: Promise<unknown> | undefined;
   let mmBeat: ReturnType<typeof setInterval> | undefined;
   let mmContext: ExtensionContext | undefined;
-  // Layer 2 answers that came after their turn had left. mm's hash already moved
-  // past them, so they are kept, in order, and delivered once with the next user turn.
-  let deltaLate: string[] = [];
-  let deltaAsking: Promise<void> | undefined;
-  /** One Layer 2 request at a time (each asks since the previous answer's hash). */
-  function fetchDelta(id: string): Promise<void> {
-    deltaAsking ??= mmSession.delta(id).then(text => { if (text && mmSessionId === id) deltaLate.push(text); }, () => undefined)
-      .finally(() => { deltaAsking = undefined; });
-    return deltaAsking;
+  // Layer 2 of one session. An answer that came after its turn had left is kept
+  // (mm's cursor already moved past it) and delivered, whole and alone, with the
+  // next user turn; nothing is asked past an undelivered answer, so none is cut or
+  // lost. Both are dropped at shutdown, and an answer for another session is ignored.
+  let deltaPending: { id: string; text: string } | undefined;
+  let deltaAsking: { id: string; done: Promise<void> } | undefined;
+  /** Asks mm for this session's Layer 2, unless an answer is undelivered or a request is in flight. */
+  function fetchDelta(id: string): Promise<void> | undefined {
+    if (deltaPending?.id === id) return undefined;
+    if (deltaAsking?.id === id) return deltaAsking.done;
+    const asking: { id: string; done: Promise<void> } = { id, done: mmSession.delta(id).then(text => {
+      if (text && mmSessionId === id && deltaAsking === asking) deltaPending = { id, text };
+    }, () => undefined).finally(() => { if (deltaAsking === asking) deltaAsking = undefined; }) };
+    deltaAsking = asking;
+    return asking.done;
   }
-  function takeDelta(): string | undefined {
-    const joined = deltaLate.splice(0).join("\n");
-    return joined.length > DELTA_MAX_CHARS ? `…${joined.slice(1 - DELTA_MAX_CHARS)}` : joined || undefined;
+  function takeDelta(id: string): string | undefined {
+    if (deltaPending?.id !== id) return undefined;
+    const { text } = deltaPending;
+    deltaPending = undefined;
+    return text;
   }
   const localSession = () => mmSession.has("local_messages_v1") ? mmSessionId : undefined;
   let local: LocalPresence | undefined;
@@ -1741,7 +1749,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     }
     if (typeof event?.systemPrompt !== "string" || (process.env.AGENT_CHILD ?? process.env.AGENT_JUICE_CHILD) === "1") return;
     const id = mmSessionId;
-    // Layer 2 is asked at once, so it runs while Layer 1 is read.
+    // Layer 2 is asked at once, so it runs while Layer 1 is read (an undelivered one goes now).
     const asking = event.messageType === "user" && id ? fetchDelta(id) : undefined;
     // Frozen at the session's first turn: a later project or presence change must
     // not rewrite the system prompt and invalidate the prompt cache (§9.2). mm's
@@ -1755,7 +1763,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // Layer 2 rides the user's turn, only when mm says something changed. It never
     // holds the turn more than DELTA_WAIT_MS: a late answer waits for the next user turn.
     if (asking) await Promise.race([asking, pause(DELTA_WAIT_MS)]);
-    const delta = event.messageType === "user" ? takeDelta() : undefined;
+    const delta = event.messageType === "user" && id ? takeDelta(id) : undefined;
     return { ...(harnessBlock ? { systemPrompt: `${event.systemPrompt}\n\n${harnessBlock}` } : {}),
       ...(delta ? { message: { customType: MM_CONTEXT_TYPE, content: `<megamind_context_delta>\n${delta}\n</megamind_context_delta>`, display: false } } : {}) };
   });
@@ -1797,11 +1805,10 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (localSession()) {
       const presence = local = new LocalPresence({ session: localSession, branch: () => mmContext?.sessionManager.getBranch() ?? [] });
       // Items this session already inserted (a crash between insertion and ack). The
-      // entries are read once, at the first poll; after that the set grows by itself:
-      // pollOnce hands every item seen() answers false for to deliver in the same tick
-      // (pi.sendMessage never throws), so that answer records the id.
+      // entries are read once, at the first poll; after that a batch's ids join the set
+      // only once deliver returned (a throw leaves them unseen, so the retry delivers them).
       let inserted: Set<string> | undefined;
-      const seen = (itemId: string) => {
+      const insertedIds = () => {
         if (!inserted) {
           inserted = new Set();
           for (const entry of mmContext?.sessionManager.getEntries?.() ?? []) {
@@ -1809,10 +1816,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
             for (const id of entry.details.localIds) if (typeof id === "string") inserted.add(id);
           }
         }
-        if (inserted.has(itemId)) return true;
-        inserted.add(itemId);
-        return false;
+        return inserted;
       };
+      const seen = (itemId: string) => insertedIds().has(itemId);
       const deliver = (items: LocalItem[]) => {
         const steer = mmContext?.isIdle() === false && items.some(item => item.steer);
         pi.sendMessage({ customType: LOCAL_MESSAGE_TYPE, content: items.map(formatLocalItem).join("\n\n"), display: true,
@@ -1821,7 +1827,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       void (async () => {
         while (local === presence) {
           const began = Date.now();
-          try { await presence.pollOnce(deliver, seen); }
+          try { await presence.pollOnce(items => { deliver(items); for (const item of items) insertedIds().add(item.id); }, seen); }
           catch { await new Promise(done => setTimeout(done, 5000).unref?.()); }
           // A long-poll returns early only with news; never spin on a fast answer.
           if (Date.now() - began < 1000) await new Promise(done => setTimeout(done, 1000).unref?.());
@@ -1848,7 +1854,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const id = mmSessionId;
     mmSessionId = undefined;
     mmOpening = undefined;
-    deltaLate = [];
+    deltaPending = undefined;
+    deltaAsking = undefined;
     if (id) await mmSession.close(id);
   });
 

@@ -36,7 +36,9 @@ try {
   process.env.HOME = process.env.USERPROFILE = root;
   delete process.env.MEGAMIND_CONFIG;
   // Run as a top-level session even when the gate itself runs inside a subagent.
-  for (const key of ['AGENT_CHILD', 'AGENT_JUICE_CHILD', 'AGENT_NO_DELEGATE', 'MEGAMIND_HOME', 'MEGAMIND_COMPANY', 'MEGAMIND_ACCOUNT']) delete process.env[key];
+  for (const key of ['AGENT_CHILD', 'AGENT_JUICE_CHILD', 'AGENT_NO_DELEGATE', 'MEGAMIND_HOME', 'MEGAMIND_COMPANY', 'MEGAMIND_ACCOUNT', 'ARCA_MEGAMIND_CACHE']) delete process.env[key];
+  // The Agent profile (hub tool capabilities live there) is a temp dir, never the real one.
+  process.env.PI_CODING_AGENT_DIR = join(root, 'agent-profile');
   writeFileSync(join(root, 'token'), 'fictional-device-credential', { mode: 0o600 });
   writeFileSync(join(root, 'config.json'), JSON.stringify({ endpoint: 'https://mainframe.example/api/arca/mcp', token_file: join(root, 'token') }));
   process.env.ARCA_MEGAMIND_CONFIG = join(root, 'config.json');
@@ -3289,9 +3291,11 @@ try {
   {
     // P4 (performance): the tool set freezes before turn 1; the heartbeat skips `who`
     // when hello brought no new overlap.
-    const priorCache = process.env.ARCA_MEGAMIND_CACHE;
-    process.env.ARCA_MEGAMIND_CACHE = join(root, 'p4-cache');
-    const cacheFile = join(root, 'p4-cache', 'hub-tool-capabilities-v1.json');
+    // No ARCA_MEGAMIND_CACHE: the capabilities live in the Agent profile.
+    const priorCache = process.env.ARCA_MEGAMIND_CACHE, priorProfile = process.env.PI_CODING_AGENT_DIR;
+    delete process.env.ARCA_MEGAMIND_CACHE;
+    process.env.PI_CODING_AGENT_DIR = join(root, 'p4-profile');
+    const cacheFile = join(root, 'p4-profile', 'megamind', 'hub-tool-capabilities-v1.json');
     const cwd = join(root, 'p4-repo');
     mkdirSync(cwd);
     execFileSync('git', ['init', '-q', cwd]);
@@ -3418,6 +3422,7 @@ try {
       if (ctx) await fire('session_shutdown', { reason: 'new' }, ctx);
       if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
       else process.env.ARCA_MEGAMIND_CACHE = priorCache;
+      process.env.PI_CODING_AGENT_DIR = priorProfile;
       globalThis.fetch = savedFetch;
     }
   }
@@ -3483,9 +3488,35 @@ try {
         assert.equal(afterRefusal, 3);
         assert.equal(reads(), 4);
       });
+      // A rewrite with the same url and bearer is a new mm version too: one new /v1/status for both consumers.
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 3, version: 't' }));
+      statuses.length = 0;
+      await hubProxy(env, mmFetch);
+      await mmFeatures({ env, fetch: mmFetch });
+      ok('P4 mm: an api.json rewritten with the same url and bearer is asked /v1/status again, once', () => assert.equal(statuses.length, 1));
+      // A failed status is the same answer for the proxy decision and mmFeatures (no
+      // direct credentials while mmFeatures sees hub_proxy_v1); the next version asks again.
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 4, version: 't' }));
+      statuses.length = 0;
+      let down = true;
+      const flaky = async (url, init) => down && new URL(String(url)).pathname === '/v1/status' ? new Response(null, { status: 503 }) : mmFetch(url, init);
+      const failedProxy = await hubProxy(env, flaky);
+      down = false;
+      const failedFeatures = await mmFeatures({ env, fetch: flaky });
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 5, version: 't' }));
+      const recoveredFeatures = await mmFeatures({ env, fetch: flaky });
+      const recoveredProxy = await hubProxy(env, flaky);
+      ok('P4 mm: the proxy decision and mmFeatures share one status per api.json version, failure included', () => {
+        assert.equal(failedProxy, undefined);
+        assert.deepEqual([...failedFeatures], [], 'mmFeatures sees the same failed status, not a later success');
+        assert.ok(recoveredFeatures.has('hub_proxy_v1'));
+        assert.equal(recoveredProxy?.url, 'http://127.0.0.1:54302', 'and the proxy decision follows the same new answer');
+        assert.equal(statuses.length, 1, 'one successful status for both');
+      });
       rmSync(apiFile);
+      const readsBefore = reads();
       await assert.rejects(mmCall({ env, fetch: mmFetch }, 'GET', '/v1/sessions'), /mm_unavailable: mm is not running/);
-      ok('P4 mm: a removed api.json is mm gone, cache or not', () => assert.equal(reads(), 4));
+      ok('P4 mm: a removed api.json is mm gone, cache or not', () => assert.equal(reads(), readsBefore));
     } finally {
       resetHubProxy();
       readCount.file = undefined;
@@ -3498,6 +3529,8 @@ try {
     const mmHome = join(root, 'p4-delta-home');
     mkdirSync(join(mmHome, 'mm'), { recursive: true });
     writeFileSync(join(mmHome, 'mm', 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54303', token: 'p4-delta', pid: 1, version: 't' }));
+    // Every answer is a real 500-char delta (d1, d2, d3), then nothing changes.
+    const text = n => `Delta ${n}: ${String(n).repeat(491)}`;
     const deltas = [];
     let lag = 1000;
     const mmFetch = async (url, init = {}) => {
@@ -3506,9 +3539,12 @@ try {
       if (u.pathname === '/v1/sessions' && init.method === 'POST') return Response.json({ session_id: 'p4', context: { static: { hash: 'h1', text: 'Layer one.' } } });
       if (u.pathname.endsWith('/context/delta')) {
         const since = u.searchParams.get('since');
-        deltas.push(since);
+        deltas.push(`${u.pathname.split('/')[3]}:${since ?? ''}`);
         await new Promise(done => setTimeout(done, lag));
-        return since ? new Response(null, { status: 204 }) : Response.json({ hash: 'd1', text: 'Late delta: branch main is dirty.' });
+        // The previous session's last request answers after the next session opened.
+        if (since === 'd3' && lag === 300) return Response.json({ hash: 'old9', text: 'old session' });
+        const n = since ? Number(since.slice(1)) + 1 : 1;
+        return n > 3 ? new Response(null, { status: 204 }) : Response.json({ hash: `d${n}`, text: text(n) });
       }
       return new Response(null, { status: 204 });
     };
@@ -3519,37 +3555,73 @@ try {
     globalThis.fetch = (url, init) => String(url).startsWith('http://127.0.0.1:54303') ? mmFetch(url, init) : savedFetch(url, init);
     const handlers = new Map();
     extension({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {} });
-    const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => 'p4-delta-session', getBranch: () => [], getEntries: () => [] } };
+    let sessionId = 'p4-delta-one';
+    const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => sessionId, getBranch: () => [], getEntries: () => [] } };
     const start = async event => {
       const began = performance.now();
       const result = Object.assign({}, ...(await Promise.all(handlers.get('before_agent_start').map(handler => handler(event, ctx)))).filter(Boolean));
       return { took: performance.now() - began, result };
     };
+    const user = () => start({ systemPrompt: 'BASE', messageType: 'user' });
+    const shown = turn => turn.result.message?.content.replace(/^<megamind_context_delta>\n|\n<\/megamind_context_delta>$/gu, '');
+    const settle = async count => {
+      for (const handler of handlers.get('agent_settled')) await handler({}, ctx);
+      for (let i = 0; i < 100 && deltas.length < count; i++) await new Promise(done => setTimeout(done, 10));
+      await new Promise(done => setTimeout(done, 30));
+    };
     try {
       for (const handler of handlers.get('session_start')) await handler({}, ctx);
-      const turn1 = await start({ systemPrompt: 'BASE', messageType: 'user' });
+      const turn1 = await user();
       await new Promise(done => setTimeout(done, lag + 200));
       const custom = await start({ systemPrompt: 'BASE', messageType: 'custom', message: { customType: 'x' } });
-      const turn2 = await start({ systemPrompt: 'BASE', messageType: 'user' });
-      const turn3 = await start({ systemPrompt: 'BASE', messageType: 'user' });
-      console.log(`  P4 delta: mm answers in ${lag} ms; user turns took ${[turn1, turn2, turn3].map(turn => turn.took.toFixed(1)).join(' / ')} ms`);
-      ok('P4 delta: a 1 s /context/delta does not hold the turn (< 150 ms); it arrives with the next user turn exactly once', () => {
-        assert.ok(turn1.took < 150, `turn 1 took ${turn1.took} ms`);
-        assert.ok(turn2.took < 150, `turn 2 took ${turn2.took} ms`);
+      const turn2 = await user();
+      const turn3 = await user();
+      const turn4 = await user();
+      console.log(`  P4 delta: mm answers in ${lag} ms; user turns took ${[turn1, turn2, turn3, turn4].map(turn => turn.took.toFixed(1)).join(' / ')} ms`);
+      ok('P4 delta: a 1 s /context/delta does not hold the turn (< 150 ms); the late answer rides the next user turn, whole and once', () => {
+        for (const turn of [turn1, turn2, turn3, turn4]) assert.ok(turn.took < 150, `a user turn took ${turn.took} ms`);
         assert.equal(turn1.result.message, undefined);
         assert.match(turn1.result.systemPrompt, /Layer one\./, 'Layer 1 came with the open');
         assert.equal(custom.result.message, undefined, 'a custom turn never takes Layer 2');
-        assert.equal(turn2.result.message.content, '<megamind_context_delta>\nLate delta: branch main is dirty.\n</megamind_context_delta>');
-        assert.equal(turn3.result.message, undefined, 'delivered once');
-        assert.equal(turn3.result.systemPrompt, turn1.result.systemPrompt);
-        assert.deepEqual(deltas, [null, 'd1'], 'one request at a time, each since the last answer');
+        assert.equal(shown(turn2), text(1), 'the late answer, delivered whole');
+        assert.equal(turn3.result.message, undefined, 'delivered once; the next one is late again');
+        assert.equal(turn4.result.message, undefined);
+        assert.equal(turn4.result.systemPrompt, turn1.result.systemPrompt);
+        assert.deepEqual(deltas, ['p4-delta-one:', 'p4-delta-one:d1'], 'nothing asked while an answer was undelivered or one was in flight');
       });
-      // Prefetch on settle: the next user turn finds the delta already here.
+      await new Promise(done => setTimeout(done, lag + 200));
       lag = 0;
-      await new Promise(done => setTimeout(done, 1100));
-      for (const handler of handlers.get('agent_settled')) await handler({}, ctx);
-      for (let i = 0; i < 100 && deltas.length < 3; i++) await new Promise(done => setTimeout(done, 10));
-      ok('P4 delta: agent_settled prefetches the next Layer 2', () => assert.equal(deltas.length, 3));
+      await settle(3);
+      const afterSettle = deltas.length;
+      const turn5 = await user();
+      await settle(3);
+      const turn6 = await user();
+      const turn7 = await user();
+      ok('P4 delta: an undelivered answer goes first and alone; nothing is fetched past it; agent_settled prefetches the next', () => {
+        assert.equal(afterSettle, 2, 'settle does not fetch past the undelivered d2');
+        assert.equal(shown(turn5), text(2));
+        assert.equal(shown(turn6), text(3), 'prefetched on settle, delivered whole');
+        assert.equal(turn7.result.message, undefined);
+        assert.deepEqual(deltas, ['p4-delta-one:', 'p4-delta-one:d1', 'p4-delta-one:d2', 'p4-delta-one:d3']);
+      });
+      // A request of the previous session in flight at shutdown never feeds the next session's cursor.
+      lag = 300;
+      await user();
+      for (const handler of handlers.get('session_shutdown')) await handler({ reason: 'new' }, ctx);
+      sessionId = 'p4-delta-two';
+      for (const handler of handlers.get('session_start')) await handler({}, ctx);
+      await new Promise(done => setTimeout(done, 400));
+      const fresh = await user();
+      await new Promise(done => setTimeout(done, 400));
+      const next = await user();
+      lag = 0;
+      const last = await user();
+      ok('P4 delta: a new session asks its own Layer 2 from the start; the old session\'s late answer moves no cursor and is never delivered', () => {
+        assert.deepEqual(deltas.slice(4), ['p4-delta-one:d3', 'p4-delta-two:', 'p4-delta-two:d1']);
+        assert.equal(fresh.result.message, undefined);
+        assert.equal(shown(next), text(1));
+        assert.equal(shown(last), text(2));
+      });
     } finally {
       for (const handler of handlers.get('session_shutdown')) await handler({ reason: 'quit' }, ctx);
       globalThis.fetch = savedFetch;
@@ -3559,19 +3631,24 @@ try {
   }
 
   {
-    // P4: seen() reads the session entries once, then keeps its own set of local ids.
+    // P4: seen() reads the session entries once, then keeps its own set of local ids;
+    // a batch's ids join it only after its delivery returned.
     const { resetHubProxy } = await jiti.import(join(repo, 'extensions/megamind/hub-proxy.ts'));
     const mmHome = join(root, 'p4-local-home');
     mkdirSync(join(mmHome, 'mm'), { recursive: true });
     writeFileSync(join(mmHome, 'mm', 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54304', token: 'p4-local', pid: 1, version: 't' }));
     const item = id => ({ id, from_session_id: 'cc-session-0000bb', from_label: 'other', from_harness: 'claude-code', body: `item ${id}` });
-    const batches = [{ items: [item('old'), item('a'), item('b')], cursor: 'c1' }, { items: [item('b'), item('c')], cursor: 'c2' }];
+    // By cursor: an unacknowledged batch comes again.
+    const batches = { '': { items: [item('old'), item('a'), item('b')], cursor: 'c1' }, c1: { items: [item('b'), item('c')], cursor: 'c2' } };
+    const acks = [];
+    let failDelivery = true;
     const mmFetch = async (url, init = {}) => {
       const u = new URL(String(url));
       if (u.pathname === '/v1/status') return Response.json({ features: ['sessions_v1', 'local_messages_v1'] });
       if (u.pathname === '/v1/sessions' && init.method === 'POST') return Response.json({ session_id: 'p4l' });
+      if (u.pathname.endsWith('/inbox/ack')) { acks.push(JSON.parse(init.body).cursor); return new Response(null, { status: 204 }); }
       if (u.pathname.endsWith('/inbox')) {
-        const next = batches.shift();
+        const next = batches[u.searchParams.get('cursor') ?? ''];
         if (next) return Response.json(next);
         await new Promise((done, fail) => init.signal?.addEventListener('abort', () => fail(init.signal.reason)));
       }
@@ -3587,13 +3664,20 @@ try {
     const delivered = [];
     const handlers = new Map();
     extension({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {},
-      sendMessage: message => { if (message.customType === 'megamind-local') { delivered.push(...message.details.localIds); entries.push({ type: 'custom_message', ...message }); } } });
+      sendMessage: message => {
+        if (message.customType !== 'megamind-local') return;
+        if (failDelivery) { failDelivery = false; throw new Error('fixture: delivery failed'); }
+        delivered.push(...message.details.localIds); entries.push({ type: 'custom_message', ...message });
+      } });
     const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => 'p4-local-session', getBranch: () => [], getEntries: () => { entryReads++; return [...entries]; } } };
     try {
       for (const handler of handlers.get('session_start')) await handler({}, ctx);
-      for (let i = 0; i < 200 && delivered.length < 3; i++) await new Promise(done => setTimeout(done, 25));
-      ok('P4 local: seen() reads the entries once, skips what was inserted before, and never delivers an id twice', () => {
+      // The failed delivery is retried after the loop's 5 s back-off.
+      for (let i = 0; i < 400 && delivered.length < 3; i++) await new Promise(done => setTimeout(done, 25));
+      ok('P4 local: seen() reads the entries once, skips what was inserted before, retries a failed delivery, and never delivers an id twice', () => {
+        assert.equal(failDelivery, false, 'the first delivery failed');
         assert.deepEqual(delivered, ['a', 'b', 'c']);
+        assert.deepEqual(acks, ['c1', 'c2'], 'the failed batch was not acknowledged');
         assert.equal(entryReads, 1);
       });
     } finally {
