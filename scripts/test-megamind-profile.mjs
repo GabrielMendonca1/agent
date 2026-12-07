@@ -11,7 +11,7 @@
  */
 import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -280,6 +280,100 @@ try {
 			assert.equal(megamindProfile({ MEGAMIND_HOME: custom, MEGAMIND_COMPANY: "zeta" }, mm).enrollment.tokenFile, join(dir, "zeta.token"));
 			assert.equal(megamindProfile({ MEGAMIND_HOME: custom, MEGAMIND_COMPANY: "omni" }, mm).id, "none");
 			assert.equal(megamindProfile({ MEGAMIND_COMPANY: "omni" }, mm).id, "omni");
+		});
+
+		// P4: the company list is cached (it runs on every RPC) but stays a security boundary.
+		const { enrolledCompanies, resetCompaniesCache } = await load("profile");
+		const listed = (env = {}) => enrolledCompanies(env, mm).map(company => company.id);
+		const fresh = (env = {}) => { resetCompaniesCache(); return enrolledCompanies(env, mm); };
+		const activePath = join(mm, ".config", "megamind", "active.json");
+		test("P4 the cached company list equals a fresh read", () => {
+			const cached = enrolledCompanies({}, mm);
+			assert.deepEqual(enrolledCompanies({}, mm), cached);
+			assert.deepEqual(fresh(), cached);
+			assert.deepEqual(cached.map(company => company.id), ["lumen", "omni"]);
+		});
+		test("P4 the cache notices a company file added, rewritten or removed at once", () => {
+			listed();
+			enroll("nova", "Nova");
+			assert.deepEqual(listed(), ["lumen", "nova", "omni"]);
+			enroll("nova", "Nova Renamed");
+			assert.equal(enrolledCompanies({}, mm).find(company => company.id === "nova").label, "Nova Renamed");
+			// Rewritten to a token outside the active account: fail closed at once.
+			writeFileSync(join(companiesDir, "nova.json"), JSON.stringify({ slug: "nova", name: "Nova", account,
+				mcp_url: "https://nova.example/api/nova/mcp", events_url: "https://nova.example/api/nova/events",
+				token_file: join(mm, ".config", "megamind", "accounts", "acc_bbbbbbbbbbbbbbbbbbbb", "nova.token") }));
+			assert.deepEqual(listed(), ["lumen", "omni"]);
+			rmSync(join(companiesDir, "nova.json"));
+			assert.deepEqual(listed(), ["lumen", "omni"]);
+			enroll("nova", "Nova");
+			assert.deepEqual(listed(), ["lumen", "nova", "omni"]);
+			rmSync(join(companiesDir, "nova.json"));
+			assert.deepEqual(listed(), ["lumen", "omni"]);
+		});
+		test("P4 a cached enrollment whose token path now resolves into another account is dropped at once", () => {
+			const accounts = join(mm, ".config", "megamind", "accounts");
+			const mine = join(accounts, account, "real-keys"), foreign = join(accounts, "acc_dddddddddddddddddddd", "real-keys");
+			for (const dir of [mine, foreign]) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "nova.token"), "t"); }
+			// The link sits in a folder the cache key does not lstat (only the config chain is keyed).
+			mkdirSync(join(accounts, account, "vault"), { recursive: true });
+			const link = join(accounts, account, "vault", "keys");
+			symlinkSync(mine, link);
+			writeFileSync(join(companiesDir, "nova.json"), JSON.stringify({ slug: "nova", name: "Nova", account,
+				mcp_url: "https://nova.example/api/nova/mcp", events_url: "https://nova.example/api/nova/events", token_file: join(link, "nova.token") }));
+			try {
+				assert.deepEqual(listed(), ["lumen", "nova", "omni"]);
+				assert.deepEqual(listed(), ["lumen", "nova", "omni"], "a cache hit");
+				// Only the directory link moves: the config, the companies dir and active.json are unchanged.
+				unlinkSync(link);
+				symlinkSync(foreign, link);
+				assert.deepEqual(listed(), ["lumen", "omni"], "the hit is revalidated before any credential is handed out");
+			} finally {
+				rmSync(join(companiesDir, "nova.json"), { force: true });
+				rmSync(join(accounts, account, "vault"), { recursive: true, force: true });
+				rmSync(mine, { recursive: true, force: true });
+				rmSync(join(accounts, "acc_dddddddddddddddddddd"), { recursive: true, force: true });
+			}
+			assert.deepEqual(listed(), ["lumen", "omni"]);
+		});
+		test("P4 the cache notices sign-out, Personal, an account switch and a missing or odd active.json at once", () => {
+			const other = "acc_cccccccccccccccccccc";
+			const otherDir = join(mm, ".config", "megamind", "accounts", other, "companies");
+			mkdirSync(otherDir, { recursive: true });
+			writeFileSync(join(otherDir, "vega.json"), JSON.stringify({ slug: "vega", name: "Vega", account: other,
+				mcp_url: "https://vega.example/api/vega/mcp", events_url: "https://vega.example/api/vega/events", token_file: join(otherDir, "vega.token") }));
+			try {
+				assert.deepEqual(listed(), ["lumen", "omni"]);
+				writeFileSync(activePath, JSON.stringify({ account, signed_out: true }));
+				assert.deepEqual(listed(), []);
+				writeFileSync(activePath, JSON.stringify({ account, personal: true }));
+				assert.deepEqual(listed(), []);
+				writeFileSync(activePath, JSON.stringify({ account: other }));
+				assert.deepEqual(listed(), ["vega"], "the other account's companies, never the previous one's");
+				assert.equal(megamindProfile({ MEGAMIND_COMPANY: "omni" }, mm).id, "none");
+				writeFileSync(activePath, JSON.stringify({ account }));
+				assert.deepEqual(listed(), ["lumen", "omni"]);
+				writeFileSync(activePath, "{not json");
+				assert.deepEqual(listed(), [], "an unreadable marker fails closed");
+				rmSync(activePath);
+				assert.deepEqual(listed(), ["arca", "omni"], "no marker: the legacy desktop configs");
+				mkdirSync(activePath);
+				assert.deepEqual(listed(), [], "a marker that is not a file fails closed");
+				rmSync(activePath, { recursive: true });
+			} finally {
+				writeFileSync(activePath, JSON.stringify({ account }));
+				rmSync(join(mm, ".config", "megamind", "accounts", other), { recursive: true, force: true });
+			}
+			assert.deepEqual(listed(), ["lumen", "omni"]);
+			assert.deepEqual(listed({ MEGAMIND_HOME: join(root, "custom-megamind-home") }), ["zeta"], "another root is another entry");
+		});
+		test("P4 enrolledCompanies x1000 reuses the list (timing printed)", () => {
+			const run = () => { const began = performance.now(); for (let i = 0; i < 1000; i++) enrolledCompanies({}, mm); return performance.now() - began; };
+			run();
+			const cached = run();
+			const uncached = (() => { const began = performance.now(); for (let i = 0; i < 1000; i++) { resetCompaniesCache(); enrolledCompanies({}, mm); } return performance.now() - began; })();
+			console.log(`  enrolledCompanies x1000: cached ${cached.toFixed(1)} ms, uncached ${uncached.toFixed(1)} ms`);
+			assert.ok(cached < uncached, `cached ${cached} ms vs uncached ${uncached} ms`);
 		});
 	}
 

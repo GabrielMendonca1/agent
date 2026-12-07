@@ -34,6 +34,8 @@ try {
   writeFileSync(config, JSON.stringify({ endpoint: 'https://mainframe.example/api/arca/mcp', token_file: tokenFile }));
   process.env.ARCA_MEGAMIND_CONFIG = config;
   process.env.HOME = process.env.USERPROFILE = root;
+  // The Agent profile (hub tool capabilities live there) is a temp dir, never the real one.
+  process.env.PI_CODING_AGENT_DIR = join(root, 'agent-profile');
   delete process.env.MEGAMIND_CONFIG;
   delete process.env.ARCA_MEGAMIND_AUTO;
   delete process.env.ARCA_PROJECTS_AUTO;

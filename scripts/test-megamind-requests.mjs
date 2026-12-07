@@ -4,13 +4,22 @@ import { pathToFileURL } from 'node:url';
 import { findTestPiRoot } from './lib/test-pi-root.mjs';
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, symlinkSync, unlinkSync, statSync, writeFileSync, rmSync, readFileSync, existsSync, truncateSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 const repo = resolve(import.meta.dirname, '..');
+// P4: counts the reads of one file (readCount.file) through node:fs/promises. Installed
+// before any extension module loads, since a loaded module keeps the function it imported.
+const readCount = { file: undefined, count: 0 };
+{
+  const fsp = (await import('node:fs/promises')).default;
+  const realReadFile = fsp.readFile;
+  fsp.readFile = function (path, ...rest) { if (readCount.file && String(path) === readCount.file) readCount.count++; return realReadFile.call(this, path, ...rest); };
+  syncBuiltinESMExports();
+}
 const piRoot = findTestPiRoot();
 const { createJiti } = createRequire(join(piRoot, 'package.json'))('jiti');
 const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: true, alias: {
@@ -27,7 +36,9 @@ try {
   process.env.HOME = process.env.USERPROFILE = root;
   delete process.env.MEGAMIND_CONFIG;
   // Run from an agent pane, the gate inherits the pane's child and Megamind settings; the fixtures are a top-level session.
-  for (const key of Object.keys(process.env)) if (/^(?:AGENT_CHILD|AGENT_JUICE_CHILD|AGENT_NO_DELEGATE|MEGAMIND_.+)$/u.test(key)) delete process.env[key];
+  for (const key of Object.keys(process.env)) if (/^(?:AGENT_CHILD|AGENT_JUICE_CHILD|AGENT_NO_DELEGATE|ARCA_MEGAMIND_CACHE|MEGAMIND_.+)$/u.test(key)) delete process.env[key];
+  // The Agent profile (hub tool capabilities live there) is a temp dir, never the real one.
+  process.env.PI_CODING_AGENT_DIR = join(root, 'agent-profile');
   writeFileSync(join(root, 'token'), 'fictional-device-credential', { mode: 0o600 });
   writeFileSync(join(root, 'config.json'), JSON.stringify({ endpoint: 'https://mainframe.example/api/arca/mcp', token_file: join(root, 'token') }));
   process.env.ARCA_MEGAMIND_CONFIG = join(root, 'config.json');
@@ -3146,6 +3157,9 @@ try {
   {
     // §9 V1: the session in mm's registry and the two-layer context, only behind mm's features.
     const { MmSession } = await jiti.import(join(repo, 'extensions/megamind/mm-local.ts'));
+    // mm's /v1/status is cached per mm (url + bearer) for 30 s: a fixture that changes
+    // mm's features in place stands for an mm restart, which forgets it.
+    const { resetHubProxy } = await jiti.import(join(repo, 'extensions/megamind/hub-proxy.ts'));
     const mmHome = join(root, 'mm-local-home');
     mkdirSync(join(mmHome, 'mm'), { recursive: true });
     writeFileSync(join(mmHome, 'mm', 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54215', token: 'fixture-mm-local', pid: 1, version: 't' }));
@@ -3167,7 +3181,7 @@ try {
       assert.deepEqual(calls.map(([m, path]) => `${m} ${path}`), ['GET /v1/status']);
       assert.equal(oldLayer, undefined);
     });
-    features = ['sessions_v1', 'context_v1'];
+    features = ['sessions_v1', 'context_v1']; resetHubProxy();
     calls.length = 0;
     const session = new MmSession(deps);
     await session.open({ session_id: 's1', cwd: '/w', pid: 7, pid_birth: '2026-12-05T00:00:00Z' });
@@ -3190,7 +3204,7 @@ try {
       const writes = calls.filter(([m]) => m === 'PUT' || m === 'DELETE').map(([m, path, body]) => [m, path, body]);
       assert.deepEqual(writes, [['PUT', '/v1/sessions/s1', { busy: true, note: 'editing' }], ['PUT', '/v1/sessions/s1', { busy: false, note: 'editing' }], ['DELETE', '/v1/sessions/s1', undefined]]);
     });
-    features = ['sessions_v1', 'context_v1', 'mcp_v1'];
+    features = ['sessions_v1', 'context_v1', 'mcp_v1']; resetHubProxy();
     calls.length = 0;
     const capped = new MmSession(deps);
     await capped.open({ session_id: 's3', cwd: '/w', pid: 7 });
@@ -3200,7 +3214,7 @@ try {
       assert.equal(long.length, 800);
     });
     // The extension: Layer 1 frozen in the system prompt, Layer 2 as a hidden message on user turns only.
-    features = ['sessions_v1', 'context_v1'];
+    features = ['sessions_v1', 'context_v1']; resetHubProxy();
     deltaText = 'Inbox: 1 pending.';
     calls.length = 0;
     const previous = Object.fromEntries(['MEGAMIND_HOME', 'MEGAMIND_CONFIG'].map(key => [key, process.env[key]]));
@@ -3235,7 +3249,7 @@ try {
       for (const handler of handlers.get('session_shutdown')) await handler({ reason: 'quit' }, ctx);
       ok('§9 Pi: session shutdown says bye to mm', () => assert.ok(calls.some(([m, path]) => m === 'DELETE' && path === '/v1/sessions/pi-session-1')));
       // Local presence (replaces peers): inbox long-poll + ack after insertion, transcript published on settle, tool.
-      features = ['sessions_v1', 'local_messages_v1'];
+      features = ['sessions_v1', 'local_messages_v1']; resetHubProxy();
       calls.length = 0;
       let localExtra = [];
       // l1 asks to steer while this session is busy: another session's data never steers the owner's run.
@@ -3482,6 +3496,448 @@ try {
       assert.equal(refused('coverage went from 80% to 100% (50%25 faster)'), false);
       assert.equal(redactLinks('https://x.example/?%74oken=abcdef&q=100%'), 'https://x.example/?%74oken=REDACTED&q=100%');
     });
+  }
+
+  {
+    // P4 (performance): the tool set freezes before turn 1; the heartbeat skips `who`
+    // when hello brought no new overlap.
+    // No ARCA_MEGAMIND_CACHE: the capabilities live in the Agent profile.
+    const priorCache = process.env.ARCA_MEGAMIND_CACHE, priorProfile = process.env.PI_CODING_AGENT_DIR;
+    delete process.env.ARCA_MEGAMIND_CACHE;
+    process.env.PI_CODING_AGENT_DIR = join(root, 'p4-profile');
+    const cacheFile = join(root, 'p4-profile', 'megamind', 'hub-tool-capabilities-v1.json');
+    const cwd = join(root, 'p4-repo');
+    mkdirSync(cwd);
+    execFileSync('git', ['init', '-q', cwd]);
+    const pause = ms => new Promise(done => setTimeout(done, ms));
+    let hub = { features: ['held_delivery', 'inbox_presence'], surface_v8: false };
+    let gate = Promise.withResolvers(), overlaps = [];
+    const hellos = [], whos = [];
+    globalThis.fetch = async (_url, init) => {
+      if (!init.body) return new Response(null, { status: 404 });
+      const { method, params } = JSON.parse(init.body);
+      const rpc = result => Response.json({ result });
+      if (method === 'initialize') { await gate.promise; return rpc({ capabilities: { arca: { core: 6, features: hub.features, surface_v8: hub.surface_v8, inbox_cursor: true, agent_cwd: true } } }); }
+      const { name, arguments: args } = params;
+      if (name === 'hello') { hellos.push(args); return rpc({ session: { owner_id: 'owner', overlaps }, you: { handle: 'gabriel' }, features: hub.features }); }
+      if (name === 'who') { whos.push(args); return rpc({ people: [{ handle: 'ana', sessions: [{ session_id: 'peer-ana-1', label: 'ana-pane', harness: 'pi', status: 'working' }] }] }); }
+      if (name === 'read') return rpc({ items: [], cursor: '' });
+      if (name === 'projects_list') return rpc({ items: [] });
+      return rpc({});
+    };
+    resetCore();
+    const handlers = new Map(), registered = new Map(), notices = [];
+    let active = [], sent = false;
+    const setCalls = [];
+    extension({ on: (name, fn) => handlers.set(name, [...(handlers.get(name) ?? []), fn]),
+      // Pi activates a tool when it is registered.
+      registerTool: tool => { if (!registered.has(tool.name)) active.push(tool.name); registered.set(tool.name, tool); },
+      registerCommand() {}, registerMessageRenderer() {}, appendEntry() {},
+      sendMessage: message => { if (message.customType === 'arca-megamind-peer') notices.push(message.content); },
+      getAllTools: () => [...registered.keys()].map(name => ({ name })), getActiveTools: () => [...active],
+      setActiveTools: next => { setCalls.push({ afterRequest: sent, next: [...next] }); active = [...next]; } });
+    const session = id => ({ cwd, hasUI: false, isIdle: () => true, abort() {}, shutdown() {},
+      sessionManager: { getSessionId: () => id, getBranch: () => [], getEntries: () => [] } });
+    const fire = async (name, event, ctx) => { for (const fn of handlers.get(name) ?? []) await fn(event, ctx); };
+    const turn = async ctx => {
+      const began = performance.now();
+      await fire('before_agent_start', { messageType: 'user', systemPrompt: 'BASE' }, ctx);
+      const took = performance.now() - began;
+      await fire('before_provider_request', { payload: {} }, ctx);
+      sent = true;
+      return took;
+    };
+    const cached = () => Object.values(JSON.parse(readFileSync(cacheFile, 'utf8'))).map(({ features, surfaceV8 }) => ({ features, surfaceV8 }));
+    const realInterval = globalThis.setInterval;
+    let heartbeat;
+    globalThis.setInterval = (fn, delay, ...args) => { if (delay === 60_000) heartbeat ??= fn; return realInterval(fn, delay, ...args); };
+    let ctx;
+    try {
+      // Session 1, no cache: the hub answers only after turn 1 was sent.
+      ctx = session('019a0000-0000-7000-8000-0000000000f1');
+      await fire('session_start', {}, ctx);
+      const firstWait = await turn(ctx);
+      const declared = [...active];
+      gate.resolve();
+      for (let i = 0; i < 300 && (!hellos.length || !existsSync(cacheFile)); i++) await pause(10);
+      console.log(`  P4 tools: first turn without a cache waited ${firstWait.toFixed(0)} ms for the hub`);
+      ok('P4 tools: a hub answering after turn 1 was sent never changes the tool set (no setActiveTools after the first request); the answer is cached', () => {
+        assert.ok(hellos.length >= 1, 'the hub answered');
+        assert.deepEqual(setCalls.filter(call => call.afterRequest), []);
+        assert.deepEqual(active, declared, 'the declared set stayed as it was at turn 1');
+        assert.ok(declared.includes('megamind_task'), 'the board tools stayed declared (they answer unsupported_feature on this hub)');
+        assert.ok(firstWait >= 900 && firstWait < 2000, `the first turn waits at most ~1 s for the hub (${firstWait} ms)`);
+        assert.deepEqual(cached(), [{ features: [], surfaceV8: false }]);
+      });
+      const board = await registered.get('megamind_task').execute('p4', { op: 'open', room: 'r', title: 't', body: 'b' }, undefined, undefined, ctx);
+      ok('P4 tools: a frozen tool the hub lacks answers unsupported_feature instead of crashing', () => assert.match(board.content[0].text, /unsupported_feature|collab_v7/));
+      await fire('session_shutdown', { reason: 'new' }, ctx);
+
+      // Session 2: the cache aligns the tools before turn 1; the hub (now collab_v7 + v8) answers after it.
+      sent = false; setCalls.length = 0;
+      hub = { features: ['held_delivery', 'inbox_presence', 'collab_v7'], surface_v8: true };
+      gate = Promise.withResolvers();
+      const hellosBefore = hellos.length;
+      ctx = session('019a0000-0000-7000-8000-0000000000f2');
+      await fire('session_start', {}, ctx);
+      const aligned = setCalls.map(call => call.next);
+      const secondWait = await turn(ctx);
+      gate.resolve();
+      for (let i = 0; i < 300 && (hellos.length === hellosBefore || cached()[0]?.surfaceV8 !== true); i++) await pause(10);
+      console.log(`  P4 tools: first turn with a cache took ${secondWait.toFixed(1)} ms`);
+      ok('P4 tools: with cached capabilities the tools are aligned at session start, before turn 1, without waiting', () => {
+        assert.equal(aligned.length, 1);
+        assert.equal(aligned[0].includes('megamind_task'), false, 'no collab_v7 cached: the board tools leave before turn 1');
+        assert.equal(aligned[0].some(name => name === 'megamind_status'), false, 'no surface_v8 cached');
+        assert.ok(secondWait < 150, `${secondWait} ms`);
+        assert.deepEqual(setCalls.filter(call => call.afterRequest), [], 'the later hub answer does not touch the frozen set');
+        assert.deepEqual(cached(), [{ features: ['collab_v7'], surfaceV8: true }], 'it only updates the cache');
+      });
+      await fire('session_shutdown', { reason: 'new' }, ctx);
+
+      // Session 3: a new session realigns from the updated cache.
+      sent = false; setCalls.length = 0; heartbeat = undefined;
+      ctx = session('019a0000-0000-7000-8000-0000000000f3');
+      await fire('session_start', {}, ctx);
+      const realigned = setCalls.map(call => call.next);
+      ok('P4 tools: the next session start realigns before its turn 1', () => {
+        assert.equal(realigned.length, 1);
+        assert.ok(realigned[0].includes('megamind_task') && realigned[0].includes('megamind_status'));
+      });
+      await turn(ctx);
+
+      // Presence round: a hello with no new overlap makes no `who`.
+      for (let i = 0; i < 300 && !heartbeat; i++) await pause(10);
+      assert.ok(heartbeat, 'presence did not start');
+      whos.length = 0;
+      await heartbeat();
+      await heartbeat();
+      const quiet = whos.length;
+      overlaps = [{ session_id: 'peer-ana-1', paths: ['src/a.ts'], label: 'ana-pane' }];
+      await heartbeat();
+      const announced = whos.length, noticed = notices.length;
+      await heartbeat();
+      overlaps = [{ session_id: ctx.sessionManager.getSessionId(), paths: ['src/a.ts'] }];
+      await heartbeat();
+      ok('P4 presence: heartbeats without a new overlap make zero who calls; a new overlap still asks who and announces once', () => {
+        assert.equal(quiet, 0);
+        assert.equal(announced, 1);
+        assert.equal(noticed, 1);
+        assert.match(notices[0], /src\/a\.ts/);
+        assert.equal(whos.length, 1, 'the same overlap again, or one with itself, asks nothing');
+        assert.equal(notices.length, 1);
+      });
+    } finally {
+      globalThis.setInterval = realInterval;
+      if (ctx) await fire('session_shutdown', { reason: 'new' }, ctx);
+      if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
+      else process.env.ARCA_MEGAMIND_CACHE = priorCache;
+      process.env.PI_CODING_AGENT_DIR = priorProfile;
+      globalThis.fetch = savedFetch;
+    }
+  }
+
+  {
+    // P4: mm's api.json is read once per version and /v1/status once per TTL, shared
+    // by mmCall, mmFeatures and the hub proxy check.
+    const { mmCall, mmFeatures } = await jiti.import(join(repo, 'extensions/megamind/mm-local.ts'));
+    const { hubProxy, resetHubProxy } = await jiti.import(join(repo, 'extensions/megamind/hub-proxy.ts'));
+    const mmHome = join(root, 'p4-mm-home'), apiFile = join(mmHome, 'mm', 'api.json');
+    readCount.file = apiFile;
+    const reads = () => readCount.count;
+    mkdirSync(join(mmHome, 'mm'), { recursive: true });
+    writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54301', token: 'p4-token-one', pid: 1, version: 't' }));
+    const env = { MEGAMIND_HOME: mmHome };
+    const statuses = [], bearers = [];
+    let refuse = false;
+    const mmFetch = async (url, init = {}) => {
+      if (refuse) throw new TypeError('fetch failed');
+      const u = new URL(String(url));
+      bearers.push(new Headers(init.headers).get('authorization'));
+      if (u.pathname === '/v1/status') { statuses.push(u.origin); return Response.json({ features: ['hub_proxy_v1', 'sessions_v1'] }); }
+      return Response.json({ ok: true });
+    };
+    try {
+      resetHubProxy();
+      const N = 50;
+      const began = performance.now();
+      for (let i = 0; i < N; i++) {
+        await mmCall({ env, fetch: mmFetch }, 'GET', '/v1/sessions');
+        await hubProxy(env, mmFetch);
+        await mmFeatures({ env, fetch: mmFetch });
+      }
+      const took = performance.now() - began;
+      console.log(`  P4 mm: ${N} x (mmCall + hubProxy + mmFeatures) in ${took.toFixed(1)} ms: ${reads()} api.json read, ${statuses.length} /v1/status`);
+      ok('P4 mm: consecutive mmCall/hubProxy/mmFeatures calls read api.json once and ask /v1/status once within the TTL', () => {
+        assert.equal(reads(), 1);
+        assert.equal(statuses.length, 1);
+        assert.ok(bearers.every(bearer => bearer === 'Bearer p4-token-one'));
+      });
+      // mm restarts: a new api.json (new port and bearer) is picked up on the next call.
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 2, version: 't' }));
+      bearers.length = 0;
+      await mmCall({ env, fetch: mmFetch }, 'GET', '/v1/sessions');
+      const proxy = await hubProxy(env, mmFetch);
+      ok('P4 mm: a rewritten api.json is read on the next call, with one new /v1/status', () => {
+        assert.equal(reads(), 2);
+        assert.deepEqual(statuses, ['http://127.0.0.1:54301', 'http://127.0.0.1:54302']);
+        assert.deepEqual(bearers, ['Bearer p4-token-two-longer', 'Bearer p4-token-two-longer']);
+        assert.equal(proxy.url, 'http://127.0.0.1:54302');
+      });
+      // A refused connection forgets the cached api.json: the next call reads the file again.
+      refuse = true;
+      await assert.rejects(mmCall({ env, fetch: mmFetch }, 'GET', '/v1/sessions'), /mm_unavailable/);
+      refuse = false;
+      await mmCall({ env, fetch: mmFetch }, 'GET', '/v1/sessions');
+      const afterRefusal = reads();
+      // mm's own 401 (a stale bearer) forgets it too.
+      const reject401 = async () => Response.json({ error: 'unauthenticated' }, { status: 401 });
+      await assert.rejects(mmCall({ env, fetch: reject401 }, 'GET', '/v1/sessions'), /unauthenticated/);
+      await mmCall({ env, fetch: mmFetch }, 'GET', '/v1/sessions');
+      ok('P4 mm: a refused connection or an mm 401 makes the next call re-read api.json', () => {
+        assert.equal(afterRefusal, 3);
+        assert.equal(reads(), 4);
+      });
+      // A rewrite with the same url and bearer is a new mm version too: one new /v1/status for both consumers.
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 3, version: 't' }));
+      statuses.length = 0;
+      await hubProxy(env, mmFetch);
+      await mmFeatures({ env, fetch: mmFetch });
+      ok('P4 mm: an api.json rewritten with the same url and bearer is asked /v1/status again, once', () => assert.equal(statuses.length, 1));
+      // A failed status is the same answer for the proxy decision and mmFeatures (no
+      // direct credentials while mmFeatures sees hub_proxy_v1); the next version asks again.
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 4, version: 't' }));
+      statuses.length = 0;
+      let down = true;
+      const flaky = async (url, init) => down && new URL(String(url)).pathname === '/v1/status' ? new Response(null, { status: 503 }) : mmFetch(url, init);
+      const failedProxy = await hubProxy(env, flaky);
+      down = false;
+      const failedFeatures = await mmFeatures({ env, fetch: flaky });
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 5, version: 't' }));
+      const recoveredFeatures = await mmFeatures({ env, fetch: flaky });
+      const recoveredProxy = await hubProxy(env, flaky);
+      ok('P4 mm: the proxy decision and mmFeatures share one status per api.json version, failure included', () => {
+        assert.equal(failedProxy, undefined);
+        assert.deepEqual([...failedFeatures], [], 'mmFeatures sees the same failed status, not a later success');
+        assert.ok(recoveredFeatures.has('hub_proxy_v1'));
+        assert.equal(recoveredProxy?.url, 'http://127.0.0.1:54302', 'and the proxy decision follows the same new answer');
+        assert.equal(statuses.length, 1, 'one successful status for both');
+      });
+      // A status 401 (stale bearer) or a refused connection is not a 5 s "no mm": the next
+      // call reads api.json again and asks again, so a recovered proxy is used at once.
+      for (const [label, once] of [['401', async () => new Response(null, { status: 401 })], ['refusal', async () => { throw new TypeError('fetch failed'); }]]) {
+        writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 6, version: label }));
+        statuses.length = 0;
+        let first = true;
+        const stale = async (url, init) => { if (first && new URL(String(url)).pathname === '/v1/status') { first = false; return once(); } return mmFetch(url, init); };
+        const readsAt = reads();
+        const rejected = await hubProxy(env, stale);
+        const recovered = await hubProxy(env, stale);
+        ok(`P4 mm: a status ${label} forgets api.json; the next hubProxy reads it again and takes the proxy`, () => {
+          assert.equal(rejected, undefined);
+          assert.equal(recovered?.url, 'http://127.0.0.1:54302');
+          assert.equal(reads() - readsAt, 2);
+          assert.equal(statuses.length, 1);
+        });
+      }
+      // A timeout keeps the short back-off: a hung mm is not asked on every call.
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 7, version: 't' }));
+      let hung = 0;
+      const timingOut = async (url, init) => { if (new URL(String(url)).pathname === '/v1/status') { hung++; throw new DOMException('timed out', 'TimeoutError'); } return mmFetch(url, init); };
+      await hubProxy(env, timingOut);
+      const readsAfterTimeout = reads();
+      await hubProxy(env, timingOut);
+      await mmFeatures({ env, fetch: timingOut });
+      ok('P4 mm: a status timeout is kept for the back-off, for both consumers', () => {
+        assert.equal(hung, 1);
+        assert.equal(reads(), readsAfterTimeout);
+      });
+      // Concurrent cold callers share one read and one status, so they agree on the route.
+      writeFileSync(apiFile, JSON.stringify({ url: 'http://127.0.0.1:54302', token: 'p4-token-two-longer', pid: 8, version: 't' }));
+      statuses.length = 0;
+      const readsCold = reads();
+      const [p1, p2, f1, p3, f2] = await Promise.all([hubProxy(env, mmFetch), hubProxy(env, mmFetch), mmFeatures({ env, fetch: mmFetch }), hubProxy(env, mmFetch), mmFeatures({ env, fetch: mmFetch })]);
+      ok('P4 mm: concurrent cold hubProxy/mmFeatures calls make one api.json read and one /v1/status, and agree', () => {
+        assert.equal(reads() - readsCold, 1);
+        assert.equal(statuses.length, 1);
+        assert.ok(p1 && p1 === p2 && p2 === p3);
+        assert.ok(f1.has('hub_proxy_v1') && f2.has('hub_proxy_v1'));
+      });
+      rmSync(apiFile);
+      const readsBefore = reads();
+      await assert.rejects(mmCall({ env, fetch: mmFetch }, 'GET', '/v1/sessions'), /mm_unavailable: mm is not running/);
+      ok('P4 mm: a removed api.json is mm gone, cache or not', () => assert.equal(reads(), readsBefore));
+    } finally {
+      resetHubProxy();
+      readCount.file = undefined;
+    }
+  }
+
+  {
+    // P4: Layer 2 never holds a user turn more than ~50 ms; a late delta rides the next user turn, once.
+    const { resetHubProxy } = await jiti.import(join(repo, 'extensions/megamind/hub-proxy.ts'));
+    const mmHome = join(root, 'p4-delta-home');
+    mkdirSync(join(mmHome, 'mm'), { recursive: true });
+    writeFileSync(join(mmHome, 'mm', 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54303', token: 'fixture-bearer-delta-9f3a', pid: 1, version: 't' }));
+    // Every answer is a real 500-char delta (d1, d2, d3), then nothing changes.
+    const text = n => `Delta ${n}: ${String(n).repeat(491)}`;
+    const deltas = [];
+    let lag = 1000;
+    const mmFetch = async (url, init = {}) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/v1/status') return Response.json({ features: ['sessions_v1', 'context_v1'] });
+      if (u.pathname === '/v1/sessions' && init.method === 'POST') return Response.json({ session_id: 'p4', context: { static: { hash: 'h1', text: 'Layer one.' } } });
+      if (u.pathname.endsWith('/context/delta')) {
+        const since = u.searchParams.get('since');
+        deltas.push(`${u.pathname.split('/')[3]}:${since ?? ''}`);
+        await new Promise(done => setTimeout(done, lag));
+        // The previous session's last request answers after the next session opened.
+        if (since === 'd3' && lag === 300) return Response.json({ hash: 'old9', text: 'old session' });
+        const n = since ? Number(since.slice(1)) + 1 : 1;
+        return n > 3 ? new Response(null, { status: 204 }) : Response.json({ hash: `d${n}`, text: text(n) });
+      }
+      return new Response(null, { status: 204 });
+    };
+    const previous = Object.fromEntries(['MEGAMIND_HOME', 'MEGAMIND_CONFIG'].map(key => [key, process.env[key]]));
+    process.env.MEGAMIND_HOME = mmHome;
+    process.env.MEGAMIND_CONFIG = 'none';
+    resetHubProxy();
+    globalThis.fetch = (url, init) => String(url).startsWith('http://127.0.0.1:54303') ? mmFetch(url, init) : savedFetch(url, init);
+    const handlers = new Map();
+    extension({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {} });
+    let sessionId = 'p4-delta-one';
+    const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => sessionId, getBranch: () => [], getEntries: () => [] } };
+    const start = async event => {
+      const began = performance.now();
+      const result = Object.assign({}, ...(await Promise.all(handlers.get('before_agent_start').map(handler => handler(event, ctx)))).filter(Boolean));
+      return { took: performance.now() - began, result };
+    };
+    const user = () => start({ systemPrompt: 'BASE', messageType: 'user' });
+    const shown = turn => turn.result.message?.content.replace(/^<megamind_context_delta>\n|\n<\/megamind_context_delta>$/gu, '');
+    const settle = async count => {
+      for (const handler of handlers.get('agent_settled')) await handler({}, ctx);
+      for (let i = 0; i < 100 && deltas.length < count; i++) await new Promise(done => setTimeout(done, 10));
+      await new Promise(done => setTimeout(done, 150));
+    };
+    try {
+      for (const handler of handlers.get('session_start')) await handler({}, ctx);
+      const turn1 = await user();
+      await new Promise(done => setTimeout(done, lag + 500));
+      const custom = await start({ systemPrompt: 'BASE', messageType: 'custom', message: { customType: 'x' } });
+      const turn2 = await user();
+      const turn3 = await user();
+      const turn4 = await user();
+      console.log(`  P4 delta: mm answers in ${lag} ms; user turns took ${[turn1, turn2, turn3, turn4].map(turn => turn.took.toFixed(1)).join(' / ')} ms`);
+      ok('P4 delta: a 1 s /context/delta does not hold the turn (< 150 ms); the late answer rides the next user turn, whole and once', () => {
+        for (const turn of [turn1, turn2, turn3, turn4]) assert.ok(turn.took < 150, `a user turn took ${turn.took} ms`);
+        assert.equal(turn1.result.message, undefined);
+        assert.match(turn1.result.systemPrompt, /Layer one\./, 'Layer 1 came with the open');
+        assert.equal(custom.result.message, undefined, 'a custom turn never takes Layer 2');
+        assert.equal(shown(turn2), text(1), 'the late answer, delivered whole');
+        assert.equal(turn3.result.message, undefined, 'delivered once; the next one is late again');
+        assert.equal(turn4.result.message, undefined);
+        assert.equal(turn4.result.systemPrompt, turn1.result.systemPrompt);
+        assert.deepEqual(deltas, ['p4-delta-one:', 'p4-delta-one:d1'], 'nothing asked while an answer was undelivered or one was in flight');
+      });
+      await new Promise(done => setTimeout(done, lag + 500));
+      lag = 0;
+      await settle(3);
+      const afterSettle = deltas.length;
+      const turn5 = await user();
+      await settle(3);
+      const turn6 = await user();
+      const turn7 = await user();
+      ok('P4 delta: an undelivered answer goes first and alone; nothing is fetched past it; agent_settled prefetches the next', () => {
+        assert.equal(afterSettle, 2, 'settle does not fetch past the undelivered d2');
+        assert.equal(shown(turn5), text(2));
+        assert.equal(shown(turn6), text(3), 'prefetched on settle, delivered whole');
+        assert.equal(turn7.result.message, undefined);
+        assert.deepEqual(deltas, ['p4-delta-one:', 'p4-delta-one:d1', 'p4-delta-one:d2', 'p4-delta-one:d3']);
+      });
+      // A request of the previous session in flight at shutdown never feeds the next session's cursor.
+      lag = 300;
+      await user();
+      for (const handler of handlers.get('session_shutdown')) await handler({ reason: 'new' }, ctx);
+      sessionId = 'p4-delta-two';
+      for (const handler of handlers.get('session_start')) await handler({}, ctx);
+      // Margins well past the 300 ms answers, so a loaded gate keeps the same order.
+      await new Promise(done => setTimeout(done, 900));
+      const fresh = await user();
+      await new Promise(done => setTimeout(done, 900));
+      const next = await user();
+      lag = 0;
+      const last = await user();
+      ok('P4 delta: a new session asks its own Layer 2 from the start; the old session\'s late answer moves no cursor and is never delivered', () => {
+        assert.deepEqual(deltas.slice(4), ['p4-delta-one:d3', 'p4-delta-two:', 'p4-delta-two:d1']);
+        assert.equal(fresh.result.message, undefined);
+        assert.equal(shown(next), text(1));
+        assert.equal(shown(last), text(2));
+      });
+    } finally {
+      for (const handler of handlers.get('session_shutdown')) await handler({ reason: 'quit' }, ctx);
+      globalThis.fetch = savedFetch;
+      resetHubProxy();
+      for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    }
+  }
+
+  {
+    // P4: seen() reads the session entries once, then keeps its own set of local ids;
+    // a batch's ids join it only after its delivery returned.
+    const { resetHubProxy } = await jiti.import(join(repo, 'extensions/megamind/hub-proxy.ts'));
+    const mmHome = join(root, 'p4-local-home');
+    mkdirSync(join(mmHome, 'mm'), { recursive: true });
+    writeFileSync(join(mmHome, 'mm', 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54304', token: 'fixture-bearer-local-7c1d', pid: 1, version: 't' }));
+    const item = id => ({ id, from_session_id: 'cc-session-0000bb', from_label: 'other', from_harness: 'claude-code', body: `item ${id}` });
+    // By cursor: an unacknowledged batch comes again.
+    const batches = { '': { items: [item('old'), item('a'), item('b')], cursor: 'c1' }, c1: { items: [item('b'), item('c')], cursor: 'c2' } };
+    const acks = [];
+    let failDelivery = true;
+    const mmFetch = async (url, init = {}) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/v1/status') return Response.json({ features: ['sessions_v1', 'local_messages_v1'] });
+      if (u.pathname === '/v1/sessions' && init.method === 'POST') return Response.json({ session_id: 'p4l' });
+      if (u.pathname.endsWith('/inbox/ack')) { acks.push(JSON.parse(init.body).cursor); return new Response(null, { status: 204 }); }
+      if (u.pathname.endsWith('/inbox')) {
+        const next = batches[u.searchParams.get('cursor') ?? ''];
+        if (next) return Response.json(next);
+        await new Promise((done, fail) => init.signal?.addEventListener('abort', () => fail(init.signal.reason)));
+      }
+      return new Response(null, { status: 204 });
+    };
+    const previous = Object.fromEntries(['MEGAMIND_HOME', 'MEGAMIND_CONFIG'].map(key => [key, process.env[key]]));
+    process.env.MEGAMIND_HOME = mmHome;
+    process.env.MEGAMIND_CONFIG = 'none';
+    resetHubProxy();
+    globalThis.fetch = (url, init) => String(url).startsWith('http://127.0.0.1:54304') ? mmFetch(url, init) : savedFetch(url, init);
+    const entries = [{ type: 'custom_message', customType: 'megamind-local', content: 'x', details: { localIds: ['old'] } }];
+    let entryReads = 0;
+    const delivered = [];
+    const handlers = new Map();
+    extension({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, appendEntry() {},
+      sendMessage: message => {
+        if (message.customType !== 'megamind-local') return;
+        if (failDelivery) { failDelivery = false; throw new Error('fixture: delivery failed'); }
+        delivered.push(...message.details.localIds); entries.push({ type: 'custom_message', ...message });
+      } });
+    const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => 'p4-local-session', getBranch: () => [], getEntries: () => { entryReads++; return [...entries]; } } };
+    try {
+      for (const handler of handlers.get('session_start')) await handler({}, ctx);
+      // The failed delivery is retried after the loop's 5 s back-off.
+      // The ack follows the delivery: wait for both.
+      for (let i = 0; i < 400 && (delivered.length < 3 || acks.length < 2); i++) await new Promise(done => setTimeout(done, 25));
+      ok('P4 local: seen() reads the entries once, skips what was inserted before, retries a failed delivery, and never delivers an id twice', () => {
+        assert.equal(failDelivery, false, 'the first delivery failed');
+        assert.deepEqual(delivered, ['a', 'b', 'c']);
+        assert.deepEqual(acks, ['c1', 'c2'], 'the failed batch was not acknowledged');
+        assert.equal(entryReads, 1);
+      });
+    } finally {
+      for (const handler of handlers.get('session_shutdown')) await handler({ reason: 'quit' }, ctx);
+      globalThis.fetch = savedFetch;
+      resetHubProxy();
+      for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    }
   }
 
 } finally {
