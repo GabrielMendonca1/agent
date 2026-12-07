@@ -13,21 +13,26 @@ export class CompanyRoutingError extends Error {}
 export const NO_REPLIES = " Replies cannot come back to this terminal.";
 
 const CONSENT = /^(?:(?:i|eu)\s+)?(?:yes|confirm|confirmed|allow|approve|approved|sim|confirmo|aprovo|autorizo|permito)(?![\p{L}\p{N}_-])/iu;
-const NEGATION = /(?<![\p{L}])(?:no|not|never|don't|não|nao|nunca)(?![\p{L}])/iu;
+// A negation, limit or exclusion can turn a yes into a refusal of this company
+// ("yes, arca only; exclude omni"): any of them voids the consent.
+const RESERVATION = /(?<![\p{L}])(?:no|not|never|nope|don't|doesn't|won't|cancel\p{L}*|stop|wait|only|just|except\p{L}*|exclu\p{L}*|without|but|instead|skip\p{L}*|unless|off|não|nao|nunca|nem|pare|espere?|apenas|só|somente|exceto|sem|menos|mas|porém|porem|salvo|senão|senao)(?![\p{L}])/iu;
 
 /**
- * Text the human produced grants consent: it opens with an explicit consent word
- * (verbs of the request itself, like send or pode, are not consent), asks no
- * question and negates nothing. With a company, the text must also name that
- * slug as a whole: digits, `_` and `-` belong to a slug, so `omni-west` never
- * names `omni`.
+ * Text the human produced grants consent. It must open with an explicit consent
+ * word (verbs of the request itself, like send or pode, are not consent), be one
+ * clause (no `;`, line break or second sentence), ask no question and carry no
+ * negation, limit or exclusion. With a company, the text must name that slug as
+ * the destination: right after to/para/→ or a consent verb (articles and
+ * "empresa"/"company" may sit between), and as a whole slug (digits, `_` and `-`
+ * belong to it, so `omni-west` never names `omni`). A plain yes that fails these
+ * rules only costs the user a retype; a misread refusal would open a company.
  */
 export function grantsConsent(value: string, company?: string): boolean {
   const said = value.trim().replace(/^[\p{P}\p{S}\p{Z}]+/u, "");
-  if (!CONSENT.test(said) || /[?¿？]/u.test(said) || NEGATION.test(said)) return false;
+  if (!CONSENT.test(said) || /[?¿？;；\r\n]|[.!。！]\s*\p{L}/u.test(said) || RESERVATION.test(said)) return false;
   if (company === undefined) return true;
   const slug = company.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  return new RegExp(`(?<![\\p{L}\\p{N}_-])${slug}(?![\\p{L}\\p{N}_-])`, "iu").test(said);
+  return new RegExp(`(?:(?<![\\p{L}\\p{N}_])(?:to|into|para|pra|pro|approve|allow|confirm|aprovo|autorizo|permito|confirmo|na|em|in|with|com)[\\s:]+|(?:→|->|=>)\\s*)(?:(?:a|o|the|empresa|company)\\s+)*${slug}(?![\\p{L}\\p{N}_-])`, "iu").test(said);
 }
 export type CompanyRoute = { company: MegamindCompanyId; crossFrom?: MegamindCompanyId };
 

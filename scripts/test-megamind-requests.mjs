@@ -1820,6 +1820,17 @@ try {
                   onboardAnswers.slice(0, 3).forEach(result => assert.match(result, /^approval_required: /));
                   onboardAnswers.slice(3).forEach(result => assert.match(result, /^not_found: this session has not shown that plan/));
                 });
+                // Moving folders (layout organize) needs a yes that chose organize; keep, apply or a bare yes approve only keep.
+                const layoutAnswers = [];
+                for (const [answer, layout] of [['keep', 'organize'], ['apply', 'organize'], ['Sim', 'organize'], ['keep', 'keep'], ['apply and organize', 'organize'], ['Sim, aplicar e organizar', 'organize']]) {
+                  await turn('Organize meus projetos.');
+                  await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: `layout-${answer}`, isError: false, input: { question: 'Plano?' }, details: { source: 'terminal', answer } }, ctx);
+                  layoutAnswers.push(await run('onboard', { action: 'apply', plan_id: 'unshown', layout: { arca: layout } }));
+                }
+                ok('onboarding organize needs the user to have chosen organize; keep, apply or a bare yes never authorize moving folders', () => {
+                  layoutAnswers.slice(0, 3).forEach(result => assert.match(result, /^approval_required: the user has not chosen organize/));
+                  layoutAnswers.slice(3).forEach(result => assert.match(result, /^not_found: this session has not shown that plan/));
+                });
               } finally { if (child !== undefined) process.env.AGENT_CHILD = child; }
               continue;
             }
@@ -1857,11 +1868,11 @@ try {
               assert.match(modelNamed, /^cross_company_requires_confirmation/));
             // A selected option that is itself a question, or that names another slug containing this one, is not consent.
             const nonConsent = [];
-            for (const answer of ['Should I approve omni?', 'Sim, aprovo arca→omni-west', 'Sim, aprovo omni2']) {
+            for (const answer of ['Should I approve omni?', 'Sim, aprovo arca→omni-west', 'Sim, aprovo omni2', 'Yes, send to Arca only; exclude Omni']) {
               await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: `ask-${answer}`, isError: false, input: { question: 'Qual?' }, details: { source: 'terminal', answer } }, ctx);
               nonConsent.push(await send({ to: '@other', confirm_cross_company: true }));
             }
-            ok('an ask_user answer that asks, or names omni-west/omni2, does not approve omni', () =>
+            ok('an ask_user answer that asks, excludes omni, or names omni-west/omni2, does not approve omni', () =>
               nonConsent.forEach(result => assert.match(result, /^cross_company_requires_confirmation/)));
             await handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: 'ask-yes', isError: false, input: { title: 'Leitura entre empresas', question: 'Aprova arca → omni nesta sessão?' }, details: { source: 'terminal', answer: 'Sim, aprovo arca→omni nesta sessão' } }, ctx);
             const approved = await send({ to: '@other', confirm_cross_company: true });
@@ -3301,6 +3312,14 @@ try {
       const rotatedSend = (await tools2.get('megamind_local').execute('x', { action: 'send', to: here, body: 'new one: fixture-mm-rotated' })).content[0].text;
       const rotatedPosted = calls.filter(([m, path]) => m === 'POST' && path === '/v1/local/messages').length - postedBefore;
       const rotated = configuredSecretValues();
+      // Twice percent-encoded, the next rotated bearer is caught both by the send and by mmCall's own last check.
+      const twice = token => [...token].map(char => `%25${char.charCodeAt(0).toString(16)}`).join('');
+      writeFileSync(apiPath, JSON.stringify({ url: 'http://127.0.0.1:54215', token: 'fixture-mm-twice', pid: 3, version: 't' }));
+      const twiceSend = (await tools2.get('megamind_local').execute('x', { action: 'send', to: here, body: `encoded: ${twice('fixture-mm-twice')}` })).content[0].text;
+      const { mmCall } = await jiti.import(join(repo, 'extensions/megamind/mm-local.ts'));
+      writeFileSync(apiPath, JSON.stringify({ url: 'http://127.0.0.1:54215', token: 'fixture-mm-direct', pid: 4, version: 't' }));
+      const direct = await mmCall({ env: { MEGAMIND_HOME: mmHome } }, 'POST', '/v1/local/messages', { body: `encoded: ${twice('fixture-mm-direct')}` }).then(() => 'posted', error => error.message);
+      const twicePosted = calls.filter(([m, path]) => m === 'POST' && path === '/v1/local/messages').length - postedBefore;
       writeFileSync(apiPath, apiBefore);
       ok('the mm api.json bearer is a configured secret after an mm call; a send carrying it is refused; a rotation replaces it', () => {
         assert.equal(registeredBearer, true);
@@ -3309,6 +3328,11 @@ try {
         assert.equal(rotatedPosted, 0);
         assert.ok(rotated.includes('fixture-mm-rotated'));
         assert.equal(rotated.includes('fixture-mm-local'), false);
+      });
+      ok('a twice percent-encoded bearer read just before the call is refused by the send and by mmCall itself', () => {
+        assert.match(twiceSend, /^secret_detected/);
+        assert.match(direct, /^secret_detected/);
+        assert.equal(twicePosted, 0);
       });
       // Another session's transcript is data: it cannot close the frame or forge a local or MM header.
       const transcript = (await tools2.get('megamind_local').execute('x', { action: 'transcript', to: 'cc-session-0000aa' })).content[0].text;
@@ -3366,7 +3390,7 @@ try {
       });
       // Through mm's hub proxy the mm bearer is recorded once, under mm's root: a rotation read by a local mm call leaves no old copy.
       {
-        const { currentAuthContext, withGatewayCompany } = await jiti.import(join(repo, 'extensions/megamind/gateway.ts'));
+        const { callGateway, currentAuthContext, withGatewayCompany } = await jiti.import(join(repo, 'extensions/megamind/gateway.ts'));
         const { resetHubProxy } = await jiti.import(join(repo, 'extensions/megamind/hub-proxy.ts'));
         const apiPath = join(mmHome, 'mm', 'api.json'), apiBefore = readFileSync(apiPath, 'utf8'), featuresBefore = features;
         features = [...features, 'hub_proxy_v1'];
@@ -3374,7 +3398,23 @@ try {
         const legacyConfig = process.env.ARCA_MEGAMIND_CONFIG;
         delete process.env.ARCA_MEGAMIND_CONFIG;
         const proxied = await withGatewayCompany('arca', currentAuthContext);
+        // mm rejects the first post with its own 401 after rotating its bearer; the retry is scanned against the new one.
+        const fetchProxy = globalThis.fetch;
+        let hubPosts = 0;
+        globalThis.fetch = async (url, init = {}) => {
+          if (new URL(String(url)).pathname !== '/hub/arca/mcp') return fetchProxy(url, init);
+          if (++hubPosts > 1) return Response.json({ jsonrpc: '2.0', id: 1, result: {} });
+          writeFileSync(apiPath, JSON.stringify({ url: 'http://127.0.0.1:54215', token: 'fixture-mm-retry', pid: 4, version: 't' }));
+          return Response.json({ error: 'unauthenticated', message: 'stale local token' }, { status: 401, headers: { 'Megamind-Proxy': 'mm' } });
+        };
+        const retried = await withGatewayCompany('arca', () => callGateway('tools/call', { name: 'who', arguments: { note: 'fixture-mm-retry' } }))
+          .then(() => 'sent', error => error.message);
+        globalThis.fetch = fetchProxy;
         if (legacyConfig !== undefined) process.env.ARCA_MEGAMIND_CONFIG = legacyConfig;
+        ok('a proxy retry after mm rotates its bearer is scanned against the new bearer and never posted when it carries it', () => {
+          assert.match(retried, /^secret_detected/);
+          assert.equal(hubPosts, 1);
+        });
         writeFileSync(apiPath, JSON.stringify({ url: 'http://127.0.0.1:54215', token: 'fixture-mm-proxy-rotated', pid: 3, version: 't' }));
         await tools2.get('megamind_local').execute('x', { action: 'list' });
         const values = configuredSecretValues();
@@ -3412,10 +3452,14 @@ try {
     });
     const { grantsConsent } = await jiti.import(join(repo, 'extensions/megamind/company-routing.ts'));
     ok('consent opens with an explicit yes, asks nothing and names the slug whole (omni is not omni-west, omni2 or omni_x)', () => {
-      for (const said of ['sim, pode enviar para a omni', 'Sim, aprovo arca→omni nesta sessão', 'Yes, omni.', 'I approve omni', '"Confirmo: OMNI"']) assert.equal(grantsConsent(said, 'omni'), true, said);
+      for (const said of ['sim, pode enviar para a omni', 'Sim, aprovo arca→omni nesta sessão', 'Sim, aprovo arca -> omni', 'Yes, send it to omni', 'Yes, to the omni company.', 'I approve omni', '"Confirmo: OMNI"', 'Sim, leia a DM na empresa omni']) assert.equal(grantsConsent(said, 'omni'), true, said);
+      // A yes that limits or excludes the company, or only mentions it, is not consent to send there.
+      for (const said of ['Yes, send to Arca only; exclude Omni', 'Yes, send to arca, excluding omni', 'Yes, send to arca. Omni stays out', 'Yes, everything except omni', 'Sim, exceto omni',
+        'Sim, envie para arca e não para omni', 'Sim, só para arca, sem omni', 'Yes, omni.', 'Yes, but wait on omni', 'Yes\nsend to omni later']) assert.equal(grantsConsent(said, 'omni'), false, said);
       for (const said of ['Should I approve omni?', 'Aprovo a omni?', 'pode mandar a mensagem para a omni', 'send it to omni', 'Leia e sim, omni',
         'Sim, aprovo omni-west', 'Sim, omni2', 'sim, omni_x', 'Sim, west-omni', 'Sim, não para omni', 'yes', 'Sim, arca']) assert.equal(grantsConsent(said, 'omni'), false, said);
       assert.equal(grantsConsent('Sim, aprovo omni-west', 'omni-west'), true);
+      assert.equal(grantsConsent('Yes, send to Arca only; exclude Omni', 'arca'), false);
       assert.equal(grantsConsent('Sim, aprovo omni', 'omni-west'), false);
     });
     const { scanOutbound } = await jiti.import(join(repo, 'extensions/megamind/egress.ts'));

@@ -4,7 +4,7 @@
 // context (§2). Every part is used only when mm announces its feature, so an
 // older mm leaves the Agent exactly as it was.
 import { readMmApi } from "./hub-proxy.ts";
-import { decodePercent } from "./egress.ts";
+import { carriesSecret } from "./egress.ts";
 import { object, text } from "./gateway.ts";
 import { safeInline } from "./messaging.ts";
 
@@ -25,8 +25,7 @@ export async function mmCall(deps: MmDeps, method: "GET" | "POST" | "PUT" | "DEL
   const { url, token } = await mmEndpoint(deps.env);
   // The caller scanned its body against the bearers known before this read; a
   // rotation in between is caught here, against the bearer this call carries.
-  const raw = body === undefined ? "" : JSON.stringify(body), escaped = JSON.stringify(token).slice(1, -1);
-  if (raw && (raw.includes(escaped) || decodePercent(raw).includes(token))) throw new MmUnavailableError("secret_detected: the body carries mm's local credential; it never leaves this process.");
+  if (carriesSecret(body, [token])) throw new MmUnavailableError("secret_detected: the body carries mm's local credential; it never leaves this process.");
   let response: Response;
   try {
     response = await (deps.fetch ?? fetch)(`${url}${path}`, { method, signal: signal ?? AbortSignal.timeout(120_000),

@@ -85,6 +85,27 @@ export function scanOutbound(value: unknown, configured: readonly string[] = [])
   check(value, 0);
 }
 
+/**
+ * Whether `value` carries one of `secrets`, decoded exactly as deep as
+ * scanOutbound decodes (nested percent-encoding included). Only the given
+ * values: for bodies that must not trip the general patterns.
+ */
+export function carriesSecret(value: unknown, secrets: readonly string[]): boolean {
+  const known = secrets.filter(secret => secret.length >= 4);
+  function walk(part: unknown, depth: number): boolean {
+    if (depth > 40) return true;
+    if (typeof part === "string") {
+      if (known.some(secret => part.includes(secret))) return true;
+      const decoded = /%[a-f0-9]{2}/iu.test(part) ? decodePercent(part) : part;
+      return decoded !== part && walk(decoded, depth + 1);
+    }
+    if (Array.isArray(part)) return part.some(item => walk(item, depth + 1));
+    if (part && typeof part === "object") return Object.entries(part).some(([key, item]) => walk(key, depth + 1) || walk(item, depth + 1));
+    return false;
+  }
+  return known.length > 0 && walk(value, 0);
+}
+
 export function scanAttachment(bytes: Uint8Array, configured: readonly string[]): void {
   let decoded: string;
   try { decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new SecretDetected(); }

@@ -8,7 +8,7 @@ import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent
 import { configuredSecretValues, object, text, toolError, type JsonObject } from "./gateway.ts";
 import { scanOutbound } from "./egress.ts";
 import { looksSecret, safeBody, safeInline } from "./messaging.ts";
-import { mmCall, MmUnavailableError, type MmDeps } from "./mm-local.ts";
+import { mmCall, mmEndpoint, MmUnavailableError, type MmDeps } from "./mm-local.ts";
 import { buildTranscript } from "./transcript.ts";
 
 export const LOCAL_MESSAGE_TYPE = "megamind-local";
@@ -165,7 +165,9 @@ export function registerLocalTool(pi: Pick<ExtensionAPI, "registerTool">, deps: 
         if (!body.trim()) return toolError("invalid_request: body is empty");
         if (Buffer.byteLength(body, "utf8") > BODY_MAX) return toolError("invalid_request: body exceeds 8 KB. Next: send a summary and point to a file path.");
         if (looksSecret(body)) return toolError("secret_detected: the body looks like a secret; local messages never carry credentials.");
-        // Same scan as a hub send, including the values of configured secrets.
+        // Same scan as a hub send, including the values of configured secrets and
+        // mm's current bearer (read now, so a rotation since the last call is known).
+        await mmEndpoint(deps.env);
         try { scanOutbound(body, configuredSecretValues()); } catch { return toolError("secret_detected: the body carries a configured secret value; local messages never carry credentials."); }
         const sent = await mmCall(deps, "POST", "/v1/local/messages", { from_session_id: self, to_session_id: to, body,
           ...(text(args.reply_to) ? { reply_to: text(args.reply_to) } : {}), ...(args.ask === true ? { ask: true } : {}) }, signal);

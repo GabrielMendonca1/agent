@@ -604,6 +604,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   /** An onboarding answer that is exactly one of the plan's own choices (describePlan's ask), picked at this terminal. */
   const planChoice = (value: string) => /^(?:(?:apply|aplicar)(?:\s+(?:and|e)\s+(?:organize|organizar))?|keep|manter|organize|organizar)[.!]?$/iu.test(value.trim());
+  /** The user chose to move folders: organize is named in the yes itself, never implied by keep, apply or a bare yes. */
+  const choosesOrganize = (value: string) => /(?<![\p{L}])(?:organize|organizar)(?![\p{L}])/iu.test(value);
 
   /** Estado por sessão num lugar só: o shutdown devolve tudo isto ao zero. */
   function freshSession(): void {
@@ -1683,8 +1685,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // needs the user's own yes in this turn (typed, or an ask_user answer here).
     registerOnboardTool(pi, {
       origin: () => ({ kind: origin.kind === "owner" ? "local_user" : origin.kind }),
-      userApproved: () => (locallyPrompted && humanInputs.some(part => part.type === "text" && grantsConsent(part.text)))
-        || terminalAnswers.some(answer => grantsConsent(answer) || planChoice(answer)),
+      userApproved: ({ organize }) => [...(locallyPrompted ? humanInputs.flatMap(part => part.type === "text" && grantsConsent(part.text) ? [part.text] : []) : []),
+        ...terminalAnswers.filter(answer => grantsConsent(answer) || planChoice(answer))].some(said => !organize || choosesOrganize(said)),
       company: () => { const id = megamindProfile().id; return isCompanySlug(id) ? id : undefined; },
     });
   }

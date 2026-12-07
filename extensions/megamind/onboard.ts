@@ -14,8 +14,11 @@ export { mmEndpoint, MmUnavailableError } from "./mm-local.ts";
 export type OnboardDeps = {
   /** Origin of the current turn: only the user typing here may apply a plan. */
   origin?: () => { kind: string };
-  /** The user approved in this turn (typed, or answered ask_user at this terminal). */
-  userApproved?: () => boolean;
+  /**
+   * The user approved in this turn (typed, or answered ask_user at this terminal).
+   * `organize`: the call moves folders, so the yes must have chosen organize itself.
+   */
+  userApproved?: (request: { organize: boolean }) => boolean;
   /** Company of a pane pinned to one; undefined in a Personal pane. */
   company?: () => string | undefined;
   fetch?: typeof fetch;
@@ -116,7 +119,11 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
         if (args.action !== "apply" && args.action !== "undo") return toolError("invalid_request: action is plan, apply or undo");
         // Moving and cloning folders on this machine is the user's decision, made here.
         if (deps.origin && deps.origin().kind !== "local_user") return toolError("forbidden: only a turn the user typed here may apply an onboarding plan. Next: ask the user to request it directly.");
-        if (deps.userApproved && !deps.userApproved()) return toolError("approval_required: the user has not approved this plan in this turn. Next: show the plan and ask once with ask_user, then retry after a yes.");
+        const layout = object(args.layout) ? Object.fromEntries(Object.entries(args.layout).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
+        const organize = args.action === "apply" && Object.values(layout).includes("organize");
+        if (deps.userApproved && !deps.userApproved({ organize })) return toolError(organize
+          ? "approval_required: the user has not chosen organize (moving folders) for this plan in this turn. Next: ask once with ask_user; after keep or apply, pass layout keep."
+          : "approval_required: the user has not approved this plan in this turn. Next: show the plan and ask once with ask_user, then retry after a yes.");
         const planId = text(args.plan_id)?.trim() ?? "";
         if (args.action === "undo") {
           if (!planId) return toolError("invalid_request: undo needs the plan_id that was applied");
@@ -128,7 +135,6 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
         if (!plan) return toolError("not_found: this session has not shown that plan. Next: call megamind_onboard {action:\"plan\"}, show it, ask the user, then apply its plan_id.");
         const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
         const accept = strings(args.accept), clone = strings(args.clone);
-        const layout = object(args.layout) ? Object.fromEntries(Object.entries(args.layout).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
         const refused = checkApply(plan, accept, layout, clone);
         if (refused) return toolError(`invalid_request: ${refused}. Next: apply only what the plan shows.`);
         const result = await mmCall(deps, "POST", "/v1/onboard/apply", { plan_id: planId, accept, layout, clone }, signal);

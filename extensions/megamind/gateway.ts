@@ -345,6 +345,12 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
     if (local?.status === 401) {
       const again = await gatewayAuth();
       if (again.context !== context) throw local;
+      // The refresh may have read a bearer the first scan did not know: scan again before the retry.
+      try { scanOutbound(params, configuredSecretValues()); }
+      catch (error) {
+        if (error instanceof SecretDetected) throw new GatewayPreSendError(error.message);
+        throw error;
+      }
       ({ endpoint, bearer, extraHeaders } = again);
       response = await send();
       signal?.throwIfAborted();
