@@ -19,7 +19,8 @@ export { optional } from "./gateway.ts";
 
 function escapeMarkers(value: string): string {
   return value.replace(/\[\/arca-megamind\]/giu, (marker) => `⟦${marker.slice(1, -1)}⟧`)
-    .replace(/\[(?=MM |\/?(?:arca-)?megamind)/giu, "⟦")
+    // Any Unicode space (a nonbreaking one renders like ASCII) may sit inside a forged marker.
+    .replace(/\[(?=\s*MM(?![\p{L}\p{N}])|\s*\/?\s*(?:arca-)?megamind)/giu, "⟦")
     .replace(/AUTHORITY:/giu, (marker) => `${marker.slice(0, -1)}\\:`);
 }
 

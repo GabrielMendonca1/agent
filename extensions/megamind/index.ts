@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { combineOrigins, DATA, forwarded, OWNER, type Origin } from "./trust.ts";
 import { EffectAudit } from "./effect-audit.ts";
 import { buildOpsSkill, type OpsSkill } from "./ops-skill.ts";
-import { CompanyRouting } from "./company-routing.ts";
+import { CompanyRouting, grantsConsent } from "./company-routing.ts";
 import { registerOnboardTool } from "./onboard.ts";
 import { MmSession } from "./mm-local.ts";
 import { LOCAL_MESSAGE_TYPE, LocalPresence, formatLocalItem, registerLocalTool, type LocalItem } from "./local.ts";
@@ -602,13 +602,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (active) setConnection(cwdProjectId ? "connecting" : undefined);
   }
 
-  /**
-   * An explicit consent word (English or Portuguese) without a negation. Verbs
-   * of the request itself (send, message, pode) are not consent: "pode mandar a
-   * mensagem" asks for the work, it does not approve a company pair.
-   */
-  const approves = (value: string) => /(?<![\p{L}])(?:yes|confirm|allow|approve|sim|confirmo|aprovo|autorizo|permito)(?![\p{L}])/iu.test(value)
-    && !/(?<![\p{L}])(?:no|not|never|don't|não|nao|nunca)(?![\p{L}])/iu.test(value);
+  /** An onboarding answer that is exactly one of the plan's own choices (describePlan's ask), picked at this terminal. */
+  const planChoice = (value: string) => /^(?:(?:apply|aplicar)(?:\s+(?:and|e)\s+(?:organize|organizar))?|keep|manter|organize|organizar)[.!]?$/iu.test(value.trim());
 
   /** Estado por sessão num lugar só: o shutdown devolve tudo isto ao zero. */
   function freshSession(): void {
@@ -1681,19 +1676,15 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // never name it. An answer that is one of the model's options counts only
       // when that option itself approves and names the company: the human picked
       // exactly that sentence at this terminal.
-      companyIntent: company => {
-        const named = new RegExp(`(?<![\\p{L}])${company}(?![\\p{L}])`, "iu");
-        return (locallyPrompted && humanInputs.some(part => part.type === "text" && approves(part.text) && named.test(part.text)))
-          || terminalAnswers.some(answer => approves(answer) && named.test(answer));
-      },
+      companyIntent: company => (locallyPrompted && humanInputs.some(part => part.type === "text" && grantsConsent(part.text, company)))
+        || terminalAnswers.some(answer => grantsConsent(answer, company)),
     });
     // §8: mm plans the onboarding; applying it moves and clones folders, so it
     // needs the user's own yes in this turn (typed, or an ask_user answer here).
     registerOnboardTool(pi, {
       origin: () => ({ kind: origin.kind === "owner" ? "local_user" : origin.kind }),
-      userApproved: () => (locallyPrompted && humanInputs.some(part => part.type === "text" && approves(part.text)))
-        // The plan's own choices (apply / organize / keep), picked at this terminal, are the yes to that plan.
-        || terminalAnswers.some(answer => approves(answer) || /(?<![\p{L}])(?:aplicar|apply|organizar|organize|manter|keep)(?![\p{L}])/iu.test(answer) && !/(?<![\p{L}])(?:no|not|never|don't|não|nao|nunca|cancel|cancelar)(?![\p{L}])/iu.test(answer)),
+      userApproved: () => (locallyPrompted && humanInputs.some(part => part.type === "text" && grantsConsent(part.text)))
+        || terminalAnswers.some(answer => grantsConsent(answer) || planChoice(answer)),
       company: () => { const id = megamindProfile().id; return isCompanySlug(id) ? id : undefined; },
     });
   }

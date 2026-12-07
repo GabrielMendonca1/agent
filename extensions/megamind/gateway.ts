@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { URL } from "node:url";
 import { eventsUrl, FIELD } from "./contract.ts";
-import { hubProxy, hubProxyEndpoint, isHubProxyUrl, resetHubProxy } from "./hub-proxy.ts";
+import { hubProxy, hubProxyEndpoint, isHubProxyUrl, readMmApi, resetHubProxy } from "./hub-proxy.ts";
 import { enrolledCompanies, megamindName, megamindOffMessage, megamindProfile, type MegamindCompanyId, type MegamindProfile } from "./profile.ts";
 
 const PROTOCOL = "2025-03-26";
@@ -213,7 +213,9 @@ async function loadAuth() {
     // A custom config file can still be enrolled at a canonical tenant MCP route.
     const id = selected.id === "custom" ? /\/api\/(arca|omni)\/mcp\/?$/u.exec(url.pathname)?.[1] ?? selected.id : selected.id;
     const bearer = proxy ? proxy.token : await token(config.tokenFile);
-    observedSecrets.set(scope, bearer);
+    // mm's bearer is recorded where it is read (readMmApi, one entry per mm
+    // root), so a rotation leaves no second copy here; a company token stays.
+    if (!proxy) observedSecrets.set(scope, bearer);
     const credentialHash = createHash("sha256").update(proxy ? `mm-hub-proxy\n${resolve(config.tokenFile)}` : bearer).digest("hex");
     let context = observedAuth.get(scope);
     if (context?.company !== id || context.configPath !== path || context.endpoint !== hub || context.credentialHash !== credentialHash) {
@@ -309,6 +311,8 @@ export async function callGateway(method: string, params: JsonObject, signal?: A
   }
   let { endpoint, bearer, extraHeaders } = auth;
   const { context } = auth;
+  // mm may have rotated its bearer since the last read: record the current one before the scan.
+  await readMmApi();
   try { scanOutbound(params, configuredSecretValues()); }
   catch (error) {
     if (error instanceof SecretDetected) throw new GatewayPreSendError(error.message);

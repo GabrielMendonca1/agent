@@ -11,6 +11,24 @@ import { isCompanySlug, megamindProfile, otherEnrollments, type MegamindCompanyI
 export class CompanyRoutingError extends Error {}
 
 export const NO_REPLIES = " Replies cannot come back to this terminal.";
+
+const CONSENT = /^(?:(?:i|eu)\s+)?(?:yes|confirm|confirmed|allow|approve|approved|sim|confirmo|aprovo|autorizo|permito)(?![\p{L}\p{N}_-])/iu;
+const NEGATION = /(?<![\p{L}])(?:no|not|never|don't|não|nao|nunca)(?![\p{L}])/iu;
+
+/**
+ * Text the human produced grants consent: it opens with an explicit consent word
+ * (verbs of the request itself, like send or pode, are not consent), asks no
+ * question and negates nothing. With a company, the text must also name that
+ * slug as a whole: digits, `_` and `-` belong to a slug, so `omni-west` never
+ * names `omni`.
+ */
+export function grantsConsent(value: string, company?: string): boolean {
+  const said = value.trim().replace(/^[\p{P}\p{S}\p{Z}]+/u, "");
+  if (!CONSENT.test(said) || /[?¿？]/u.test(said) || NEGATION.test(said)) return false;
+  if (company === undefined) return true;
+  const slug = company.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}_-])${slug}(?![\\p{L}\\p{N}_-])`, "iu").test(said);
+}
 export type CompanyRoute = { company: MegamindCompanyId; crossFrom?: MegamindCompanyId };
 
 export type CompanySender = {
