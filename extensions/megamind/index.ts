@@ -285,8 +285,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     return keys;
   }
   let locallyPrompted = false;
-  /** ask_user answers typed at this terminal during the current turn. */
-  let terminalAnswers: { asked: string; answer: string }[] = [];
+  /** ask_user answers given at this terminal during the current turn (the answer only: the question is the model's). */
+  let terminalAnswers: string[] = [];
   /** The <megamind_harness> block, fixed at the first turn of the session. */
   let harnessBlock: string | undefined;
   const mmSession = new MmSession();
@@ -602,8 +602,12 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (active) setConnection(cwdProjectId ? "connecting" : undefined);
   }
 
-  /** An explicit yes (English or Portuguese) without a negation. */
-  const approves = (value: string) => /(?<![\p{L}])(?:yes|confirm|allow|approve|send|message|sim|confirmo|aprovo|autorizo|pode|permito)(?![\p{L}])/iu.test(value)
+  /**
+   * An explicit consent word (English or Portuguese) without a negation. Verbs
+   * of the request itself (send, message, pode) are not consent: "pode mandar a
+   * mensagem" asks for the work, it does not approve a company pair.
+   */
+  const approves = (value: string) => /(?<![\p{L}])(?:yes|confirm|allow|approve|sim|confirmo|aprovo|autorizo|permito)(?![\p{L}])/iu.test(value)
     && !/(?<![\p{L}])(?:no|not|never|don't|não|nao|nunca)(?![\p{L}])/iu.test(value);
 
   /** Estado por sessão num lugar só: o shutdown devolve tudo isto ao zero. */
@@ -1672,10 +1676,15 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       setFollow: async follow => { if (!presence) throw new GatewayCallError("unsupported_feature"); await sayHello(presence, { follow, idle: isIdle?.() }); },
       activeTask: (op, id) => { if (op === "claim") activeTask = id; else if (id === activeTask) activeTask = null; },
       canConfirmCompany: () => locallyPrompted || terminalAnswers.length > 0,
+      // Consent names the company in text the human produced: the typed line, or
+      // the ask_user answer. The title and question are the model's words and
+      // never name it. An answer that is one of the model's options counts only
+      // when that option itself approves and names the company: the human picked
+      // exactly that sentence at this terminal.
       companyIntent: company => {
         const named = new RegExp(`(?<![\\p{L}])${company}(?![\\p{L}])`, "iu");
         return (locallyPrompted && humanInputs.some(part => part.type === "text" && approves(part.text) && named.test(part.text)))
-          || terminalAnswers.some(({ asked, answer }) => approves(answer) && named.test(`${asked}\n${answer}`));
+          || terminalAnswers.some(answer => approves(answer) && named.test(answer));
       },
     });
     // §8: mm plans the onboarding; applying it moves and clones folders, so it
@@ -1683,7 +1692,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     registerOnboardTool(pi, {
       origin: () => ({ kind: origin.kind === "owner" ? "local_user" : origin.kind }),
       userApproved: () => (locallyPrompted && humanInputs.some(part => part.type === "text" && approves(part.text)))
-        || terminalAnswers.some(({ answer }) => approves(answer) || /(?<![\p{L}])(?:aplicar|apply|organizar|organize|manter|keep)(?![\p{L}])/iu.test(answer) && !/(?<![\p{L}])(?:no|não|nao|cancel|cancelar)(?![\p{L}])/iu.test(answer)),
+        // The plan's own choices (apply / organize / keep), picked at this terminal, are the yes to that plan.
+        || terminalAnswers.some(answer => approves(answer) || /(?<![\p{L}])(?:aplicar|apply|organizar|organize|manter|keep)(?![\p{L}])/iu.test(answer) && !/(?<![\p{L}])(?:no|not|never|don't|não|nao|nunca|cancel|cancelar)(?![\p{L}])/iu.test(answer)),
       company: () => { const id = megamindProfile().id; return isCompanySlug(id) ? id : undefined; },
     });
   }
@@ -1746,10 +1756,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       // Items this session already inserted (a crash between insertion and ack).
       const seen = (itemId: string) => (mmContext?.sessionManager.getEntries?.() ?? []).some(entry => entry.type === "custom_message"
         && entry.customType === LOCAL_MESSAGE_TYPE && object(entry.details) && Array.isArray(entry.details.localIds) && entry.details.localIds.includes(itemId));
+      // Another session is data, never the operator: its item waits for the
+      // running turn (followUp), whatever steer it asks for.
       const deliver = (items: LocalItem[]) => {
-        const steer = mmContext?.isIdle() === false && items.some(item => item.steer);
         pi.sendMessage({ customType: LOCAL_MESSAGE_TYPE, content: items.map(formatLocalItem).join("\n\n"), display: true,
-          details: { localIds: items.map(item => item.id) } }, { triggerTurn: true, deliverAs: steer ? "steer" : "followUp" });
+          details: { localIds: items.map(item => item.id) } }, { triggerTurn: true, deliverAs: "followUp" });
       };
       void (async () => {
         while (local === presence) {
@@ -1825,6 +1836,14 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // A run started by the message itself was already handled in before_agent_start.
   pi.on("message_start", event => {
     const message = (event as { message?: { role?: string; customType?: string; details?: unknown } } | undefined)?.message;
+    // Pi drains follow-ups into the running agent run without a new
+    // before_agent_start: from a local item on, the run speaks as data, and no
+    // typed line or ask_user answer given before it counts as consent.
+    if (message?.role === "custom" && message.customType === LOCAL_MESSAGE_TYPE) {
+      origin = DATA; locallyPrompted = false; originRef = undefined; originCommitted = false;
+      humanInputs = []; terminalAnswers = [];
+      return;
+    }
     if (message?.role !== "custom" || message.customType !== MESSAGE_TYPE || !object(message.details)) return;
     const key = text(message.details.deliveryOrigin);
     const steered = key ? deliveryOrigins.get(key) : undefined;
@@ -1857,8 +1876,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // input for this turn: it can approve a cross-company pair like a typed line.
     if (event.toolName === "ask_user" && !event.isError && object(event.details) && event.details.source === "terminal"
       && typeof event.details.answer === "string" && process.env.AGENT_CHILD !== "1") {
-      const asked = object(event.input) ? [text(event.input.title), text(event.input.question)].filter(Boolean).join("\n") : "";
-      terminalAnswers.push({ asked, answer: event.details.answer });
+      terminalAnswers.push(event.details.answer);
     }
     if (!event.toolName.startsWith(TOOL_PREFIX)) return;
     const details = object(event.details) ? event.details : undefined;

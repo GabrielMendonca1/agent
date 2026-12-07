@@ -30,6 +30,22 @@ export function looksSecret(...values: string[]): boolean {
   return values.some((value) => typeof value === "string" && SECRET_PATTERNS.some((pattern) => pattern.test(value.replaceAll(REDACTED_ASSIGNMENT, "masked=-"))));
 }
 
+// Credentials this process read itself (mm's api.json bearer): one value per
+// source, so a rotated token replaces the old one and the set never grows.
+const observed = new Map<string, string>();
+export function observeSecret(source: string, value: string): void { if (value) observed.set(source, value); }
+export function observedSecretValues(): string[] { return [...observed.values()]; }
+
+/**
+ * Percent-decoding that never gives up on the whole string: each run of valid
+ * %XX escapes is decoded (invalid UTF-8 becomes U+FFFD) and a stray `%` stays
+ * literal, so `100%` next to an encoded secret still exposes the secret.
+ */
+export function decodePercent(value: string): string {
+  return value.replace(/(?:%[0-9a-f]{2})+/giu, run => new TextDecoder("utf-8", { ignoreBOM: true })
+    .decode(Uint8Array.from(run.slice(1).split("%"), hex => Number.parseInt(hex, 16))));
+}
+
 const SENSITIVE = /^(?:auth(?:orization)?|cookie|set-cookie|credential(?:s)?|token|access[_-]?token|refresh[_-]?token|(?:api|access|private)[_-]?key|client[_-]?secret|password|secret|sig(?:nature)?|x-amz-credential|x-amz-signature)$/iu;
 const MASKED = /^(?:REDACTED|\[redacted\])$/iu;
 export class SecretDetected extends Error {
@@ -54,8 +70,7 @@ export function scanOutbound(value: unknown, configured: readonly string[] = [])
         } catch (error) { if (error instanceof SecretDetected) throw error; }
       }
       if (/%[a-f0-9]{2}/iu.test(part)) {
-        let decoded = part;
-        try { decoded = decodeURIComponent(part); } catch { /* malformed escapes are not decoded by the wire */ }
+        const decoded = decodePercent(part);
         if (decoded !== part) check(decoded, depth + 1);
       }
     } else if (Array.isArray(part)) {

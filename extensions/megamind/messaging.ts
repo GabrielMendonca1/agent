@@ -4,6 +4,7 @@ import { forwarded } from "./trust.ts";
 // dependência de `pi` e sem transporte: o núcleo (v6 ou v5) entra por `InboxDeps`.
 import { isOwnRequest, type CoreItem, type InboxBatch } from "./core.ts";
 import { redactBearer, stripControl, text } from "./gateway.ts";
+import { decodePercent } from "./egress.ts";
 
 export const INBOX_QUEUE_MAX = 20;
 export const INBOX_SEEN_MAX = 500;
@@ -40,9 +41,7 @@ export function redactLinks(value: string): string {
     const params = url.slice(query + 1, end).split("&").map((param) => {
       const i = param.indexOf("=");
       if (i < 0) return param;
-      try {
-        return SECRET_QUERY.has(decodeURIComponent(param.slice(0, i)).toLowerCase()) ? `${param.slice(0, i + 1)}REDACTED` : param;
-      } catch { return param; }
+      return SECRET_QUERY.has(decodePercent(param.slice(0, i)).toLowerCase()) ? `${param.slice(0, i + 1)}REDACTED` : param;
     });
     return `${url.slice(0, query + 1)}${params.join("&")}${url.slice(end)}`;
   });

@@ -7,6 +7,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { observeSecret } from "./egress.ts";
 
 export type MmApi = { url: string; token: string };
 
@@ -21,6 +22,8 @@ export async function readMmApi(env: NodeJS.ProcessEnv = process.env): Promise<M
   const { url, token } = raw as Record<string, unknown>;
   // The local API only listens on loopback; anything else is not mm's.
   if (typeof url !== "string" || typeof token !== "string" || !token || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(url)) return undefined;
+  // Every mm call reads its bearer here: from now on no outbound text may carry it.
+  observeSecret(`mm:${root}`, token);
   return { url, token };
 }
 

@@ -1,4 +1,4 @@
-import { scanOutbound, SecretDetected } from "./egress.ts";
+import { observedSecretValues, scanOutbound, SecretDetected } from "./egress.ts";
 import { debuglog } from "node:util";
 import { coreErrorMessage } from "./error-message.ts";
 // Transporte da extensão arca-megamind: config do enrollment, credencial e a chamada
@@ -176,7 +176,7 @@ export function assertSafeUrl(value: string): URL {
 export type AuthContext = Readonly<{ company: string; configPath: string; endpoint: string; credentialHash: string }>;
 const observedSecrets = new Map<string | undefined, string>();
 export function configuredSecretValues(): string[] {
-  return [...observedSecrets.values(), ...Object.entries(process.env).flatMap(([key, value]) => /(?:TOKEN|API_KEY|PASSWORD|SECRET|PRIVATE_KEY)$/iu.test(key) && value ? [value] : [])];
+  return [...observedSecrets.values(), ...observedSecretValues(), ...Object.entries(process.env).flatMap(([key, value]) => /(?:TOKEN|API_KEY|PASSWORD|SECRET|PRIVATE_KEY)$/iu.test(key) && value ? [value] : [])];
 }
 const observedAuth = new Map<string | undefined, AuthContext>();
 const companyScope = new AsyncLocalStorage<MegamindCompanyId>();

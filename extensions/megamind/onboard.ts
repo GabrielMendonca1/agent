@@ -103,7 +103,10 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
       const args: JsonObject = object(params) ? params : {};
       try {
         if ((args.action ?? "plan") === "plan") {
-          const company = text(args.company)?.trim() || deps.company?.();
+          // A pane bound to a company plans only that company; a Personal pane (none bound) may plan any enrolled one.
+          const bound = deps.company?.(), requested = text(args.company)?.trim();
+          if (bound && requested && requested !== bound) return toolError(`forbidden: this pane works for ${safeInline(bound, 64)}; it does not plan ${safeInline(requested, 64)}. Next: plan from a pane of that company or a Personal pane.`);
+          const company = requested || bound;
           if (company !== undefined && !/^[a-z0-9][a-z0-9-]{0,62}$/u.test(company)) return toolError("invalid_request: company must be a company slug");
           const plan = parsePlan(await mmCall(deps, "GET", `/v1/onboard/plan${company ? `?company=${encodeURIComponent(company)}` : ""}`, undefined, signal));
           plans.set(plan.plan_id, plan);
