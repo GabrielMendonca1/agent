@@ -15,14 +15,18 @@ export type OnboardDeps = {
   /** Origin of the current turn: only the user typing here may apply a plan. */
   origin?: () => { kind: string };
   /**
-   * The user approved in this turn (typed, or answered ask_user at this terminal).
-   * `organize`: the call moves folders, so the yes must have chosen organize itself.
+   * The user decided this action in this turn, after the plan on screen was shown
+   * (typed, or answered ask_user at this terminal). A yes to apply never approves
+   * undo, nor the reverse. `organize`: the call moves folders, so the yes must
+   * have chosen organize itself.
    */
-  userApproved?: (request: { organize: boolean }) => boolean;
-  /** A new plan was shown, or one was applied or undone: an earlier answer no longer approves anything. */
+  userApproved?: (request: { action: "apply" | "undo"; organize: boolean }) => boolean;
+  /** A new plan was shown (earlier words are not about it), or one is applied or undone (its yes is used up). */
   planChanged?: () => void;
   /** Company of a pane pinned to one; undefined in a Personal pane. */
   company?: () => string | undefined;
+  /** The current session's generation: a plan shown in another session was not shown in this one. */
+  session?: () => number;
   fetch?: typeof fetch;
   env?: NodeJS.ProcessEnv;
 };
@@ -90,8 +94,9 @@ function checkApply(plan: Plan, accept: string[], layout: Record<string, string>
 }
 
 export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps: OnboardDeps = {}): void {
-  // Plans this session has shown; apply names one of them.
+  // Plans this session has shown; apply names the one shown last, the one the user answered.
   const plans = new Map<string, Plan>();
+  let latest: string | undefined, shownIn: number | undefined;
   pi.registerTool({
     name: "megamind_onboard",
     label: "Megamind Onboard",
@@ -106,6 +111,8 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
     }),
     async execute(_id, params, signal) {
       const args: JsonObject = object(params) ? params : {};
+      const session = deps.session?.();
+      if (session !== shownIn) { plans.clear(); latest = undefined; shownIn = session; }
       try {
         if ((args.action ?? "plan") === "plan") {
           // A pane bound to a company plans only that company; a Personal pane (none bound) may plan any enrolled one.
@@ -115,6 +122,7 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
           if (company !== undefined && !/^[a-z0-9][a-z0-9-]{0,62}$/u.test(company)) return toolError("invalid_request: company must be a company slug");
           const plan = parsePlan(await mmCall(deps, "GET", `/v1/onboard/plan${company ? `?company=${encodeURIComponent(company)}` : ""}`, undefined, signal));
           plans.set(plan.plan_id, plan);
+          latest = plan.plan_id;
           deps.planChanged?.();
           if (plans.size > 20) plans.delete(plans.keys().next().value!);
           return { content: [{ type: "text" as const, text: describePlan(plan) }], details: { plan } };
@@ -124,26 +132,31 @@ export function registerOnboardTool(pi: Pick<ExtensionAPI, "registerTool">, deps
         if (deps.origin && deps.origin().kind !== "local_user") return toolError("forbidden: only a turn the user typed here may apply an onboarding plan. Next: ask the user to request it directly.");
         const layout = object(args.layout) ? Object.fromEntries(Object.entries(args.layout).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
         const organize = args.action === "apply" && Object.values(layout).includes("organize");
-        if (deps.userApproved && !deps.userApproved({ organize })) return toolError(organize
-          ? "approval_required: the user has not chosen organize (moving folders) for this plan in this turn. Next: ask once with ask_user; after keep or apply, pass layout keep."
-          : "approval_required: the user has not approved this plan in this turn. Next: show the plan and ask once with ask_user, then retry after a yes.");
         const planId = text(args.plan_id)?.trim() ?? "";
         if (args.action === "undo") {
           if (!planId) return toolError("invalid_request: undo needs the plan_id that was applied");
+          if (deps.userApproved && !deps.userApproved({ action: "undo", organize: false })) return toolError("approval_required: the user has not asked to undo in this turn (a yes to apply is not one). Next: undo only after the user asks for it.");
           deps.planChanged?.();
           const undone = await mmCall(deps, "POST", "/v1/onboard/undo", { plan_id: planId }, signal);
           const moved = object(undone) ? list(undone.moved) : [];
           return { content: [{ type: "text" as const, text: `Undid plan ${s(planId, 80)}: ${moved.length ? moved.map(move => `${s(move.from, 300)} → ${s(move.to, 300)}`).join("; ") : "no folder moves to reverse"}.` }], details: { result: object(undone) ? undone : {} } };
         }
+        if (deps.userApproved && !deps.userApproved({ action: "apply", organize })) return toolError(organize
+          ? "approval_required: the user has not chosen organize (moving folders) for this plan in this turn. Next: ask once with ask_user; after keep or apply, pass layout keep."
+          : "approval_required: the user has not approved this plan in this turn. Next: show the plan and ask once with ask_user, then retry after a yes.");
         const plan = plans.get(planId);
         if (!plan) return toolError("not_found: this session has not shown that plan. Next: call megamind_onboard {action:\"plan\"}, show it, ask the user, then apply its plan_id.");
+        // The user's yes answered the plan shown last; an earlier plan is not what they saw.
+        if (planId !== latest) return toolError(`approval_required: plan ${s(planId, 80)} is not the plan shown last (${s(latest, 80)}); the user's answer is about that one. Next: apply the plan shown last, or show this one again and ask once with ask_user.`);
         const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
         const accept = strings(args.accept), clone = strings(args.clone);
         const refused = checkApply(plan, accept, layout, clone);
         if (refused) return toolError(`invalid_request: ${refused}. Next: apply only what the plan shows.`);
+        // The yes is used up here, whatever mm answers: one apply per approval.
         deps.planChanged?.();
         const result = await mmCall(deps, "POST", "/v1/onboard/apply", { plan_id: planId, accept, layout, clone }, signal);
         plans.delete(planId);
+        if (latest === planId) latest = undefined;
         const r = object(result) ? result : {};
         const ids = (value: unknown) => (Array.isArray(value) ? value : []).map(id => s(id, 64)).join(", ");
         const failed = list(r.failed);

@@ -361,16 +361,17 @@ export const V8_TOOLS = ["megamind_status", "megamind_delegate", "megamind_await
  * tools only answer `unsupported_feature`, so a model that sees them (direct)
  * instead of the deferred request tools opens and finishes nothing. Swap them
  * for `megamind_ask`/`megamind_reply`; a `collab_v7` hub gets the board back.
+ * `from`: the set to align instead of the active one (a session's fresh baseline).
  */
-export function alignMegamindTools(pi: Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "getAllTools">, features: ReadonlySet<string> | undefined, surfaceV8 = false): void {
+export function alignMegamindTools(pi: Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "getAllTools">, features: ReadonlySet<string> | undefined, surfaceV8 = false, from?: readonly string[]): void {
   if (!features || typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") return;
   const registered = new Set((pi.getAllTools?.() ?? []).map(tool => tool.name));
-  const active = pi.getActiveTools();
+  const current = pi.getActiveTools(), active = from ? [...from] : current;
   const [baseDrop, baseAdd] = features.has("collab_v7") ? [[], BOARD_TOOLS] : [BOARD_TOOLS, REQUEST_TOOLS];
   // An older hub has no v8 tools: hide them instead of answering unsupported_feature.
   const [drop, add] = surfaceV8 ? [baseDrop, [...baseAdd, ...V8_TOOLS]] : [[...baseDrop, ...V8_TOOLS], baseAdd];
   const next = [...active.filter(name => !drop.includes(name)), ...add.filter(name => registered.has(name) && !active.includes(name))];
-  if (next.length !== active.length || next.some((name, i) => name !== active[i])) pi.setActiveTools(next);
+  if (next.length !== current.length || next.some((name, i) => name !== current[i])) pi.setActiveTools(next);
 }
 
 export function registerMegamindTools(pi: ExtensionAPI, deps: ToolDeps): void {

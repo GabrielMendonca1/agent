@@ -1727,7 +1727,18 @@ try {
     let pinnedReady = Promise.withResolvers();
     const ctx = { cwd: root, hasUI: false, isIdle: () => true, sessionManager: { getSessionId: () => session, getBranch: () => [] } };
     let replyBatch = [];
+    // mm's onboarding API (§8): the plan it returns next, and what apply/undo received.
+    const mm = { plan: 'planA', applies: [], undos: [], fail: undefined };
     globalThis.fetch = async (url, init) => {
+      if (String(url).startsWith('http://127.0.0.1:54219/')) {
+        const path = new URL(url).pathname;
+        if (path === '/v1/onboard/plan') return Response.json({ plan_id: mm.plan, companies: [{ slug: 'arca', name: 'ARCA', matched: [{ project_id: 'site', folder: '/x/site', by: 'remote' }] }] });
+        if (path !== '/v1/onboard/apply' && path !== '/v1/onboard/undo') return new Response(null, { status: 404 });
+        if (mm.fail) return Response.json(mm.fail, { status: 503 });
+        const body = JSON.parse(init.body);
+        (path.endsWith('apply') ? mm.applies : mm.undos).push(body.plan_id);
+        return Response.json(path.endsWith('apply') ? { applied: ['site'] } : { moved: [] });
+      }
       const company = new URL(url).hostname.split('.')[0];
       const headers = new Headers(init.headers);
       if (headers.get('authorization') && headers.get('authorization') !== `Bearer fixture-${company}-token`) wrongTokens.push(company);
@@ -1852,6 +1863,88 @@ try {
                   layoutAnswers.slice(0, 3).forEach(result => assert.match(result, /^approval_required: the user has not chosen organize/));
                   layoutAnswers.slice(3).forEach(result => assert.match(result, /^not_found: this session has not shown that plan/));
                 });
+                // §8: a yes approves the plan shown last, given after it was shown, once; apply and undo never stand in for each other.
+                const priorMmHome = process.env.MEGAMIND_HOME, mmHome = join(home, 'onboard-mm');
+                mkdirSync(join(mmHome, 'mm'), { recursive: true });
+                writeFileSync(join(mmHome, 'mm', 'api.json'), JSON.stringify({ url: 'http://127.0.0.1:54219', token: 'fixture-mm-bind', pid: 1, version: 'bind' }));
+                process.env.MEGAMIND_HOME = mmHome;
+                try {
+                  const showPlan = async id => { mm.plan = id; assert.match(await run('onboard', { action: 'plan' }), new RegExp(`^Plan ${id}`)); };
+                  const answer = async said => handlers.get('tool_result')({ toolName: 'ask_user', toolCallId: `bind-${said}`, isError: false, input: { question: 'Plano?' }, details: { source: 'terminal', answer: said } }, ctx);
+                  const applyId = id => run('onboard', { action: 'apply', plan_id: id, accept: ['site'] });
+                  const undoId = id => run('onboard', { action: 'undo', plan_id: id });
+                  // A follow-up typed into a busy session starts the next turn without agent_settled.
+                  const queued = async typed => {
+                    await handlers.get('input')({ source: 'interactive', text: typed }, ctx);
+                    handlers.get('before_agent_start')({ messageType: 'user' }, ctx);
+                  };
+                  await turn('Organize meus projetos.');
+                  await showPlan('planA');
+                  await showPlan('planB');
+                  await answer('Sim');
+                  const older = await applyId('planA'), shownLast = await applyId('planB');
+                  ok('§8 apply of a plan other than the one shown last is refused even after a yes; the plan shown last applies', () => {
+                    assert.match(older, /^approval_required: plan planA is not the plan shown last \(planB\)/);
+                    assert.match(shownLast, /^Applied plan planB\./);
+                    assert.deepEqual(mm.applies, ['planB']);
+                  });
+                  await turn('Organize meus projetos.');
+                  await showPlan('planC');
+                  await turn('Sim, aplique');
+                  await showPlan('planD');
+                  const fetchedLater = await applyId('planD'), earlierShown = await applyId('planC');
+                  ok('§8 a yes typed before a plan was shown (the model fetched it later in that turn) approves neither that plan nor the earlier one', () => {
+                    assert.match(fetchedLater, /^approval_required: the user has not approved this plan/);
+                    assert.match(earlierShown, /^approval_required: /);
+                    assert.deepEqual(mm.applies, ['planB']);
+                  });
+                  await turn('Organize meus projetos.');
+                  await showPlan('planE');
+                  await turn('Sim, aplique');
+                  mm.fail = { error: 'mm_busy', message: 'try later' };
+                  const failed = await applyId('planE');
+                  mm.fail = undefined;
+                  const reused = await applyId('planE');
+                  await turn('Sim, aplique');
+                  const nextTurn = await applyId('planE');
+                  ok('§8 one approval is one apply: it is used up even when mm fails; a yes typed in the turn after the plan applies it', () => {
+                    assert.match(failed, /^mm_busy: try later/);
+                    assert.match(reused, /^approval_required: /);
+                    assert.match(nextTurn, /^Applied plan planE\./);
+                    assert.deepEqual(mm.applies, ['planB', 'planE']);
+                  });
+                  await turn('Organize meus projetos.');
+                  await showPlan('planF');
+                  await turn('Sim, aplique');
+                  await queued('Mostre o status do projeto');
+                  const stale = await applyId('planF');
+                  ok('§8 a yes typed for an earlier turn does not approve', () => assert.match(stale, /^approval_required: /));
+                  await turn('Organize meus projetos.');
+                  await showPlan('planG');
+                  await answer('Sim, aplicar');
+                  const undoByApplyYes = await undoId('planG');
+                  const applied = await applyId('planG');
+                  const undoAfterApply = await undoId('planG');
+                  await turn('Organize meus projetos.');
+                  await showPlan('planH');
+                  await turn('Sim, desfaça o plano planG');
+                  const applyByUndo = await applyId('planH');
+                  const undone = await undoId('planG');
+                  const undoneTwice = await undoId('planG');
+                  ok('§8 a yes to apply never approves undo and an undo request never approves apply; undo needs the user to ask for it, once', () => {
+                    assert.match(undoByApplyYes, /^approval_required: the user has not asked to undo/);
+                    assert.match(applied, /^Applied plan planG\./);
+                    assert.match(undoAfterApply, /^approval_required: the user has not asked to undo/);
+                    assert.match(applyByUndo, /^approval_required: /);
+                    assert.match(undone, /^Undid plan planG/);
+                    assert.match(undoneTwice, /^approval_required: /);
+                    assert.deepEqual(mm.undos, ['planG']);
+                    assert.deepEqual(mm.applies, ['planB', 'planE', 'planG']);
+                  });
+                } finally {
+                  if (priorMmHome === undefined) delete process.env.MEGAMIND_HOME;
+                  else process.env.MEGAMIND_HOME = priorMmHome;
+                }
               } finally { if (child !== undefined) process.env.AGENT_CHILD = child; }
               continue;
             }
@@ -3163,6 +3256,13 @@ try {
       assert.deepEqual(calls.at(-1).body, { plan_id: 'plan1' });
       assert.match(undone, /^Undid plan plan1: \/Users\/x\/ARCA\/site-x → \/Users\/x\/code\/site-x\./);
     });
+    let generation = 1;
+    const switched = new Map();
+    registerOnboardTool({ registerTool: tool => switched.set(tool.name, tool) }, { origin: () => ({ kind: 'local_user' }), userApproved: () => true, session: () => generation, fetch: fakeFetch, env: { MEGAMIND_HOME: mmHome } });
+    await switched.get('megamind_onboard').execute('call', { action: 'plan', company: 'arca' });
+    generation = 2;
+    const carried = (await switched.get('megamind_onboard').execute('call', { ...apply, layout: { arca: 'keep' } })).content[0].text;
+    ok('§8 a plan shown in an earlier session of this process is not shown in the next one', () => assert.match(carried, /^not_found: this session has not shown that plan/));
   }
 
   {
@@ -3646,6 +3746,100 @@ try {
       if (priorCache === undefined) delete process.env.ARCA_MEGAMIND_CACHE;
       else process.env.ARCA_MEGAMIND_CACHE = priorCache;
       process.env.PI_CODING_AGENT_DIR = priorProfile;
+      globalThis.fetch = savedFetch;
+    }
+  }
+
+  {
+    // §9.2 session switch in one process: each session starts from the fresh-process tool
+    // set (what Pi activates at registration), never the previous hub's or pane's set.
+    const prior = Object.fromEntries(['ARCA_MEGAMIND_CACHE', 'ARCA_MEGAMIND_CONFIG'].map(key => [key, process.env[key]]));
+    process.env.ARCA_MEGAMIND_CACHE = join(root, 'switch-cache');
+    const cwd = join(root, 'switch-repo');
+    mkdirSync(cwd);
+    execFileSync('git', ['init', '-q', cwd]);
+    const pause = ms => new Promise(done => setTimeout(done, ms));
+    // Legacy hubs lack collab_v7 and surface_v8; a slow hub answers after TOOLS_WAIT_MS (1 s).
+    const hubs = { legacy: { features: [], v8: false, delay: 0 }, v8: { features: ['collab_v7'], v8: true, delay: 1300 }, old: { features: [], v8: false, delay: 1300 } };
+    for (const host of Object.keys(hubs)) writeFileSync(join(root, `switch-${host}.json`), JSON.stringify({ endpoint: `https://${host}.example/api/arca/mcp`, token_file: join(root, 'token') }));
+    const answered = new Set();
+    globalThis.fetch = async (url, init) => {
+      if (!init.body) return new Response(null, { status: 404 });
+      const host = new URL(url).hostname.split('.')[0], hub = hubs[host];
+      if (!hub) return new Response(null, { status: 404 });
+      const { method, params } = JSON.parse(init.body);
+      const rpc = result => Response.json({ result });
+      const features = ['held_delivery', 'inbox_presence', ...hub.features];
+      if (method === 'initialize') { await pause(hub.delay); answered.add(host); return rpc({ capabilities: { arca: { core: 6, features, surface_v8: hub.v8, inbox_cursor: true, agent_cwd: true } } }); }
+      const { name } = params;
+      if (name === 'hello') return rpc({ session: { owner_id: 'owner', overlaps: [] }, you: { handle: 'gabriel' }, features });
+      if (name === 'read') return rpc({ items: [], cursor: '' });
+      if (name === 'projects_list') return rpc({ items: [] });
+      if (name === 'who') return rpc({ people: [] });
+      return rpc({});
+    };
+    resetCore();
+    // Like Pi: registering a tool activates it when its exposure declares it (direct or model-only).
+    const declared = tool => ['direct', 'model-only'].includes(tool.exposure ?? 'direct') && tool.defaultActive !== false;
+    const handlers = new Map(), registered = new Map();
+    let active = [], sent = false;
+    const late = [];
+    extension({ on: (name, fn) => handlers.set(name, [...(handlers.get(name) ?? []), fn]),
+      registerTool: tool => { if (!registered.has(tool.name) && declared(tool)) active.push(tool.name); registered.set(tool.name, tool); },
+      registerCommand() {}, registerMessageRenderer() {}, appendEntry() {}, sendMessage() {},
+      getAllTools: () => [...registered.keys()].map(name => ({ name })), getActiveTools: () => [...active],
+      setActiveTools: next => { if (sent) late.push([...next]); active = next.filter(name => registered.has(name)); } });
+    const session = id => ({ cwd, hasUI: false, isIdle: () => true, abort() {}, shutdown() {},
+      sessionManager: { getSessionId: () => id, getBranch: () => [], getEntries: () => [] } });
+    const fire = async (name, event, ctx) => { for (const fn of handlers.get(name) ?? []) await fn(event, ctx); };
+    const sorted = names => [...names].sort();
+    let ctx, n = 0;
+    // One session on `host` (a config path, or 'personal'); returns the set declared at turn 1.
+    const run = async host => {
+      process.env.ARCA_MEGAMIND_CONFIG = host === 'personal' ? 'personal' : join(root, `switch-${host}.json`);
+      sent = false;
+      ctx = session(`019a0000-0000-7000-8000-0000000005${String(++n).padStart(2, '0')}`);
+      await fire('session_start', {}, ctx);
+      await fire('before_agent_start', { messageType: 'user', systemPrompt: 'BASE' }, ctx);
+      await fire('before_provider_request', { payload: {} }, ctx);
+      sent = true;
+      const turn1 = [...active];
+      if (host !== 'personal') for (let i = 0; i < 300 && !answered.has(host); i++) await pause(10);
+      await pause(20);
+      await fire('session_shutdown', { reason: 'new' }, ctx);
+      ctx = undefined;
+      return turn1;
+    };
+    try {
+      const legacy = await run('legacy');
+      const fresh = sorted([...registered.values()].filter(declared).map(tool => tool.name));
+      ok('§9.2 fixture: a legacy hub hides megamind_session, so its set differs from the fresh one', () => {
+        assert.ok(fresh.includes('megamind_session') && fresh.includes('megamind_task'));
+        assert.equal(legacy.includes('megamind_session'), false);
+        assert.notDeepEqual(sorted(legacy), fresh);
+      });
+      const v8Cold = await run('v8');
+      ok('§9.2 a switch from a legacy-hub session to a cold v8 hub answering after TOOLS_WAIT_MS starts from the fresh set, not the legacy one', () => {
+        assert.deepEqual(sorted(v8Cold), fresh);
+        assert.ok(v8Cold.includes('megamind_session'));
+      });
+      const v8 = await run('v8');
+      const oldCold = await run('old');
+      ok('§9.2 the reverse: after a v8 session, a cold legacy hub answering late starts from the fresh set, without the v8 tools', () => {
+        assert.ok(v8.includes('megamind_status'), 'the v8 session aligned from its cached answer');
+        assert.deepEqual(sorted(oldCold), fresh);
+        assert.equal(oldCold.includes('megamind_status'), false);
+      });
+      const company = await run('legacy');
+      const personal = await run('personal');
+      ok('§9.2 a Personal pane after a company session has the fresh set; no set changed after a first request', () => {
+        assert.notDeepEqual(sorted(company), fresh);
+        assert.deepEqual(sorted(personal), fresh);
+        assert.deepEqual(late, []);
+      });
+    } finally {
+      if (ctx) await fire('session_shutdown', { reason: 'new' }, ctx);
+      for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
       globalThis.fetch = savedFetch;
     }
   }

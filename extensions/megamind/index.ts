@@ -211,7 +211,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
 
   pi.on("input", async event => {
     if (event.source !== "interactive" && event.source !== "rpc") { nextUserInput = false; return; }
-    if (event.text !== undefined) humanInputs.push({ type: "text", text: event.text });
+    if (event.text !== undefined) { humanInputs.push({ type: "text", text: event.text }); typedSince.push(event.text); }
     for (const image of event.images ?? []) humanInputs.push({ ...image });
     nextUserInput = true;
     lastActivity = now();
@@ -295,6 +295,14 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   let locallyPrompted = false;
   /** ask_user answers given at this terminal during the current turn (the answer only: the question is the model's). */
   let terminalAnswers: string[] = [];
+  /**
+   * Onboarding decisions (§8): the human's words of the current turn in order (its
+   * typed line, then each ask_user answer here), numbered. A word at or below
+   * `decisionsSpent` was given before the plan on screen, or was used: it decides nothing.
+   */
+  let decisions: Array<{ seq: number; text: string; answer: boolean }> = [];
+  let typedSince: string[] = [];
+  let decisionSeq = 0, decisionsSpent = 0;
   /** The <megamind_harness> block, fixed at the first turn of the session. */
   let harnessBlock: string | undefined;
   // §9.2: the tools declared to the model are part of the prompt cache key. They
@@ -303,10 +311,29 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   // turn; a later hub answer only updates the cache, for the next session.
   let toolsFrozen = false;
   let toolsPending: Promise<void> | undefined;
+  /** The megamind tools active right after this process's first registerTools(): what a fresh process starts from. */
+  let toolBaseline: string[] | undefined;
+  /** Set by session_start until the session's tools are set: that baseline, never the previous session's (or pane's) set. */
+  let toolsFrom: string[] | undefined;
+  function freshTools(): string[] | undefined {
+    if (!toolBaseline || typeof pi.getActiveTools !== "function") return undefined;
+    const active = pi.getActiveTools(), base = toolBaseline;
+    return [...active.filter(name => !name.startsWith(TOOL_PREFIX) || base.includes(name)), ...base.filter(name => !active.includes(name))];
+  }
+  /** A session that aligned nothing before its first turn (Personal, off, no answer yet) declares the baseline. */
+  function settleTools(): void {
+    const from = toolsFrom;
+    toolsFrom = undefined;
+    if (!from || toolsFrozen || typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") return;
+    const active = pi.getActiveTools();
+    if (from.length !== active.length || from.some((name, i) => name !== active[i])) pi.setActiveTools(from);
+  }
   function alignHubTools(features: ReadonlySet<string> | undefined, surfaceV8: boolean, auth?: AuthContext): void {
     if (!features) return;
     if (auth) rememberToolCapabilities(auth, features, surfaceV8);
-    if (!toolsFrozen) alignMegamindTools(pi, features, surfaceV8);
+    if (toolsFrozen) return;
+    alignMegamindTools(pi, features, surfaceV8, toolsFrom);
+    toolsFrom = undefined;
   }
   pi.on("before_provider_request", () => { toolsFrozen = true; });
   const mmSession = new MmSession();
@@ -648,6 +675,9 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   const planChoice = (value: string) => /^(?:(?:apply|aplicar)(?:\s+(?:and|e)\s+(?:organize|organizar))?|keep|manter|organize|organizar)[.!]?$/iu.test(value.trim());
   /** The user chose to move folders: organize is named in the yes itself, never implied by keep, apply or a bare yes. */
   const choosesOrganize = (value: string) => /(?<![\p{L}])(?:organize|organizar)(?![\p{L}])/iu.test(value);
+  /** The user asks to undo (a question or a negation is not asking). */
+  const asksUndo = (value: string) => /(?<![\p{L}])(?:undo|desfa\p{L}*|revert\p{L}*)(?![\p{L}])/iu.test(value)
+    && !/[?¿？]|(?<![\p{L}])(?:no|not|don't|never|não|nao|nunca|cancel\p{L}*)(?![\p{L}])/iu.test(value);
 
   /** Estado por sessão num lugar só: o shutdown devolve tudo isto ao zero. */
   function freshSession(): void {
@@ -657,6 +687,8 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     settledOrigin = DATA;
     humanInputs = [];
     terminalAnswers = [];
+    decisions = [];
+    typedSince = [];
     harnessBlock = undefined;
     toolsFrozen = false;
     toolsPending = undefined;
@@ -1735,16 +1767,21 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // needs the user's own yes in this turn (typed, or an ask_user answer here).
     registerOnboardTool(pi, {
       origin: () => ({ kind: origin.kind === "owner" ? "local_user" : origin.kind }),
-      // The user's latest word decides: once ask_user was answered here, only the
-      // last answer counts (a keep after "sim, organizar" withdraws organize).
-      userApproved: ({ organize }) => (terminalAnswers.length
-        ? terminalAnswers.slice(-1).filter(answer => grantsConsent(answer) || planChoice(answer))
-        : locallyPrompted ? humanInputs.flatMap(part => part.type === "text" && grantsConsent(part.text) ? [part.text] : []) : [])
-        .some(said => !organize || choosesOrganize(said)),
-      // An answer is for the plan on screen: showing another plan, or applying one, spends it.
-      planChanged: () => { terminalAnswers = []; },
+      // The user's latest word since the plan on screen decides (a keep after "sim,
+      // organizar" withdraws organize). A yes to apply never undoes, and an undo never applies.
+      userApproved: ({ action, organize }) => {
+        const words = decisions.filter(word => word.seq > decisionsSpent && (word.answer || locallyPrompted)), said = words.at(-1);
+        if (!said) return false;
+        if (action === "undo") return asksUndo(said.text) || (said.answer && grantsConsent(said.text) && words.some(word => !word.answer && asksUndo(word.text)));
+        return !asksUndo(said.text) && (grantsConsent(said.text) || (said.answer && planChoice(said.text))) && (!organize || choosesOrganize(said.text));
+      },
+      // A word is for the plan on screen: showing another plan spends it, and applying or undoing uses it up.
+      planChanged: () => { terminalAnswers = []; decisionsSpent = decisionSeq; },
       company: () => { const id = megamindProfile().id; return isCompanySlug(id) ? id : undefined; },
+      session: () => epoch,
     });
+    // Pi activates a tool when it is registered: this is the set a fresh process starts from.
+    if (typeof pi.getActiveTools === "function") toolBaseline = pi.getActiveTools().filter(name => name.startsWith(TOOL_PREFIX));
   }
 
   // The Agent knows its harness: Megamind, company, project and session, and
@@ -1894,7 +1931,11 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   pi.on("before_agent_start", event => {
     originRef = undefined;
     originCommitted = false;
+    // Only the line that started this turn is a decision; one typed for an earlier turn never is.
+    const typed = typedSince.at(-1);
+    typedSince = [];
     if (event.messageType !== "custom") {
+      decisions = nextUserInput && typed !== undefined ? [{ seq: ++decisionSeq, text: typed, answer: false }] : [];
       locallyPrompted = nextUserInput;
       origin = nextUserInput ? OWNER : DATA;
       nextUserInput = false;
@@ -1906,6 +1947,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     const key = event.message.customType === MESSAGE_TYPE && object(details) ? text(details.deliveryOrigin) : undefined;
     locallyPrompted = false;
     nextUserInput = false;
+    decisions = [];
     const company = event.message.customType === MESSAGE_TYPE && object(details) ? text(details.intakeCompany) : undefined;
     origin = (key ? deliveryOrigins.get(key) : undefined) ?? (company ? { kind: "data", company } : DATA);
     if (key) {
@@ -1924,7 +1966,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     // typed line or ask_user answer given before it counts as consent.
     if (message?.role === "custom" && message.customType === LOCAL_MESSAGE_TYPE) {
       origin = DATA; locallyPrompted = false; originRef = undefined; originCommitted = false;
-      humanInputs = []; terminalAnswers = [];
+      humanInputs = []; terminalAnswers = []; decisions = [];
       return;
     }
     if (message?.role !== "custom" || message.customType !== MESSAGE_TYPE || !object(message.details)) return;
@@ -1961,6 +2003,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     if (event.toolName === "ask_user" && !event.isError && object(event.details) && event.details.source === "terminal"
       && (typeof event.details.answer === "string" || event.details.dismissed === true) && process.env.AGENT_CHILD !== "1") {
       terminalAnswers.push(typeof event.details.answer === "string" ? event.details.answer : "");
+      decisions.push({ seq: ++decisionSeq, text: terminalAnswers.at(-1)!, answer: true });
     }
     if (!event.toolName.startsWith(TOOL_PREFIX)) return;
     const details = object(event.details) ? event.details : undefined;
@@ -1989,8 +2032,14 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
     return { skillPaths: [skill.path] };
   });
 
-  // Auto-ativação: config presente e credencial legível bastam.
+  // §9.2: each session starts from the fresh-process tool set, before any probe or
+  // Personal branch; the previous session's hub set never carries into it.
   pi.on("session_start", async (_event, ctx) => {
+    toolsFrom = freshTools();
+    try { await startSession(ctx); } finally { settleTools(); }
+  });
+  // Auto-ativação: config presente e credencial legível bastam.
+  async function startSession(ctx: ExtensionContext): Promise<void> {
     const lifetime = lifecycle.signal;
     // The profile depends on the company mm mapped the cwd to.
     await mmOpening;
@@ -2080,7 +2129,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
       });
     }
     startCompanyReplies(ctx);
-  });
+  }
 
   function confirmInboxInsertion(ctx: ExtensionContext | undefined): boolean {
     if (!active || !presence || !ctx || ctx.sessionManager.getSessionId() !== presence.session_id || !inbox.pending) return false;
@@ -2115,6 +2164,7 @@ export default function arcaMegamindExtension(pi: ExtensionAPI, options: Extensi
   pi.on("agent_settled", async (_event, ctx) => {
     humanInputs = [];
     terminalAnswers = [];
+    decisions = [];
     settledOrigin = origin;
     origin = DATA;
     originRef = undefined;
