@@ -100,8 +100,11 @@ company and cross-company rules.
 entry per company (maps, folder moves, missing clones, conflicts). Show it and
 ask the user once with `ask_user`. `apply` runs the approved `plan_id` with
 `accept` and `clone` (project ids) and `layout` (`{"<company>": "keep" |
-"organize"}`). `organize` moves folders and needs the user to have chosen
-organize itself, in their latest answer. `undo` reverses the moves, only when the user asks. Never scan disks or
+"organize"}`). The user's answer approves only the plan shown last, once: after
+another `plan` call, or after an `apply` (even a failed one), show the plan and
+ask again. `organize` moves folders and needs the user to have chosen organize
+itself, in their latest answer. `undo` reverses the moves of a `plan_id`, only
+when the user asks for the undo; a yes to apply is not one. Never scan disks or
 ask for folders yourself. A company pane plans only its own company.
 
 ## Authority
