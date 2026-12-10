@@ -25,8 +25,26 @@ Working notes for whoever continues this branch (`lts`, worktree `~/Projects/age
 
 On `claude-fable-5-2` the new and old harness are equal in outcome and within run-to-run noise in cost; on `claude-haiku-5-5` the new one was 71% cheaper on two tasks. Removing the project files, leaving only `bash`, or forcing code mode made no measurable difference. One run of the same task varied from $3.83 to $5.66.
 
-## State
+## State (10/12, end of the first session)
 
-- Done: prompt, meter, boundary (open by default), skills line, gate check `lts`.
-- In progress: moving the LTS pieces into the shipped trees, deleting the old harness, fixing the release checks.
-- Then: publish.
+- Done: the shipped trees contain only the LTS set. `agent/extensions/agent/`: `prompt.ts` (harness prompt, skill names, code mode on), `meter.ts`, `boundary.ts`, `mm.ts` (registers `mm mcp`), `accounts.ts`, `tui/`, `whimsical.ts`. `agent/extensions/brain-live/`: `cache-keeper.ts` with idle compaction off unless `AGENT_IDLE_COMPACT=1` and tool-clear cut out. The old Megamind extension, the subagent machinery, the role prompts and about 28,000 lines are deleted. Checks and core modules of removed features are deleted.
+- Gate: 15 of 26 checks green, including the release pipeline ones (`agent-distribution`, `agent-runtime`, `agent-resources`, the `overlay-*` set, `cache-keeper`, `cache-e2e`, `lts`).
+- Not released. Do not publish until the list below is green and the TUI has been seen running.
+
+## Red checks, and what each needs
+
+All eleven still assert the old harness. None has been read closely yet.
+
+| Check | First failure | Likely work |
+|---|---|---|
+| `agent-setup` | expects `brain-live/subagent/index.ts` in the bundle | update the expected bundle list |
+| `agent-extensions` | old Megamind registration | `scripts/lib/extensions.mjs` still copies and registers `extensions/megamind`; remove that path and its test, or reduce both |
+| `agent-startup` | expects the `subagent` tool at startup | assert the five LTS tools and no others |
+| `agent-installed` | expects the autonomy block in the first request | assert the harness prompt instead; this test uses `scripts/lib/fake-anthropic.mjs`, so it verifies a real install with no model cost and is the best end-to-end proof |
+| `agent-headless` | expects `project-prompt` and `subagent` | expect `agent/prompt`, `agent/meter`, `agent/boundary`, `agent/mm` (the library is already changed) |
+| `agent-tui` | loads `brain-live/shell-runtime.ts` | the test's extension list; then check whether the TUI itself still expects removed extensions |
+| `agent-theme-mode` | waits for the plan widget | the TUI still has plan-widget code paths; remove them or the expectation |
+| `agent-editor-chrome` | imports `brain-live/plan.ts` | same as above |
+| `agent-skills`, `agent-skill-policy`, `agent-skill-picker` | skill lists and the automatic marker | `handoff` is gone and nothing is auto-loaded by code; update lists, and decide with the owner which skills ship |
+
+Other loose ends: `core/policy.mjs` is referenced only by `test-agent-tui.mjs`; `docs/setup.md` and `README.md` still describe the old harness; a test profile from the first build remains at `~/.agent-lts`; the inbound Megamind extension is not written.
