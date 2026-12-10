@@ -1,17 +1,22 @@
 diff --git a/packages/coding-agent/src/modes/interactive/components/model-selector.ts b/packages/coding-agent/src/modes/interactive/components/model-selector.ts
-index 181d9b4..b63993a 100644
+index d23313f3226fa261ee0b8267a2cc40a73686eb70..86ea6576cfdfeebde60194034f521f03da1c4f5f 100644
 --- a/packages/coding-agent/src/modes/interactive/components/model-selector.ts
 +++ b/packages/coding-agent/src/modes/interactive/components/model-selector.ts
-@@ -12,7 +12,7 @@ import {
+@@ -12,7 +12,12 @@ import {
  } from "@earendil-works/pi-tui";
  import type { ModelRuntime } from "../../../core/model-runtime.ts";
  import { refreshModelCatalogs } from "../model-catalog-refresh.ts";
--import { getDistinctModelName, getModelSelectorSearchText } from "../model-search.ts";
-+import { getDistinctModelName, getModelSelectorSearchText, isChatModelVisible } from "../model-search.ts";
+-import { getDistinctModelName, getModelSearchPenalty, getModelSelectorSearchText } from "../model-search.ts";
++import {
++	getDistinctModelName,
++	getModelSearchPenalty,
++	getModelSelectorSearchText,
++	isChatModelVisible,
++} from "../model-search.ts";
  import { theme } from "../theme/theme.ts";
  import { DynamicBorder } from "./dynamic-border.ts";
  import { keyDisplayText, keyHint } from "./keybinding-hints.ts";
-@@ -163,21 +163,26 @@ export class ModelSelectorComponent extends Container implements Focusable {
+@@ -163,21 +168,26 @@ export class ModelSelectorComponent extends Container implements Focusable {
  	}
  
  	private loadModelsFromSnapshot(): void {
@@ -48,7 +53,7 @@ index 181d9b4..b63993a 100644
  		this.activeModels = this.scope === "scoped" ? this.scopedModelItems : this.allModels;
  		this.filteredModels = this.activeModels;
  		const currentIndex = this.filteredModels.findIndex((item) => modelsAreEqual(this.currentModel, item.model));
-@@ -374,7 +379,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
+@@ -380,7 +390,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
  		const kb = getKeybindings();
  		const pageIndex = getSelectPageIndex(kb, keyData, this.selectedIndex, this.filteredModels.length, MAX_VISIBLE);
  		if (kb.matches(keyData, "tui.input.tab")) {
@@ -58,33 +63,28 @@ index 181d9b4..b63993a 100644
  				this.setScope(nextScope);
  				if (this.scopeHintText) {
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index bc51137..dd248eb 100644
+index c5a7fa8a4fce0bde5055eda17111c7e8bdf0b498..55191ec95a7c4a300ca112f076fb17e02ec68889 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -206,7 +206,7 @@ import { UserMessageComponent } from "./components/user-message.ts";
+@@ -213,7 +213,7 @@ import { UserMessageComponent } from "./components/user-message.ts";
  import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
  import { editInExternalEditor } from "./external-editor.ts";
  import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
--import { getModelSearchText } from "./model-search.ts";
-+import { getModelSearchText, isChatModelVisible } from "./model-search.ts";
- import { type BlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
+-import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
++import { getModelSearchPenalty, getModelSearchText, isChatModelVisible } from "./model-search.ts";
+ import { ProgramResumeReporter } from "./program-resume-reporter.ts";
+ import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
  import { FEEDBACK_ENTRY, RunFeedback } from "./run-feedback.ts";
- import { shareSession } from "./session-share.ts";
-@@ -804,10 +804,11 @@ export class InteractiveMode {
- 						? this.session.scopedModels.map((s) => s.model)
+@@ -926,7 +926,7 @@ export class InteractiveMode {
  						: this.session.modelRuntime.getAvailableSnapshot();
  
--				if (models.length === 0) return null;
-+				const visibleModels = models.filter(isChatModelVisible);
-+				if (visibleModels.length === 0) return null;
- 
- 				// Create items with provider/id format
--				const items = models.map((m) => ({
-+				const items = visibleModels.map((m) => ({
- 					id: m.id,
- 					provider: m.provider,
- 					name: m.name,
-@@ -5569,8 +5570,8 @@ export class InteractiveMode {
+ 				return createFuzzyAutocompleteItems(
+-					[...models],
++					models.filter(isChatModelVisible),
+ 					prefix,
+ 					getModelSearchText,
+ 					(model) => ({
+@@ -5705,8 +5705,8 @@ export class InteractiveMode {
  		const cachedModels =
  			this.session.scopedModels.length > 0
  				? this.session.scopedModels.map((scoped) => scoped.model)
@@ -95,7 +95,7 @@ index bc51137..dd248eb 100644
  		if (cachedMatch || this.session.scopedModels.length > 0) return cachedMatch;
  
  		this.showStatus("Refreshing model catalogs…");
-@@ -5596,7 +5597,10 @@ export class InteractiveMode {
+@@ -5732,7 +5732,10 @@ export class InteractiveMode {
  		} finally {
  			clearTimeout(timeout);
  		}
@@ -108,18 +108,22 @@ index bc51137..dd248eb 100644
  
  	/** Update the footer's available provider count from the current snapshot without refreshing catalogs. */
 diff --git a/packages/coding-agent/src/modes/interactive/model-search.ts b/packages/coding-agent/src/modes/interactive/model-search.ts
-index fc18316..62c3af6 100644
+index dcaea5c281030b358829cda9281a88442e1d5918..054c248c1ee878452d2a9f12ac7d5cb7652ecf8d 100644
 --- a/packages/coding-agent/src/modes/interactive/model-search.ts
 +++ b/packages/coding-agent/src/modes/interactive/model-search.ts
-@@ -4,6 +4,11 @@ export interface ModelSearchItem {
- 	name?: string;
+@@ -5,6 +5,15 @@ export interface ModelSearchItem {
+ 	label?: string;
  }
  
++/** Providers the chat picker keeps although they serve Gemini: the Google AI Ultra plan sign-in. */
++const VISIBLE_GOOGLE_PROVIDERS = new Set(["google-ai-ultra"]);
++
 +/** Agent's chat picker policy; leave the catalog and credentials available to other consumers. */
 +export function isChatModelVisible({ provider, id, name }: ModelSearchItem): boolean {
++	if (VISIBLE_GOOGLE_PROVIDERS.has(provider)) return true;
 +	return !/^google(?:-|$)/i.test(provider) && !/gemini/i.test(id) && !/gemini/i.test(name ?? "");
 +}
 +
  export function getModelSearchText(item: ModelSearchItem): string {
  	const { id, provider } = item;
- 	const name = item.name ? ` ${item.name}` : "";
+ 	return `${id} ${provider} ${provider}/${id} ${provider} ${id}${searchSuffix(item)}`;

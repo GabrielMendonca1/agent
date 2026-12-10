@@ -1,16 +1,16 @@
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index 7f3255a529ecc9c8802a1d289ed6eecf280dcfdc..5c8027cd3365cf01c609a849c5d01dee3e83a5b1 100644
+index d0b088917cc9150d99f0dd8eba2183d69f8f6863..5da8c81fad2df6b1bca8dcafadc15f27dc845c64 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -205,6 +205,7 @@ import { getModelSearchText } from "./model-search.ts";
- import { type BlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
+@@ -219,6 +219,7 @@ import { ProgramResumeReporter } from "./program-resume-reporter.ts";
+ import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
  import { FEEDBACK_ENTRY, RunFeedback } from "./run-feedback.ts";
  import { shareSession } from "./session-share.ts";
 +import { StreamingBatch } from "./streaming-batch.ts";
  import {
  	getAvailableThemes,
  	getAvailableThemesWithPaths,
-@@ -538,6 +539,16 @@ export class InteractiveMode {
+@@ -654,6 +655,16 @@ export class InteractiveMode {
  	private streamingComponent: AssistantMessageComponent | undefined = undefined;
  	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
  	private streamingMessage: AssistantMessage | undefined = undefined;
@@ -27,7 +27,7 @@ index 7f3255a529ecc9c8802a1d289ed6eecf280dcfdc..5c8027cd3365cf01c609a849c5d01dee
  
  	// Tool execution tracking: toolCallId -> component
  	private pendingTools = new Map<string, ToolExecutionComponent>();
-@@ -2359,7 +2370,27 @@ export class InteractiveMode {
+@@ -2475,7 +2486,27 @@ export class InteractiveMode {
  		return true;
  	}
  
@@ -55,7 +55,7 @@ index 7f3255a529ecc9c8802a1d289ed6eecf280dcfdc..5c8027cd3365cf01c609a849c5d01dee
  		this.loadedResourcesContainer.clear();
  		this.chatContainer.clear();
  		this.feedbackTranscript?.clear();
-@@ -3727,11 +3758,13 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
+@@ -3845,11 +3876,13 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
  			case "message_update":
  				if (this.streamingComponent && event.message.role === "assistant") {
  					this.streamingMessage = event.message;
@@ -70,7 +70,7 @@ index 7f3255a529ecc9c8802a1d289ed6eecf280dcfdc..5c8027cd3365cf01c609a849c5d01dee
  								const component = new ToolExecutionComponent(
  									content.name,
  									content.id,
-@@ -3756,12 +3789,14 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
+@@ -3874,12 +3907,14 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
  							}
  						}
  					}
@@ -86,7 +86,7 @@ index 7f3255a529ecc9c8802a1d289ed6eecf280dcfdc..5c8027cd3365cf01c609a849c5d01dee
  				if (this.streamingComponent && event.message.role === "assistant") {
  					this.streamingMessage = event.message;
  					let errorMessage: string | undefined;
-@@ -3807,6 +3842,7 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
+@@ -3925,6 +3960,7 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
  				break;
  
  			case "tool_execution_start": {
@@ -94,7 +94,7 @@ index 7f3255a529ecc9c8802a1d289ed6eecf280dcfdc..5c8027cd3365cf01c609a849c5d01dee
  				// Nested calls (from codemode scripts) are shown inside their parent's row.
  				if (event.parentToolCallId) break;
  				let component = this.pendingTools.get(event.toolCallId);
-@@ -3854,6 +3890,7 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
+@@ -3972,6 +4008,7 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
  			}
  
  			case "agent_end":
@@ -289,10 +289,10 @@ index 0000000000000000000000000000000000000000..43fe3431d741179668fc493d4d640e06
 +	});
 +});
 diff --git a/packages/tui/src/index.ts b/packages/tui/src/index.ts
-index 8b4f9ea4a7269386418c8095ac269d01ed9a040b..5d1e4fda6c923295a59e40cff95a25a2f9641354 100644
+index c3d6a26ce10d54a88a4e0ddf8fc2a49208c394c2..65815828e4373f55e0a8d091c3e6dff06c386314 100644
 --- a/packages/tui/src/index.ts
 +++ b/packages/tui/src/index.ts
-@@ -161,6 +161,7 @@ export {
+@@ -170,6 +170,7 @@ export {
  	CURSOR_MARKER,
  	compositeTuiLine,
  	type Focusable,
@@ -301,10 +301,10 @@ index 8b4f9ea4a7269386418c8095ac269d01ed9a040b..5d1e4fda6c923295a59e40cff95a25a2
  	isViewportTUI,
  	type OverlayAnchor,
 diff --git a/packages/tui/src/tui.ts b/packages/tui/src/tui.ts
-index fe0f2c7d839bd7794a3bc34da5b8de8a2084555b..67645a9afc0cea2e9e3cd766878f8a6377139c18 100644
+index 66725297e8e1f27ccd26d47ed8232e3685208f50..83ac294259b27ac2fbeb09ba0500063dba3a4fc4 100644
 --- a/packages/tui/src/tui.ts
 +++ b/packages/tui/src/tui.ts
-@@ -488,6 +488,8 @@ export interface TUI extends Component {
+@@ -565,6 +565,8 @@ export interface TUI extends Component {
  	stop(options?: TuiStopOptions): void;
  	renderNow(force?: boolean): void;
  	requestRender(force?: boolean): void;
@@ -313,7 +313,7 @@ index fe0f2c7d839bd7794a3bc34da5b8de8a2084555b..67645a9afc0cea2e9e3cd766878f8a63
  	addInputListener(listener: TuiInputListener): () => void;
  	removeInputListener(listener: TuiInputListener): void;
  	onTerminalColorSchemeChange(listener: (scheme: TerminalColorScheme) => void): () => void;
-@@ -509,6 +511,38 @@ export function isViewportTUI(tui: TUI): tui is ViewportTUI {
+@@ -592,6 +594,38 @@ export function isViewportTUI(tui: TUI): tui is ViewportTUI {
  	return (tui as Partial<ViewportTUI>)[VIEWPORT_TUI] === true;
  }
  
@@ -352,7 +352,7 @@ index fe0f2c7d839bd7794a3bc34da5b8de8a2084555b..67645a9afc0cea2e9e3cd766878f8a63
  export abstract class TuiBase extends Container implements TUI {
  	abstract readonly mode: TuiMode;
  	public terminal: Terminal;
-@@ -521,7 +555,10 @@ export abstract class TuiBase extends Container implements TUI {
+@@ -614,7 +648,10 @@ export abstract class TuiBase extends Container implements TUI {
  	private immediateRenderScheduled = false;
  	private renderTimer: NodeJS.Timeout | undefined;
  	private lastRenderAt = 0;
@@ -363,7 +363,7 @@ index fe0f2c7d839bd7794a3bc34da5b8de8a2084555b..67645a9afc0cea2e9e3cd766878f8a63
  	private showHardwareCursor = false;
  	private clearOnShrink = false;
  	protected fullRedrawCount = 0;
-@@ -1027,7 +1064,40 @@ export abstract class TuiBase extends Container implements TUI {
+@@ -1146,7 +1183,40 @@ export abstract class TuiBase extends Container implements TUI {
  		this.renderRequested = false;
  		this.cancelRenderTimer();
  		this.lastRenderAt = performance.now();
@@ -405,7 +405,7 @@ index fe0f2c7d839bd7794a3bc34da5b8de8a2084555b..67645a9afc0cea2e9e3cd766878f8a63
  	}
  
  	requestRender(force = false): void {
-@@ -1054,7 +1124,7 @@ export abstract class TuiBase extends Container implements TUI {
+@@ -1180,7 +1250,7 @@ export abstract class TuiBase extends Container implements TUI {
  			this.cancelRenderTimer();
  			this.renderRequested = false;
  			this.lastRenderAt = performance.now();
@@ -414,7 +414,7 @@ index fe0f2c7d839bd7794a3bc34da5b8de8a2084555b..67645a9afc0cea2e9e3cd766878f8a63
  		});
  	}
  
-@@ -1069,7 +1139,7 @@ export abstract class TuiBase extends Container implements TUI {
+@@ -1195,7 +1265,7 @@ export abstract class TuiBase extends Container implements TUI {
  			return;
  		}
  		const elapsed = performance.now() - this.lastRenderAt;
@@ -423,7 +423,7 @@ index fe0f2c7d839bd7794a3bc34da5b8de8a2084555b..67645a9afc0cea2e9e3cd766878f8a63
  		this.renderTimer = setTimeout(() => {
  			this.renderTimer = undefined;
  			if (this.stopped || !this.renderRequested) {
-@@ -1077,7 +1147,7 @@ export abstract class TuiBase extends Container implements TUI {
+@@ -1203,7 +1273,7 @@ export abstract class TuiBase extends Container implements TUI {
  			}
  			this.renderRequested = false;
  			this.lastRenderAt = performance.now();

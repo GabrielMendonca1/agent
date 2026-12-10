@@ -391,7 +391,7 @@ O Agent traz o próprio Pi dentro do store, em releases imutáveis. Um Pi global
 
 Pi novo só chega com artefato novo. Quem faz o quê:
 
-- Mantenedor: reaplica os 12 patches de `overlay/manifest.json` sobre o Pi upstream novo, passa o portão e publica o artefato.
+- Mantenedor: reaplica os 13 patches de `overlay/manifest.json` sobre o Pi upstream novo, passa o portão e publica o artefato.
 - Consumidor: roda `agent update`.
 
 Nenhum patch é necessário para as extensões carregarem; eles dão funcionalidade. Linhas: inserções/remoções de `git apply --stat`, testes incluídos. Fragilidade: risco de conflito num port, pelo quanto o patch mexe em arquivo central do upstream.
@@ -399,17 +399,18 @@ Nenhum patch é necessário para as extensões carregarem; eles dão funcionalid
 | Patch | Função | Linhas | Fragilidade |
 |---|---|---|---|
 | `pi-black` | Lane Anthropic OAuth com identidade Claude Code (2.1.322), sem message threads. | +525/−15 | Média: arquivo novo, mas edita `anthropic-messages.ts`. |
-| `garime-frame` | Moldura, margens e tema da TUI. | +495/−31 | Alta: 13 arquivos, componentes e `interactive-mode.ts`. |
+| `garime-frame` | Moldura, margens e tema da TUI. | +624/−81 | Alta: 14 arquivos, componentes e `interactive-mode.ts`. |
 | `pi-account-env` | Conta por projeto via `PI_ACCOUNT_<PROVIDER>`. | +887/−9 | Média: arquivo novo, mas edita `auth-storage.ts` e `model-runtime.ts`. |
-| `transcript-feedback` | Widgets e recap local após o transcript. | +2077/−17 | Alta: maior patch, 12 arquivos, `interactive-mode.ts`. |
+| `transcript-feedback` | Widgets e recap local após o transcript. | +2134/−17 | Alta: maior patch, 12 arquivos, `interactive-mode.ts`. |
 | `stream-markdown` | Agrupa deltas por quadro e `PI_TUI_HZ`. | +288/−6 | Alta: `interactive-mode.ts` e `tui.ts`. |
-| `agent-skill-curation` | Curadoria opt-in do anúncio de skills. | +119/−1 | Baixa: um arquivo de código. |
+| `agent-skill-curation` | Curadoria opt-in do anúncio de skills. | +129/−1 | Baixa: um arquivo de código. |
 | `codemode-typed-results` | Resultados estruturados de read/grep/find em scripts. | +104/−8 | Baixa: acréscimos nas tools. |
-| `codemode-background` | Codemode em segundo plano após 5 min, saída parcial e cancelamento. | +333/−149 | Alta: reescreve boa parte de `execute.ts`. |
+| `codemode-background` | Codemode em segundo plano após 5 min, saída parcial e cancelamento. | +340/−156 | Alta: reescreve boa parte de `execute.ts`. |
 | `tool-load-append` | Tool carregada no meio da sessão não reescreve o system prompt. | +211/−26 | Média: `agent-session.ts`. |
 | `cc-hidden-tool-names` | No OAuth Anthropic, `Bash`/`Read` de tool escondida voltam em minúsculas. | +22/−2 | Baixa: poucas linhas, mas no mesmo arquivo de `pi-black`. |
-| `auth-guidance-short` | Avisos de falta de login/modelo/chave e diálogo de login do Bedrock sem "See:" e sem os caminhos de `providers.md`/`models.md`. | +43/−12 | Baixa: uma função em `auth-guidance.ts` e três linhas em `interactive-mode.ts`. |
+| `auth-guidance-short` | Avisos de falta de login/modelo/chave e diálogo de login do Bedrock sem "See:" e sem os caminhos de `providers.md`/`models.md`. | +47/−12 | Baixa: uma função em `auth-guidance.ts` e três linhas em `interactive-mode.ts`. |
 | `mcp-structured-content` | Chamada direta de tool MCP mostra ao modelo o `structuredContent` que o texto do servidor não traz. | +103/−6 | Baixa: uma função em `extensions/mcp/tools.ts`. |
+| `chat-model-visibility` | `/model` e a busca exata do chat escondem provedores Google e variantes Gemini; `google-ai-ultra` (`/login google-ai-ultra`) continua visível. | +39/−17 | Média: `model-selector.ts` e `interactive-mode.ts`. |
 
 ## Avisos da TUI e como desligar
 

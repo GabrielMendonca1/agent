@@ -257,10 +257,10 @@ index 0000000000000000000000000000000000000000..071ea5482aef6971fe8d187d95ea21a3
 +	};
 +}
 diff --git a/packages/ai/src/api/anthropic-messages.ts b/packages/ai/src/api/anthropic-messages.ts
-index b031c28fba491a1f6db67410e6037226f48b58c3..a5e0c101e4bdc559de0eff0ccb6e78a11933e1e7 100644
+index 8e3427c4db4d96eddeb6a730fbb82fa939826c3d..012abff7adc280402c22d834bccec410833bf802 100644
 --- a/packages/ai/src/api/anthropic-messages.ts
 +++ b/packages/ai/src/api/anthropic-messages.ts
-@@ -60,6 +60,7 @@ import {
+@@ -61,6 +61,7 @@ import {
  	type TranscriptContext,
  } from "../utils/transcript.ts";
  
@@ -268,7 +268,7 @@ index b031c28fba491a1f6db67410e6037226f48b58c3..a5e0c101e4bdc559de0eff0ccb6e78a1
  import {
  	getJsonSchemaToolParameters,
  	prefersJsonSchemaStrictSampling,
-@@ -105,9 +106,6 @@ function getCacheControl(
+@@ -106,9 +107,6 @@ function getCacheControl(
  	};
  }
  
@@ -278,7 +278,7 @@ index b031c28fba491a1f6db67410e6037226f48b58c3..a5e0c101e4bdc559de0eff0ccb6e78a1
  // Claude Code 2.x tool names (canonical casing)
  // Source: https://cchistory.mariozechner.at/data/prompts-2.1.11.md
  // To update: https://github.com/badlogic/cchistory
-@@ -843,10 +841,6 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
+@@ -727,10 +725,6 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
  			let inputTransformations: BetaInputTransformation[] | undefined;
  			const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
  			const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
@@ -289,7 +289,7 @@ index b031c28fba491a1f6db67410e6037226f48b58c3..a5e0c101e4bdc559de0eff0ccb6e78a1
  
  			if (options?.client) {
  				client = options.client;
-@@ -878,6 +872,12 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
+@@ -762,6 +756,12 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
  				client = created.client;
  				isOAuth = created.isOAuthToken;
  			}
@@ -302,7 +302,7 @@ index b031c28fba491a1f6db67410e6037226f48b58c3..a5e0c101e4bdc559de0eff0ccb6e78a1
  			const requestOptions = {
  				...(options?.signal ? { signal: options.signal } : {}),
  				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
-@@ -899,6 +899,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
+@@ -784,6 +784,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
  				const built = buildParams(model, normalizedContext, isOAuth, options, {
  					disablePreferredStrictTools,
  					messageThreads: threadSessionId !== undefined,
@@ -310,7 +310,7 @@ index b031c28fba491a1f6db67410e6037226f48b58c3..a5e0c101e4bdc559de0eff0ccb6e78a1
  				});
  				if (built.providerThinkingLevel) output.providerThinkingLevel = built.providerThinkingLevel;
  				params = built.params;
-@@ -1297,13 +1298,14 @@ function createClient(
+@@ -1182,13 +1183,14 @@ function createClient(
  			authToken: apiKey,
  			baseURL: model.baseUrl,
  			dangerouslyAllowBrowser: true,
@@ -327,7 +327,7 @@ index b031c28fba491a1f6db67410e6037226f48b58c3..a5e0c101e4bdc559de0eff0ccb6e78a1
  				},
  				model.headers,
  				optionsHeaders,
-@@ -1415,6 +1417,8 @@ interface BuildParamsFlags {
+@@ -1300,6 +1302,8 @@ interface BuildParamsFlags {
  	disablePreferredStrictTools: boolean;
  	/** The session uses message threads, so the threads beta is sent. */
  	messageThreads: boolean;
@@ -336,7 +336,7 @@ index b031c28fba491a1f6db67410e6037226f48b58c3..a5e0c101e4bdc559de0eff0ccb6e78a1
  }
  
  function buildParams(
-@@ -1490,10 +1494,10 @@ function buildParams(
+@@ -1375,10 +1379,10 @@ function buildParams(
  	// For OAuth tokens, we MUST include Claude Code identity
  	if (isOAuthToken) {
  		params.system = [
@@ -349,7 +349,7 @@ index b031c28fba491a1f6db67410e6037226f48b58c3..a5e0c101e4bdc559de0eff0ccb6e78a1
  			},
  		];
  		if (initialSystemText) {
-@@ -1574,7 +1578,19 @@ function buildParams(
+@@ -1459,7 +1463,19 @@ function buildParams(
  		}
  	}
  
@@ -611,11 +611,11 @@ index 0000000000000000000000000000000000000000..58a02144ef0ab570f2d405a04b334266
 +	});
 +});
 diff --git a/packages/ai/test/anthropic-message-threads.test.ts b/packages/ai/test/anthropic-message-threads.test.ts
-index 569caf298fa50f0245f289b2e50b6f08783aabe6..b7988f3cc115d87e342e50b11436de46b27d39a4 100644
+index 51e67cab882da608952fd5bf043dd76c7d640688..30fa68fb0a711426ee00d8e7032539dcd10626fa 100644
 --- a/packages/ai/test/anthropic-message-threads.test.ts
 +++ b/packages/ai/test/anthropic-message-threads.test.ts
-@@ -528,7 +528,7 @@ describe("Anthropic message threads", () => {
- 		expect(h.requests[0].betas).not.toContain(THREADS_BETA);
+@@ -545,7 +545,7 @@ describe("Anthropic message threads", () => {
+ 		expect(gateway.requests[0].betas).not.toContain(THREADS_BETA);
  	});
  
 -	it("matches Claude Code tool names across turns with OAuth", async () => {
@@ -623,7 +623,7 @@ index 569caf298fa50f0245f289b2e50b6f08783aabe6..b7988f3cc115d87e342e50b11436de46
  		const h = harness();
  		h.queue.push((request) =>
  			reply(request, { id: "msg_oauth", toolCalls: [{ id: "toolu_1", name: "Read", input: { value: "x" } }] }),
-@@ -538,8 +538,27 @@ describe("Anthropic message threads", () => {
+@@ -555,8 +555,27 @@ describe("Anthropic message threads", () => {
  		const first = await say(h, messages, { tools: [tool("read")], options });
  		expect(first.content.find((block) => block.type === "toolCall")).toMatchObject({ name: "read" });
  		messages.push(toolResult("toolu_1", "read"));

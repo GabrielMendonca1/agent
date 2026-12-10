@@ -1,5 +1,5 @@
 diff --git a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts b/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
-index 7cb2960316e424cada820c2afbc26048e39bfb2a..535f44010f6b2a12c0b15750da5cfa7f34e0077d 100644
+index 5e3f660f3ac1e7cf36d3dac4ed3d94ff78cd1f48..d9617fbdda22b49e7547291d5627d7521ee9717a 100644
 --- a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
 +++ b/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
 @@ -10,6 +10,8 @@ import {
@@ -11,7 +11,7 @@ index 7cb2960316e424cada820c2afbc26048e39bfb2a..535f44010f6b2a12c0b15750da5cfa7f
  import { createMarkdownTransform } from "./markdown-transform.ts";
  
  const OSC133_ZONE_START = "\x1b]133;A\x07";
-@@ -134,9 +136,9 @@ export class AssistantMessageComponent extends Container {
+@@ -140,9 +142,9 @@ export class AssistantMessageComponent extends Container {
  		// line before the first visible block and after each visible thinking run that is followed
  		// by more visible content, while hidden thinking runs without a label contribute nothing.
  		let needsSpacer = true;
@@ -23,7 +23,7 @@ index 7cb2960316e424cada820c2afbc26048e39bfb2a..535f44010f6b2a12c0b15750da5cfa7f
  				needsSpacer = false;
  			}
  			this.contentContainer.addChild(child);
-@@ -150,22 +152,22 @@ export class AssistantMessageComponent extends Container {
+@@ -156,22 +158,22 @@ export class AssistantMessageComponent extends Container {
  				// Assistant text messages with no background - trim the text
  				// Set paddingY=0 to avoid extra spacing before tool executions
  				const text = content.text.trim();
@@ -61,7 +61,7 @@ index 7cb2960316e424cada820c2afbc26048e39bfb2a..535f44010f6b2a12c0b15750da5cfa7f
  			} else if (content.type === "thinking") {
  				const thinkingBlocks: string[] = [];
  				for (; i < message.content.length; i++) {
-@@ -217,8 +219,11 @@ export class AssistantMessageComponent extends Container {
+@@ -223,8 +225,11 @@ export class AssistantMessageComponent extends Container {
  									},
  								),
  						);
@@ -75,10 +75,10 @@ index 7cb2960316e424cada820c2afbc26048e39bfb2a..535f44010f6b2a12c0b15750da5cfa7f
  						this.thinkingVisibilityOverrides.set(runIndex, !hidden);
  						if (this.lastMessage) this.updateContent(this.lastMessage);
 diff --git a/packages/coding-agent/src/modes/interactive/components/bash-execution.ts b/packages/coding-agent/src/modes/interactive/components/bash-execution.ts
-index 2c789bf5b66e904758d732c5da24761bc4f9d8a3..9ce3dec6c1acf94146bcd72e7ee78722eed5e3c1 100644
+index b46b2440c333595ee10c4c45c14f492f366bc4fb..e8b35018278aa5d7edf4f034acc9557906752947 100644
 --- a/packages/coding-agent/src/modes/interactive/components/bash-execution.ts
 +++ b/packages/coding-agent/src/modes/interactive/components/bash-execution.ts
-@@ -12,6 +12,7 @@ import {
+@@ -13,6 +13,7 @@ import {
  import { stripAnsi } from "../../../utils/ansi.ts";
  import { theme } from "../theme/theme.ts";
  import { DynamicBorder } from "./dynamic-border.ts";
@@ -86,7 +86,7 @@ index 2c789bf5b66e904758d732c5da24761bc4f9d8a3..9ce3dec6c1acf94146bcd72e7ee78722
  import { keyHint, keyText } from "./keybinding-hints.ts";
  import { truncateToVisualLines } from "./visual-truncate.ts";
  
-@@ -39,8 +40,8 @@ export class BashExecutionComponent extends Container {
+@@ -41,8 +42,8 @@ export class BashExecutionComponent extends Container {
  		this.outputPad = outputPad;
  		const borderColor = (str: string) => theme.fg(this.colorKey, str);
  
@@ -98,7 +98,7 @@ index 2c789bf5b66e904758d732c5da24761bc4f9d8a3..9ce3dec6c1acf94146bcd72e7ee78722
  		// Top border
  		this.addChild(new DynamicBorder(borderColor));
 diff --git a/packages/coding-agent/src/modes/interactive/components/compaction-summary-message.ts b/packages/coding-agent/src/modes/interactive/components/compaction-summary-message.ts
-index 8b6ebb22430d823e403759682789ad6a31fa2c28..cff2f01e4d419c74b504975b7d9852b7832c0722 100644
+index 8b6ebb22430d823e403759682789ad6a31fa2c28..18f024305af4419f36eb365c2d6fdbce18228460 100644
 --- a/packages/coding-agent/src/modes/interactive/components/compaction-summary-message.ts
 +++ b/packages/coding-agent/src/modes/interactive/components/compaction-summary-message.ts
 @@ -1,14 +1,55 @@
@@ -196,7 +196,7 @@ index 8b6ebb22430d823e403759682789ad6a31fa2c28..cff2f01e4d419c74b504975b7d9852b7
 +		this.outputPad = outputPad;
 +	}
 +
-+	override render(width: number): string[] {
++	override render(width: number): readonly string[] {
 +		if (width < 1) return [];
 +		const padding = Math.min(this.outputPad, Math.floor((width - 1) / 2));
 +		if (padding !== this.renderedPad) {
@@ -298,7 +298,7 @@ index a49df0bc8b0f0bd82a5a6173655fdc30eda21cb4..e12584d511419868c11b36728110f00f
  		this.box = new Box(1, 1, (t) => theme.bg("customMessageBg", t));
 diff --git a/packages/coding-agent/src/modes/interactive/components/hanging-indent.ts b/packages/coding-agent/src/modes/interactive/components/hanging-indent.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9ce21efea4ed57c954ba34b397d6bb79544a6e6b
+index 0000000000000000000000000000000000000000..22311109fc0e0a42ae64744b2107f0f794be845b
 --- /dev/null
 +++ b/packages/coding-agent/src/modes/interactive/components/hanging-indent.ts
 @@ -0,0 +1,43 @@
@@ -326,7 +326,7 @@ index 0000000000000000000000000000000000000000..9ce21efea4ed57c954ba34b397d6bb79
 +		this.indent = indent;
 +	}
 +
-+	render(width: number): string[] {
++	render(width: number): readonly string[] {
 +		if (this.indent <= 0) return this.child.render(width);
 +		const pad = " ".repeat(this.indent);
 +		const lines = this.child.render(Math.max(1, width - this.indent));
@@ -479,7 +479,7 @@ index 0000000000000000000000000000000000000000..e7bfae770c0bea2d138cbcbb1a77c7dd
 +	return node;
 +}
 diff --git a/packages/coding-agent/src/modes/interactive/components/tool-execution.ts b/packages/coding-agent/src/modes/interactive/components/tool-execution.ts
-index 6d691b426503fe51c36dc0aee3ca68c7d99bc812..74d3d5eda5a119e272c65d4c61e4f8b7b936e462 100644
+index f043d08661f513cb895728a3f78d392b4ed26330..e4bc3baf1b7f76fe7a69979e66080eba3be30fdd 100644
 --- a/packages/coding-agent/src/modes/interactive/components/tool-execution.ts
 +++ b/packages/coding-agent/src/modes/interactive/components/tool-execution.ts
 @@ -11,6 +11,7 @@ import {
@@ -501,18 +501,18 @@ index 6d691b426503fe51c36dc0aee3ca68c7d99bc812..74d3d5eda5a119e272c65d4c61e4f8b7
  		// Always create all shell variants. contentBox is used for default renderer-based composition.
  		// selfRenderContainer is used when the tool renders its own framing.
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b6e31c524 100644
+index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c812fa66f 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -77,6 +77,7 @@ import {
+@@ -84,6 +84,7 @@ import {
  	detectCacheMiss,
  } from "../../core/cache-stats.ts";
  import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
 +import { estimateProjectedContextTokens } from "../../core/compaction/index.ts";
- import { findExtensionStackMatches, recordCrash, takeUnnotifiedCrash } from "../../core/crash-log.ts";
+ import { type CrashRecord, findExtensionStackMatches, recordCrash, takeUnnotifiedCrash } from "../../core/crash-log.ts";
  import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
  import type {
-@@ -116,6 +117,8 @@ import {
+@@ -123,6 +124,8 @@ import {
  	MissingSessionCwdError,
  } from "../../core/session-cwd.ts";
  import {
@@ -521,7 +521,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  	type SessionEntry,
  	SessionManager,
  	sessionEntryToContextMessages,
-@@ -148,7 +151,10 @@ import { ArminComponent } from "./components/armin.ts";
+@@ -154,7 +157,10 @@ import { ArminComponent } from "./components/armin.ts";
  import { AssistantMessageComponent } from "./components/assistant-message.ts";
  import { BashExecutionComponent } from "./components/bash-execution.ts";
  import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
@@ -533,7 +533,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  import { CustomEditor } from "./components/custom-editor.ts";
  import { CustomEntryComponent } from "./components/custom-entry.ts";
  import { CustomMessageComponent } from "./components/custom-message.ts";
-@@ -159,6 +165,13 @@ import { ExtensionEditorComponent } from "./components/extension-editor.ts";
+@@ -165,6 +171,13 @@ import { ExtensionEditorComponent } from "./components/extension-editor.ts";
  import { ExtensionInputComponent } from "./components/extension-input.ts";
  import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
  import { FooterComponent, formatTokens } from "./components/footer.ts";
@@ -547,7 +547,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
  import { LoginDialogComponent } from "./components/login-dialog.ts";
  import { createMarkdownTransform } from "./components/markdown-transform.ts";
-@@ -557,6 +570,7 @@ export class InteractiveMode {
+@@ -667,6 +680,7 @@ export class InteractiveMode {
  	private pendingBashComponents: BashExecutionComponent[] = [];
  
  	// Auto-compaction state
@@ -555,7 +555,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  	private autoCompactionEscapeHandler?: () => void;
  
  	// Auto-retry state
-@@ -665,6 +679,8 @@ export class InteractiveMode {
+@@ -786,6 +800,8 @@ export class InteractiveMode {
  		this.documentContainer.addChild(this.headerContainer);
  		this.documentContainer.addChild(this.loadedResourcesContainer);
  		this.documentContainer.addChild(this.chatContainer);
@@ -564,7 +564,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  		this.pendingMessagesContainer = new Container();
  		this.statusContainer = new Container();
  		this.widgetContainerAbove = new Container();
-@@ -1018,7 +1034,8 @@ export class InteractiveMode {
+@@ -1136,7 +1152,8 @@ export class InteractiveMode {
  			scrollbarThumbStyle: (text) => theme.fg("scrollbarThumb", text),
  		});
  		this.transcriptScrollView = viewport.transcript;
@@ -574,7 +574,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  		this.mountInteractiveTui(this.renderer, [
  			this.documentContainer,
  			this.pendingMessagesContainer,
-@@ -2630,7 +2647,8 @@ export class InteractiveMode {
+@@ -2739,7 +2756,8 @@ export class InteractiveMode {
  	 */
  	private renderWidgets(): void {
  		if (!this.widgetContainerAbove || !this.widgetContainerBelow) return;
@@ -584,7 +584,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  		this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow, false, false);
  		this.ui.requestRender();
  	}
-@@ -3594,16 +3612,7 @@ export class InteractiveMode {
+@@ -3714,16 +3732,7 @@ export class InteractiveMode {
  					const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));
  					const retainedEntries = entries.slice(1);
  					this.renderSessionEntries(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)));
@@ -602,7 +602,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  					this.renderSessionEntries(retainedEntries.filter((entry) => entriesAfterCompaction.has(entry.id)));
  					for (const entryId of entriesAfterCompaction) this.entriesRenderedByBoundaryCompaction.add(entryId);
  					this.footer.invalidate();
-@@ -3798,6 +3807,7 @@ export class InteractiveMode {
+@@ -3918,6 +3927,7 @@ export class InteractiveMode {
  				break;
  
  			case "compaction_start": {
@@ -610,7 +610,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  				if (this.settingsManager.getShowTerminalProgress()) {
  					this.ui.terminal.setProgress(true);
  				}
-@@ -3818,6 +3828,9 @@ export class InteractiveMode {
+@@ -3938,6 +3948,9 @@ export class InteractiveMode {
  			}
  
  			case "compaction_end": {
@@ -620,7 +620,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  				if (this.settingsManager.getShowTerminalProgress()) {
  					this.ui.terminal.setProgress(false);
  				}
-@@ -3840,20 +3853,7 @@ export class InteractiveMode {
+@@ -3960,20 +3973,7 @@ export class InteractiveMode {
  					this.chatContainer.clear();
  					// The latest compaction is prepended for model context; append it below at its chronological position.
  					this.renderSessionEntries(entries.slice(1));
@@ -642,7 +642,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  					this.footer.invalidate();
  				} else if (event.errorMessage) {
  					if (event.reason === "manual") {
-@@ -4005,9 +4005,39 @@ export class InteractiveMode {
+@@ -4125,9 +4125,39 @@ export class InteractiveMode {
  		this.chatContainer.addChild(component);
  	}
  
@@ -683,7 +683,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  	): void {
  		switch (message.role) {
  			case "bashExecution": {
-@@ -4047,7 +4077,8 @@ export class InteractiveMode {
+@@ -4169,7 +4199,8 @@ export class InteractiveMode {
  				break;
  			}
  			case "compactionSummary": {
@@ -693,7 +693,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  				const component = new CompactionSummaryMessageComponent(
  					message,
  					this.getMarkdownThemeWithSettings(),
-@@ -4055,13 +4086,15 @@ export class InteractiveMode {
+@@ -4177,13 +4208,15 @@ export class InteractiveMode {
  					this.getMarkdownTransformers(),
  					options?.messageId,
  					options?.timestamp,
@@ -710,7 +710,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  				const component = new BranchSummaryMessageComponent(
  					message,
  					this.getMarkdownThemeWithSettings(),
-@@ -4080,7 +4113,10 @@ export class InteractiveMode {
+@@ -4202,7 +4235,10 @@ export class InteractiveMode {
  				const textContent = this.getUserMessageText(message);
  				if (textContent) {
  					if (this.chatContainer.children.length > 0) {
@@ -722,7 +722,7 @@ index d8e2390c44392bca796a04901cf5600b74e37b45..b57d12eecebf1446ce6fc61c30bba44b
  					}
  					const skillBlock = parseSkillBlock(textContent);
  					if (skillBlock) {
-@@ -4097,7 +4133,8 @@ export class InteractiveMode {
+@@ -4219,7 +4255,8 @@ export class InteractiveMode {
  						this.chatContainer.addChild(component);
  						// Render user message separately if present
  						if (skillBlock.userMessage) {
@@ -813,10 +813,10 @@ index a291cf134825f0a95296e6958c3b0dc7fdecb65d..a9a3bbdd09b926530df1ef058f03197a
  	mdCodeBlockBorder: { slot: "foreground", description: "Markdown code block fences" },
  	mdQuote: { slot: "foreground", description: "Markdown blockquote text" },
 diff --git a/packages/coding-agent/src/modes/interactive/theme/theme.ts b/packages/coding-agent/src/modes/interactive/theme/theme.ts
-index 8b43443f3fe947007ea45cba80795a97486afbc1..c6a0bb8be891b21518ed4e419367b19d8c296488 100644
+index 54be87fb8137a497d1590a783aa6c2bef8adcca1..3815b779cb6a10a482d0b3491349ed08d29cd969 100644
 --- a/packages/coding-agent/src/modes/interactive/theme/theme.ts
 +++ b/packages/coding-agent/src/modes/interactive/theme/theme.ts
-@@ -1068,6 +1068,10 @@ export function getMarkdownTheme(): MarkdownTheme {
+@@ -1069,6 +1069,10 @@ export function getMarkdownTheme(): MarkdownTheme {
  		link: (text: string) => theme.fg("mdLink", text),
  		linkUrl: (text: string) => theme.fg("mdLinkUrl", text),
  		code: (text: string) => theme.fg("mdCode", text),
@@ -1021,10 +1021,10 @@ index 0000000000000000000000000000000000000000..b8ea046374583f4e43e04b72a7ccc3ad
 +	});
 +});
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
-index c684c39c7ec7b7b71c58234861bcd266cd898e68..7fc43ea4f002c82026429f0164d03e775e533926 100644
+index 8c997bff895d9380040444c923027dca26017f0d..f6d11f2953b5c7e97c92065527aa8d30c20a2c8e 100644
 --- a/packages/tui/src/components/markdown.ts
 +++ b/packages/tui/src/components/markdown.ts
-@@ -264,6 +264,16 @@ export interface MarkdownTheme {
+@@ -269,6 +269,16 @@ export interface MarkdownTheme {
  	link: (text: string) => string;
  	linkUrl: (text: string) => string;
  	code: (text: string) => string;
@@ -1041,7 +1041,7 @@ index c684c39c7ec7b7b71c58234861bcd266cd898e68..7fc43ea4f002c82026429f0164d03e77
  	codeBlock: (text: string) => string;
  	codeBlockBorder: (text: string) => string;
  	quote: (text: string) => string;
-@@ -291,6 +301,15 @@ export interface MarkdownOptions {
+@@ -296,6 +306,15 @@ export interface MarkdownOptions {
  	renderLatex?: boolean;
  }
  
@@ -1057,7 +1057,7 @@ index c684c39c7ec7b7b71c58234861bcd266cd898e68..7fc43ea4f002c82026429f0164d03e77
  interface InlineStyleContext {
  	applyText: (text: string) => string;
  	stylePrefix: string;
-@@ -767,6 +786,22 @@ export class Markdown implements Component {
+@@ -781,6 +800,22 @@ export class Markdown implements Component {
  		return lines;
  	}
  
@@ -1080,7 +1080,7 @@ index c684c39c7ec7b7b71c58234861bcd266cd898e68..7fc43ea4f002c82026429f0164d03e77
  	private renderInlineTokens(tokens: Token[], styleContext?: InlineStyleContext): string {
  		let result = "";
  		const resolvedStyleContext = styleContext ?? this.getDefaultInlineStyleContext();
-@@ -827,7 +862,7 @@ export class Markdown implements Component {
+@@ -841,7 +876,7 @@ export class Markdown implements Component {
  				}
  
  				case "codespan":

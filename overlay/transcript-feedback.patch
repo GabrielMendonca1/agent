@@ -1,8 +1,8 @@
 diff --git a/packages/coding-agent/src/core/extensions/types.ts b/packages/coding-agent/src/core/extensions/types.ts
-index 7fcc870a99f799ebd19f3a4d51b300d63088ca78..1dc099172c07a87f7c1ffec59b4969c98f28d6a7 100644
+index 35757fff3c4bba10f579a4bad12bbf92e6eb2c45..2e9c7c404b535319711427449802c34945ff9ba6 100644
 --- a/packages/coding-agent/src/core/extensions/types.ts
 +++ b/packages/coding-agent/src/core/extensions/types.ts
-@@ -121,11 +121,11 @@ export interface ExtensionUIDialogOptions {
+@@ -127,11 +127,11 @@ export interface ExtensionUIDialogOptions {
  }
  
  /** Placement for extension widgets. */
@@ -17,10 +17,10 @@ index 7fcc870a99f799ebd19f3a4d51b300d63088ca78..1dc099172c07a87f7c1ffec59b4969c9
  }
  
 diff --git a/packages/coding-agent/src/core/keybindings.ts b/packages/coding-agent/src/core/keybindings.ts
-index f06a2e6f1c5ded12cb37802035e6071d983f5450..3d3caed43f038c80100cc8bf611391d9ca91808f 100644
+index cbe13eb001fd9f004a19206e0bf2f594577f5bbe..7a0b3c0aefaa31338b314ddf24d8a1398260518e 100644
 --- a/packages/coding-agent/src/core/keybindings.ts
 +++ b/packages/coding-agent/src/core/keybindings.ts
-@@ -23,6 +23,9 @@ export function useWindowsKeybindings(
+@@ -24,6 +24,9 @@ export function useWindowsKeybindings(
  const windowsKeybindings = useWindowsKeybindings();
  
  const APP_KEYBINDINGS = {
@@ -273,10 +273,10 @@ index 0000000000000000000000000000000000000000..740a018edc0c1a36fab97cb511e04950
 +	return v as unknown as TranscriptFeedback;
 +}
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf280dcfdc 100644
+index cd0c3d33fdcc2d021d7e8f61b6b9a79c812fa66f..d0b088917cc9150d99f0dd8eba2183d69f8f6863 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -158,6 +158,7 @@ import { playArmin3d, playPiLogo3d } from "./components/easter-egg-3d.lazy.ts";
+@@ -170,6 +170,7 @@ import { playArmin3d, playPiLogo3d } from "./components/easter-egg-3d.lazy.ts";
  import { ExtensionEditorComponent } from "./components/extension-editor.ts";
  import { ExtensionInputComponent } from "./components/extension-input.ts";
  import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
@@ -284,15 +284,15 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  import { FooterComponent, formatTokens } from "./components/footer.ts";
  import {
  	insetLayoutRoot,
-@@ -202,6 +203,7 @@ import { editInExternalEditor } from "./external-editor.ts";
- import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
- import { getModelSearchText } from "./model-search.ts";
- import { type BlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
+@@ -216,6 +217,7 @@ import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
+ import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
+ import { ProgramResumeReporter } from "./program-resume-reporter.ts";
+ import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
 +import { FEEDBACK_ENTRY, RunFeedback } from "./run-feedback.ts";
  import { shareSession } from "./session-share.ts";
  import {
  	getAvailableThemes,
-@@ -481,6 +483,10 @@ export class InteractiveMode {
+@@ -597,6 +599,10 @@ export class InteractiveMode {
  	private loadedResourcesContainer: Container;
  	private chatContainer: Container;
  	private documentContainer: Container;
@@ -303,7 +303,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  	private transcriptScrollView: TuiLayouts.ScrollView | undefined;
  	private fullscreenLayoutRoot: Component | undefined;
  	private pendingMessagesContainer: Container;
-@@ -525,7 +531,7 @@ export class InteractiveMode {
+@@ -641,7 +647,7 @@ export class InteractiveMode {
  	// Status line tracking (for mutating immediately-sequential status updates)
  	private lastStatusSpacer: Spacer | undefined = undefined;
  	private lastStatusText: ThemedText | undefined = undefined;
@@ -312,7 +312,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  	private managedToolStatusStarted = false;
  
  	// Streaming message tracking
-@@ -602,6 +608,8 @@ export class InteractiveMode {
+@@ -722,6 +728,8 @@ export class InteractiveMode {
  	}>();
  
  	// Extension widgets (components rendered above/below the editor)
@@ -321,7 +321,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  	private extensionWidgetsAbove = new Map<string, Component & { dispose?(): void }>();
  	private extensionWidgetsBelow = new Map<string, Component & { dispose?(): void }>();
  	private widgetContainerAbove!: Container;
-@@ -672,8 +680,11 @@ export class InteractiveMode {
+@@ -800,8 +808,11 @@ export class InteractiveMode {
  		this.documentContainer.addChild(this.headerContainer);
  		this.documentContainer.addChild(this.loadedResourcesContainer);
  		this.documentContainer.addChild(this.chatContainer);
@@ -334,7 +334,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		this.pendingMessagesContainer = new Container();
  		this.statusContainer = new Container();
  		this.widgetContainerAbove = new Container();
-@@ -690,6 +701,7 @@ export class InteractiveMode {
+@@ -818,6 +829,7 @@ export class InteractiveMode {
  		this.editor = this.defaultEditor;
  		this.editorContainer = new Container();
  		this.editorContainer.addChild(this.editor as Component);
@@ -342,7 +342,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		this.footerDataProvider = new FooterDataProvider(this.sessionManager.getCwd());
  		this.footer = new FooterComponent(this.session, this.footerDataProvider);
  		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
-@@ -978,6 +990,7 @@ export class InteractiveMode {
+@@ -1103,6 +1115,7 @@ export class InteractiveMode {
  			nextUi.restoreRenderState(this.mainScreenRenderState);
  		}
  		this.renderer = nextUi;
@@ -350,7 +350,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		this.options.tuiMode = mode;
  		this.mountInteractiveTui(nextUi, components);
  		nextUi.invalidate();
-@@ -2147,6 +2160,8 @@ export class InteractiveMode {
+@@ -2248,6 +2261,8 @@ export class InteractiveMode {
  					}
  
  					this.chatContainer.clear();
@@ -359,7 +359,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  					this.renderInitialMessages();
  					if (result.editorText && !this.editor.getText().trim()) {
  						this.editor.setText(result.editorText);
-@@ -2347,6 +2362,8 @@ export class InteractiveMode {
+@@ -2463,6 +2478,8 @@ export class InteractiveMode {
  	private renderCurrentSessionState(): void {
  		this.loadedResourcesContainer.clear();
  		this.chatContainer.clear();
@@ -368,7 +368,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		this.pendingMessagesContainer.clear();
  		this.pendingBashComponents = [];
  		this.compactionQueuedMessages = [];
-@@ -2464,7 +2481,13 @@ export class InteractiveMode {
+@@ -2580,7 +2597,13 @@ export class InteractiveMode {
  		this.activeStatusIndicator = indicator;
  		this.activeWorkingIndicatorEmbedded = false;
  		this.statusContainer.clear();
@@ -382,7 +382,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		if (this.setEditorWorkingStatusIndicator(indicator)) {
  			this.activeWorkingIndicatorEmbedded = true;
  			return;
-@@ -2482,9 +2505,11 @@ export class InteractiveMode {
+@@ -2598,9 +2621,11 @@ export class InteractiveMode {
  		this.activeStatusIndicator = undefined;
  		this.activeWorkingIndicatorEmbedded = false;
  		this.statusContainer.clear();
@@ -394,7 +394,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  			!clearedIndicatorWasEmbedded &&
  			this.options.tuiMode === "regular" &&
  			this.ui.getClearOnShrink()
-@@ -2524,7 +2549,7 @@ export class InteractiveMode {
+@@ -2640,7 +2665,7 @@ export class InteractiveMode {
  	private setWorkingIndicator(options?: WorkingIndicatorOptions): void {
  		this.workingIndicatorOptions = options;
  		if (this.activeStatusIndicator?.kind === "working") {
@@ -403,7 +403,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		}
  		this.ui.requestRender();
  	}
-@@ -2557,6 +2582,7 @@ export class InteractiveMode {
+@@ -2673,6 +2698,7 @@ export class InteractiveMode {
  			map.delete(key);
  		};
  
@@ -411,7 +411,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		removeExisting(this.extensionWidgetsAbove);
  		removeExisting(this.extensionWidgetsBelow);
  
-@@ -2582,12 +2608,19 @@ export class InteractiveMode {
+@@ -2698,12 +2724,19 @@ export class InteractiveMode {
  			component = content(this.ui, theme);
  		}
  
@@ -432,7 +432,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		for (const widget of this.extensionWidgetsAbove.values()) {
  			widget.dispose?.();
  		}
-@@ -2641,6 +2674,7 @@ export class InteractiveMode {
+@@ -2757,6 +2790,7 @@ export class InteractiveMode {
  	private renderWidgets(): void {
  		if (!this.widgetContainerAbove || !this.widgetContainerBelow) return;
  		// garime-frame: sem Spacer(1) acima do editor — a margem era ar parado.
@@ -440,7 +440,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove, false, false);
  		this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow, false, false);
  		this.ui.requestRender();
-@@ -2662,7 +2696,7 @@ export class InteractiveMode {
+@@ -2778,7 +2812,7 @@ export class InteractiveMode {
  		}
  
  		if (leadingSpacer) {
@@ -449,7 +449,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		}
  		for (const component of widgets.values()) {
  			container.addChild(component);
-@@ -3056,8 +3090,8 @@ export class InteractiveMode {
+@@ -3177,8 +3211,8 @@ export class InteractiveMode {
  			this.editor = this.defaultEditor;
  		}
  
@@ -460,7 +460,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  			this.statusContainer.clear();
  			this.activeWorkingIndicatorEmbedded = this.setEditorWorkingStatusIndicator(this.activeStatusIndicator);
  			if (!this.activeWorkingIndicatorEmbedded) {
-@@ -3200,6 +3234,16 @@ export class InteractiveMode {
+@@ -3321,6 +3355,16 @@ export class InteractiveMode {
  	// Key Handlers
  	// =========================================================================
  
@@ -477,7 +477,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  	private setupKeyHandlers(): void {
  		// Set up handlers on defaultEditor - they use this.editor for text access
  		// so they work correctly regardless of which editor is active
-@@ -3338,6 +3382,14 @@ export class InteractiveMode {
+@@ -3459,6 +3503,14 @@ export class InteractiveMode {
  			if (!text) return;
  
  			// Handle commands
@@ -492,10 +492,10 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  			if (text === "/settings") {
  				this.showSettingsSelector();
  				this.editor.setText("");
-@@ -3546,6 +3598,21 @@ export class InteractiveMode {
- 
- 		this.footer.invalidate();
- 		this.programStatus.handleEvent(event);
+@@ -3672,6 +3724,21 @@ export class InteractiveMode {
+ 		// The session file, and with it the resume command, appears when the first prompt is written, which
+ 		// happens after its message_end reaches listeners. The reply's message_start or the run's end sees it.
+ 		if (event.type === "message_start" || event.type === "agent_settled") this.programResume?.reportIfNone();
 +		// Optional: partially constructed instances (tests, prototype calls) have no observer.
 +		const startingFeedback = event.type === "agent_start" && this.runFeedback?.isActive === false;
 +		if (startingFeedback) {
@@ -514,7 +514,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  
  		switch (event.type) {
  			case "agent_start":
-@@ -3978,15 +4045,16 @@ export class InteractiveMode {
+@@ -4087,15 +4154,16 @@ export class InteractiveMode {
  		const secondLast = children.length > 1 ? children[children.length - 2] : undefined;
  
  		if (last && secondLast && last === this.lastStatusText && secondLast === this.lastStatusSpacer) {
@@ -534,7 +534,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		this.chatContainer.addChild(spacer);
  		this.chatContainer.addChild(text);
  		this.lastStatusSpacer = spacer;
-@@ -4407,6 +4475,24 @@ export class InteractiveMode {
+@@ -4535,6 +4603,24 @@ export class InteractiveMode {
  	}
  
  	renderInitialMessages(): void {
@@ -559,7 +559,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  		const entries = this.sessionManager.buildContextEntries();
  		this.renderSessionEntries(entries, {
  			updateFooter: true,
-@@ -5872,6 +5958,8 @@ export class InteractiveMode {
+@@ -6034,6 +6120,8 @@ export class InteractiveMode {
  
  						// Update UI
  						this.chatContainer.clear();
@@ -568,7 +568,7 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  						this.renderInitialMessages();
  						if (result.editorText && !this.editor.getText().trim()) {
  							this.editor.setText(result.editorText);
-@@ -7298,6 +7386,8 @@ export class InteractiveMode {
+@@ -7487,6 +7575,8 @@ export class InteractiveMode {
  	}
  
  	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
@@ -579,10 +579,10 @@ index 33d2af8a2fcb29baf84fbfd02074e3459f56de14..7f3255a529ecc9c8802a1d289ed6eecf
  			this.ui.terminal.setProgress(false);
 diff --git a/packages/coding-agent/src/modes/interactive/run-feedback.ts b/packages/coding-agent/src/modes/interactive/run-feedback.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0bb65063941f1b0c4955c6b8379a6ba0ce00e385
+index 0000000000000000000000000000000000000000..179847c2792b6288e6c27fdf7a4f6a961d1db819
 --- /dev/null
 +++ b/packages/coding-agent/src/modes/interactive/run-feedback.ts
-@@ -0,0 +1,728 @@
+@@ -0,0 +1,738 @@
 +import { randomUUID } from "node:crypto";
 +import type { AgentSessionEvent } from "../../core/agent-session.ts";
 +import type { ModelRuntime } from "../../core/model-runtime.ts";
@@ -1020,9 +1020,12 @@ index 0000000000000000000000000000000000000000..0bb65063941f1b0c4955c6b8379a6ba0
 +	if (!summary || summary.length > MAX_RECAP_LENGTH || !/\p{L}/u.test(summary)) return;
 +	if (/[\p{Cc}\p{Cf}]|```|~~~|<[^>]*>|!?(?:\]\s*\(|\]\s*\[)/u.test(summary)) return;
 +	// Leave links and common identifiers (emails, personal paths and long numeric IDs) in the answer only.
-+	if (/@|\b(?:[a-z][\w+.-]*:\/\/|www\.)|(?:^|[\s"'`(])(?:~\/|\/|[a-z]:\\)|\d(?:[ .()+-]*\d){7}/i.test(summary))
-+		return;
-+	if (/\b(?:senha|chave(?: de api| privada)?|segredo|cpf|cnpj|password|secret|token)\b\s*(?:[:=]|é\s|is\s)/iu.test(summary))
++	if (/@|\b(?:[a-z][\w+.-]*:\/\/|www\.)|(?:^|[\s"'`(])(?:~\/|\/|[a-z]:\\)|\d(?:[ .()+-]*\d){7}/i.test(summary)) return;
++	if (
++		/\b(?:senha|chave(?: de api| privada)?|segredo|cpf|cnpj|password|secret|token)\b\s*(?:[:=]|é\s|is\s)/iu.test(
++			summary,
++		)
++	)
 +		return;
 +	if (redactFeedback(text) !== text || redactFeedback(summary) !== summary) return;
 +	return summary;
@@ -1030,10 +1033,14 @@ index 0000000000000000000000000000000000000000..0bb65063941f1b0c4955c6b8379a6ba0
 +
 +function answerRecap(text: string): string | undefined {
 +	// Prefer an explicit conclusion, otherwise the final prose paragraph. Don't quote a code block.
-+	const prose = text.replace(/^[ \t]*(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*$|(?![\s\S]))/gm, "\n\n").trim();
++	const prose = text
++		.replace(/^[ \t]*(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*$|(?![\s\S]))/gm, "\n\n")
++		.trim();
 +	const paragraphs = prose.split(/\n[ \t]*\n/).reverse();
 +	const conclusion = paragraphs.find((p) => /^(?:\*\*)?(?:conclusão|resumo|resultado):/iu.test(p.trim()));
-+	const last = (conclusion ?? paragraphs[0] ?? "").trim().replace(/^(?:\*\*)?(?:conclusão|resumo|resultado):(?:\*\*)?\s*/iu, "");
++	const last = (conclusion ?? paragraphs[0] ?? "")
++		.trim()
++		.replace(/^(?:\*\*)?(?:conclusão|resumo|resultado):(?:\*\*)?\s*/iu, "");
 +	return shortPublicRecap(last);
 +}
 +
@@ -1096,7 +1103,7 @@ index 0000000000000000000000000000000000000000..0bb65063941f1b0c4955c6b8379a6ba0
 +							...card,
 +							summary: card.completion?.interrupted
 +								? INTERRUPTED_RECAP
-+								: (r.model === "local" ? shortPublicRecap(card.summary) : undefined) ?? NEUTRAL_RECAP,
++								: ((r.model === "local" ? shortPublicRecap(card.summary) : undefined) ?? NEUTRAL_RECAP),
 +						}
 +					: card,
 +			);
@@ -1238,7 +1245,12 @@ index 0000000000000000000000000000000000000000..0bb65063941f1b0c4955c6b8379a6ba0
 +			this.active = false;
 +			this.pending?.abort();
 +			const at = Date.now();
-+			const completion = { elapsedMs: at - this.startedAt, at, interrupted: this.interrupted, toolErrors: this.errors };
++			const completion = {
++				elapsedMs: at - this.startedAt,
++				at,
++				interrupted: this.interrupted,
++				toolErrors: this.errors,
++			};
 +			// Local factual recap; never schedules auxiliary inference.
 +			const card = this.local(completion);
 +			this.publish(card, "local");
@@ -1252,10 +1264,8 @@ index 0000000000000000000000000000000000000000..0bb65063941f1b0c4955c6b8379a6ba0
 +			title: "Resumo operacional",
 +			summary: completion.interrupted
 +				? INTERRUPTED_RECAP
-+				: this.finalRecap ??
-+					(this.errors > 0
-+						? "Houve erros nas ferramentas. O resultado não foi confirmado."
-+						: NEUTRAL_RECAP),
++				: (this.finalRecap ??
++					(this.errors > 0 ? "Houve erros nas ferramentas. O resultado não foi confirmado." : NEUTRAL_RECAP)),
 +			evidence: `${this.results.size} tools encerradas; ${this.errors} com erro (eventos únicos).`,
 +			details: completion.interrupted
 +				? "Execução interrompida: recap por modelo não solicitado."
@@ -2435,7 +2445,7 @@ index 0c59e73a83bb4bd9978818b16bf556da53f48123..d37dd82708e705291df2500fa8759219
  		this.intervalMs = indicator?.intervalMs && indicator.intervalMs > 0 ? indicator.intervalMs : DEFAULT_INTERVAL_MS;
  		this.currentFrame = 0;
 diff --git a/packages/tui/src/tui-alt-screen.ts b/packages/tui/src/tui-alt-screen.ts
-index 85f69ac662d22ed3aeb07d50782894ae5b086519..4c47603c31bd9519453eb2608c3d6c0d042fb451 100644
+index 439540e0e5d6283ccbcb049da5a0faa232e1ca18..479ca5f0ca321f0efa0bbe1db0f14ab57cad1aaf 100644
 --- a/packages/tui/src/tui-alt-screen.ts
 +++ b/packages/tui/src/tui-alt-screen.ts
 @@ -13,6 +13,7 @@ import {
@@ -2446,7 +2456,7 @@ index 85f69ac662d22ed3aeb07d50782894ae5b086519..4c47603c31bd9519453eb2608c3d6c0d
  	type LayoutFrame,
  	renderLayoutFrame,
  	type ScrollbarGeometry,
-@@ -290,6 +291,53 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
+@@ -299,6 +300,53 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
  		return this.getPrimaryScrollView().isFollowingEnd;
  	}
  

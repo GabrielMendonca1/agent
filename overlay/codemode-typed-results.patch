@@ -1,18 +1,18 @@
 diff --git a/packages/coding-agent/docs/codemode.md b/packages/coding-agent/docs/codemode.md
-index 6dd76cbad1f120fbf66ebbdea580b516cc51b08c..0cb6e6e86dda8b9b38a1c4b42f3ea467975b7acb 100644
+index 45ea6edba3ffe445d4f4c296c9e1f97aab9ef105..9d704431f66e9aecc0bc7b3bc189048fc287f3d1 100644
 --- a/packages/coding-agent/docs/codemode.md
 +++ b/packages/coding-agent/docs/codemode.md
-@@ -36,13 +36,15 @@ The result starts with `Script completed` or `Script failed`, the wall time, and
+@@ -37,13 +37,15 @@ The result starts with `Script completed` or `Script failed`, the wall time, and
  
  ## Call tools
  
 +`tools.read()` always returns `{ path, text, offset, limit?, totalLines, truncated }` for text files. `text` contains file text, without display notices; `offset` is 1-based. Images keep their existing result. `tools.grep()` returns `{ matches: [{ path, line, text }], truncated }` (match rows only, not context). `tools.find()` returns `{ paths: string[], truncated }`. Direct tool calls keep their text output. Old scripts that expect strings must use these fields.
 +
- Every tool the session can call is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. Each method takes one object with the tool's arguments.
+ Every tool the session can call is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. A name that differs from exactly one tool's only in case and punctuation calls that tool (`tools.Bash` is `tools.bash`), since models trained on other harnesses write such names. Each method takes one object with the tool's arguments.
  
  What a call resolves to depends on the tool:
  
- - Tools with an output schema resolve to a structured value. `bash` resolves to `{ output, truncated, full_output_path?, exit_code, wall_time_seconds }`, also for non-zero exit codes. Its `output` is not limited to the 2000 lines or 50KB the model sees: it holds up to 1 MiB, and longer output keeps its first and last 512 KiB around an omission marker, with `truncated` set and the full output in `full_output_path`.
+ - Tools with an output schema resolve to a structured value. `bash` resolves to `{ output, truncated, full_output_path?, full_output_error?, exit_code, wall_time_seconds }`, also for non-zero exit codes. Its `output` is not limited to the 2000 lines or 50KB the model sees: it holds up to 1 MiB, and longer output keeps its first and last 512 KiB around an omission marker, with `truncated` set and the full output in `full_output_path`. When the full output could not be saved (for example a full temp directory), `full_output_error` says why and `output` holds only the retained tail.
  - MCP tools resolve to their `CallToolResult`, including `isError` and `structuredContent`.
 -- `read` resolves to the file's text, or for an image to an image block `{ type: "image", data, mimeType, note }` that `image()` shows. `data` is the base64 image the model would see and `note` the text that goes with it, such as resize hints.
 +- `read` resolves to the text record above, or for an image to an image block `{ type: "image", data, mimeType, note }` that `image()` shows. `data` is the base64 image the model would see and `note` the text that goes with it, such as resize hints.
@@ -20,10 +20,10 @@ index 6dd76cbad1f120fbf66ebbdea580b516cc51b08c..0cb6e6e86dda8b9b38a1c4b42f3ea467
  
  A call that fails, is blocked, or gets invalid arguments rejects with an `Error` that carries the tool's error text. Use `Promise.allSettled()` to keep the results of the calls that succeed.
 diff --git a/packages/coding-agent/src/core/tools/find.ts b/packages/coding-agent/src/core/tools/find.ts
-index e86e1b4e4fdd6ea2a90f775b871af851fcf05faf..77f64c95dbf747227f08a7a635a44ce44eb50ec1 100644
+index 57b71993db286f382a27ff1d8fb3467b0c1b0166..afe4c52e2a7485142018fb649a354a846396f7b5 100644
 --- a/packages/coding-agent/src/core/tools/find.ts
 +++ b/packages/coding-agent/src/core/tools/find.ts
-@@ -78,6 +78,7 @@ export function createFindToolDefinition(
+@@ -79,6 +79,7 @@ export function createFindToolDefinition(
  		description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
  		promptSnippet: findToolSystemPromptContribution.snippet,
  		parameters: findSchema,
@@ -31,7 +31,7 @@ index e86e1b4e4fdd6ea2a90f775b871af851fcf05faf..77f64c95dbf747227f08a7a635a44ce4
  		async execute(
  			_toolCallId,
  			{ pattern, path: searchDir, limit }: { pattern: string; path?: string; limit?: number },
-@@ -136,6 +137,7 @@ export function createFindToolDefinition(
+@@ -137,6 +138,7 @@ export function createFindToolDefinition(
  								settle(() =>
  									resolve({
  										content: [{ type: "text", text: "No files found matching pattern" }],
@@ -39,7 +39,7 @@ index e86e1b4e4fdd6ea2a90f775b871af851fcf05faf..77f64c95dbf747227f08a7a635a44ce4
  										details: undefined,
  									}),
  								);
-@@ -166,6 +168,10 @@ export function createFindToolDefinition(
+@@ -167,6 +169,10 @@ export function createFindToolDefinition(
  							settle(() =>
  								resolve({
  									content: [{ type: "text", text: resultOutput }],
@@ -50,7 +50,7 @@ index e86e1b4e4fdd6ea2a90f775b871af851fcf05faf..77f64c95dbf747227f08a7a635a44ce4
  									details: Object.keys(details).length > 0 ? details : undefined,
  								}),
  							);
-@@ -303,6 +309,7 @@ export function createFindToolDefinition(
+@@ -312,6 +318,7 @@ export function createFindToolDefinition(
  								settle(() =>
  									resolve({
  										content: [{ type: "text", text: "No files found matching pattern" }],
@@ -58,7 +58,7 @@ index e86e1b4e4fdd6ea2a90f775b871af851fcf05faf..77f64c95dbf747227f08a7a635a44ce4
  										details: undefined,
  									}),
  								);
-@@ -335,6 +342,10 @@ export function createFindToolDefinition(
+@@ -344,6 +351,10 @@ export function createFindToolDefinition(
  							settle(() =>
  								resolve({
  									content: [{ type: "text", text: resultOutput }],
@@ -70,7 +70,7 @@ index e86e1b4e4fdd6ea2a90f775b871af851fcf05faf..77f64c95dbf747227f08a7a635a44ce4
  								}),
  							);
 diff --git a/packages/coding-agent/src/core/tools/grep.ts b/packages/coding-agent/src/core/tools/grep.ts
-index dcf685a35a2a9571cdb55922988e9283722b5f4b..6b7b05172745468aeb75dd3484e473e3ecf282c4 100644
+index defc63b1eef77e991d9592bfe789f5e3037ce324..9d8ffb8c679fe2540403bf34e7a1c72ab0eec01a 100644
 --- a/packages/coding-agent/src/core/tools/grep.ts
 +++ b/packages/coding-agent/src/core/tools/grep.ts
 @@ -90,6 +90,10 @@ export function createGrepToolDefinition(
@@ -127,7 +127,7 @@ index dcf685a35a2a9571cdb55922988e9283722b5f4b..6b7b05172745468aeb75dd3484e473e3
  								}),
  							);
 diff --git a/packages/coding-agent/src/core/tools/read.ts b/packages/coding-agent/src/core/tools/read.ts
-index dd123cb4eb0373e4b97647a5a8b560d0f48b17cc..90185ae68814bd86edb5df27fea2afae6d734074 100644
+index f3fb6049496eb5b50989353c8a74318850c05154..df2b7d5111a0fb11b0791d1d9360edc9eced08b9 100644
 --- a/packages/coding-agent/src/core/tools/read.ts
 +++ b/packages/coding-agent/src/core/tools/read.ts
 @@ -25,12 +25,20 @@ export const readToolSystemPromptContribution = {
@@ -152,7 +152,7 @@ index dd123cb4eb0373e4b97647a5a8b560d0f48b17cc..90185ae68814bd86edb5df27fea2afae
  	Type.String(),
  	Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String(), note: Type.String() }),
  ]);
-@@ -248,6 +256,7 @@ export function createReadToolDefinition(
+@@ -249,6 +257,7 @@ export function createReadToolDefinition(
  			_onUpdate?,
  			ctx?: ExtensionContext,
  		) {
@@ -160,7 +160,7 @@ index dd123cb4eb0373e4b97647a5a8b560d0f48b17cc..90185ae68814bd86edb5df27fea2afae
  			return new Promise<{ content: (TextContent | ImageContent)[]; details: ReadToolDetails | undefined }>(
  				(resolve, reject) => {
  					if (signal?.aborted) {
-@@ -340,6 +349,14 @@ export function createReadToolDefinition(
+@@ -341,6 +350,14 @@ export function createReadToolDefinition(
  									outputText = truncation.content;
  								}
  								content = [{ type: "text", text: outputText }];
@@ -175,7 +175,7 @@ index dd123cb4eb0373e4b97647a5a8b560d0f48b17cc..90185ae68814bd86edb5df27fea2afae
  							}
  
  							if (aborted) return;
-@@ -351,7 +368,7 @@ export function createReadToolDefinition(
+@@ -352,7 +369,7 @@ export function createReadToolDefinition(
  						}
  					})();
  				},
@@ -185,10 +185,10 @@ index dd123cb4eb0373e4b97647a5a8b560d0f48b17cc..90185ae68814bd86edb5df27fea2afae
  		...readRenderers,
  	};
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index 5c8027cd3365cf01c609a849c5d01dee3e83a5b1..52b8e1e10232de733e93e9015d5dae0c72a01686 100644
+index 5da8c81fad2df6b1bca8dcafadc15f27dc845c64..9111628240aa23f7a97b7fa0fcb169d3726f5d69 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -3121,7 +3121,7 @@ export class InteractiveMode {
+@@ -3242,7 +3242,7 @@ export class InteractiveMode {
  			this.editor = this.defaultEditor;
  		}
  
@@ -248,10 +248,10 @@ index 0000000000000000000000000000000000000000..e3158d7e29b1fa6091003493f33bd28a
 +	}
 +});
 diff --git a/packages/coding-agent/test/suite/agent-session-codemode.test.ts b/packages/coding-agent/test/suite/agent-session-codemode.test.ts
-index 0ea7fb7914a667367315aaa0f7e06c3bd78eb26c..deedfef42d5b711d8b27f12aa3b3dcaaee47e84d 100644
+index 40154ac7abe9c7356b9d25c73e2b2ad970e206c7..6770b88cbf1465c56863d1f681267f9e41d9a9ab 100644
 --- a/packages/coding-agent/test/suite/agent-session-codemode.test.ts
 +++ b/packages/coding-agent/test/suite/agent-session-codemode.test.ts
-@@ -668,7 +668,7 @@ describe("codemode options and store", () => {
+@@ -734,7 +734,7 @@ describe("codemode options and store", () => {
  	});
  
  	// https://github.com/earendil-works/pi/issues/10251
@@ -260,7 +260,7 @@ index 0ea7fb7914a667367315aaa0f7e06c3bd78eb26c..deedfef42d5b711d8b27f12aa3b3dcaa
  		const harness = await createHarness({
  			initialActiveToolNames: ["codemode", "read"],
  			extensionFactories: [createCodemodeExtension()],
-@@ -678,7 +678,7 @@ describe("codemode options and store", () => {
+@@ -744,7 +744,7 @@ describe("codemode options and store", () => {
  		writeFileSync(join(harness.tempDir, "pixel.png"), Buffer.from(TINY_PNG_BASE64, "base64"));
  		const result = await run(
  			harness,
@@ -270,10 +270,10 @@ index 0ea7fb7914a667367315aaa0f7e06c3bd78eb26c..deedfef42d5b711d8b27f12aa3b3dcaa
  		expect(result.isError).toBe(false);
  		expect(checkSavedImages(resultText(result))).toBe(
 diff --git a/packages/coding-agent/test/tools.test.ts b/packages/coding-agent/test/tools.test.ts
-index 7ceb5ef66bf0dc09f0c514c2a19e06d32427c127..4fc0b1a4110fd6cb2ed373372360f22448747bbb 100644
+index 61a887f7ead1bd44e6778e1d46f4991a9f36febc..52a6c7ba5bcdc3160623c4a50a1dbf980ef46f0f 100644
 --- a/packages/coding-agent/test/tools.test.ts
 +++ b/packages/coding-agent/test/tools.test.ts
-@@ -95,7 +95,13 @@ describe("Coding Agent Tools", () => {
+@@ -99,7 +99,13 @@ describe("Coding Agent Tools", () => {
  			// No truncation message since file fits within limits
  			expect(getTextOutput(result)).not.toContain("Use offset=");
  			expect(result.details).toBeUndefined();

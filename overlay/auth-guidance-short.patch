@@ -1,5 +1,5 @@
 diff --git a/packages/coding-agent/src/core/auth-guidance.ts b/packages/coding-agent/src/core/auth-guidance.ts
-index 9782cdaffa30bf598f11fd662ea024119d972346..bd8f44fcbaee4216368109ff95b178ea53a43104 100644
+index 9782cdaffa30bf598f11fd662ea024119d972346..61703389e8bcfe41883f63539c09e3bae481b582 100644
 --- a/packages/coding-agent/src/core/auth-guidance.ts
 +++ b/packages/coding-agent/src/core/auth-guidance.ts
 @@ -1,14 +1,7 @@
@@ -19,18 +19,18 @@ index 9782cdaffa30bf598f11fd662ea024119d972346..bd8f44fcbaee4216368109ff95b178ea
  
  export function formatNoModelsAvailableMessage(): string {
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index 52b8e1e10232de733e93e9015d5dae0c72a01686..64537aac64d104e945480f08249e067f8b9510ce 100644
+index 9111628240aa23f7a97b7fa0fcb169d3726f5d69..c5a7fa8a4fce0bde5055eda17111c7e8bdf0b498 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -63,7 +63,6 @@ import {
+@@ -64,7 +64,6 @@ import {
  	getAgentDir,
  	getAuthPath,
  	getDebugLogPath,
 -	getDocsPath,
+ 	usesDefaultAgentDir,
  	VERSION,
  } from "../../config.ts";
- import { type AgentSession, type AgentSessionEvent, parseSkillBlock } from "../../core/agent-session.ts";
-@@ -6551,8 +6550,6 @@ export class InteractiveMode {
+@@ -6724,8 +6723,6 @@ export class InteractiveMode {
  		if (providerId === "amazon-bedrock") {
  			dialog.showDetails([
  				theme.fg("text", "You can also use an AWS profile, IAM keys, or role-based credentials."),
@@ -41,10 +41,10 @@ index 52b8e1e10232de733e93e9015d5dae0c72a01686..64537aac64d104e945480f08249e067f
  
 diff --git a/packages/coding-agent/test/auth-guidance-short.test.ts b/packages/coding-agent/test/auth-guidance-short.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b0d86af37405120a524046ca8b28ac7dca668d9e
+index 0000000000000000000000000000000000000000..1e710aab5279cc98429d1b5ade58f327c92ffd57
 --- /dev/null
 +++ b/packages/coding-agent/test/auth-guidance-short.test.ts
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,45 @@
 +import { describe, expect, it } from "vitest";
 +import {
 +	formatNoApiKeyFoundMessage,
@@ -62,9 +62,13 @@ index 0000000000000000000000000000000000000000..b0d86af37405120a524046ca8b28ac7d
 +	];
 +
 +	it("shows both login commands without docs paths", () => {
-+		expect(getProviderLoginHelp()).toBe("Run agent auth login <provider> in your shell, or use /login in the interactive session.");
++		expect(getProviderLoginHelp()).toBe(
++			"Run agent auth login <provider> in your shell, or use /login in the interactive session.",
++		);
 +		for (const message of messages) {
-+			expect(message).toContain("Run agent auth login <provider> in your shell, or use /login in the interactive session.");
++			expect(message).toContain(
++				"Run agent auth login <provider> in your shell, or use /login in the interactive session.",
++			);
 +			expect(message).not.toContain("providers.md");
 +			expect(message).not.toContain("models.md");
 +			expect(message).not.toContain("See:");
@@ -87,10 +91,10 @@ index 0000000000000000000000000000000000000000..b0d86af37405120a524046ca8b28ac7d
 +	});
 +});
 diff --git a/packages/coding-agent/test/rpc-prompt-response-semantics.test.ts b/packages/coding-agent/test/rpc-prompt-response-semantics.test.ts
-index 48741702f3b31341e66e50e4ffd1d14769f456a3..e17b48132d6737612f1d5ba504da48cf8a531348 100644
+index fb9ff1888fdf5bb83771d8dc1e66f3e85934bdd0..2ebb7f28f9eb3394c07970ecc4771a0c79c613ee 100644
 --- a/packages/coding-agent/test/rpc-prompt-response-semantics.test.ts
 +++ b/packages/coding-agent/test/rpc-prompt-response-semantics.test.ts
-@@ -211,7 +211,7 @@ describe("RPC prompt response semantics", () => {
+@@ -218,7 +218,7 @@ describe("RPC prompt response semantics", () => {
  					command: "prompt",
  					success: false,
  					error: expect.stringContaining(
