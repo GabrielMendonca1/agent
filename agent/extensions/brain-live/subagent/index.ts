@@ -28,7 +28,7 @@ import {
 import { type Component, Container, Markdown, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { lastUser } from "../lib/checkpoint-store.ts";
-import { formatRoleModelChoices, getRoleModelChoices, getSwarmModel, resolveGeminiPreference } from "../lib/tiers.ts";
+import { formatRoleModelChoices, getRoleModelChoices, getSwarmModel } from "../lib/tiers.ts";
 import { getAgentPreferences, isChild } from "../../../core/client.mjs";
 import { NO_DELEGATE_ENV } from "../../../core/child-env.mjs";
 import { parseWorkflow, readWorkflow } from "../../../core/workflow.mjs";
@@ -342,21 +342,14 @@ export function describeUserAgents(): string {
 				// A config de modelo por papel vale nos dois mundos (piloto incluso): é do usuário.
 				// Arquivo de modelos ausente/ilegível não apaga a lista de papéis.
 				let choices: string | undefined;
-				let agyModel = a.model || "CLI default";
 				try {
-					if (a.runner !== "agy") choices = formatRoleModelChoices(a.name);
-					else if (a.name === "gemini") {
-						const choice = resolveGeminiPreference(a);
-						if (choice) agyModel = `${choice.model} (effort ${choice.thinking})`;
-					}
+					choices = formatRoleModelChoices(a.name);
 				} catch { /* Keep listing the role even if preferences cannot be read. */ }
 				const legacy = a.model ? `${a.model.startsWith("tier:") ? a.model.slice(5) : a.model}` : undefined;
-				const modelHint = a.runner === "agy" ? ` [agy model: ${agyModel}]`
-					: choices ? ` [allowed: ${choices}]` : legacy ? ` [legacy default: ${legacy}]` : "";
+				const modelHint = choices ? ` [allowed: ${choices}]` : legacy ? ` [legacy default: ${legacy}]` : "";
 				const required = a.briefRequired?.length ? ` [brief: ${a.briefRequired.join(", ")}]` : "";
-				const skills = a.runner !== "agy" && a.skills ? ` [skills: ${a.skills.join(", ") || "none"}]` : "";
-				const tools = a.runner === "agy" ? `${describeAgentTools(a)} (agy-managed capabilities)` : describeAgentTools(a);
-				return `${a.name} — ${a.description} [${tools}]${skills}${required}${modelHint}`;
+				const skills = a.skills ? ` [skills: ${a.skills.join(", ") || "none"}]` : "";
+				return `${a.name} — ${a.description} [${describeAgentTools(a)}]${skills}${required}${modelHint}`;
 			})
 			.join("; ");
 	} catch {
@@ -815,7 +808,7 @@ export default function (pi: ExtensionAPI) {
 		if (!timeout.ok) return fail(timeout.error);
 		const discovery = discoverAgents(ctx.cwd, agentScope);
 		const model = params.model?.trim() || undefined;
-		const blocked = mgr.continueBlocker(sessionId, handle, discovery.agents, model);
+		const blocked = mgr.continueBlocker(sessionId, handle, model);
 		if (!blocked.ok) return fail(blocked.error);
 
 		const dispatchDefaults: DispatchDefaults = {
@@ -1125,7 +1118,7 @@ export default function (pi: ExtensionAPI) {
 				if (!resolved.ok) return fail(`Task ${i}: ${resolved.error} Nothing was launched.`);
 				// Absolute paths from the caller's checkout travel with the task: an isolated worktree
 				// created later must not resolve again (uncommitted project skills are not in it).
-				if (role.runner !== "agy") tasks[i].resolvedSkills = resolved.skills ?? null;
+				tasks[i].resolvedSkills = resolved.skills ?? null;
 			}
 
 			// Snapshot role slots from the project recipe before anything launches.
@@ -1134,7 +1127,7 @@ export default function (pi: ExtensionAPI) {
 				// Explicit role configuration is authoritative; no classifier inference.
 				await mapWithConcurrencyLimit(tasks, 4, async (t) => {
 					const role = agents.find((a) => a.name === t.agent);
-					if (role?.runner === "agy" || t.model || role?.model || role?.thinking || getRoleModelChoices(t.agent) !== undefined) return;
+					if (t.model || role?.model || role?.thinking || getRoleModelChoices(t.agent) !== undefined) return;
 					const step = recipe.steps.find((st) => st.role === t.agent);
 					const fromRecipe = step?.slot ?? (t.agent === "scout" ? "apoio" : "principal");
 					t.slot = fromRecipe;
@@ -1230,9 +1223,6 @@ export default function (pi: ExtensionAPI) {
 							`Handles: ${outcome.record.tasks.map((task) => task.handle).join(", ")}.`,
 							...outcome.record.tasks.flatMap((task) => {
 								const role = agents.find((agent) => agent.name === task.agent);
-								if (role?.runner === "agy") {
-									return [`Sandbox: ${task.agent}=agy (${role.tools?.some((tool) => tool === "edit" || tool === "write") ? "auto, --sandbox" : "plan mode"}).`];
-								}
 								const sandbox = sandboxForTools(role?.tools);
 								return sandbox ? [`Sandbox: ${task.agent}=${sandbox}${sandbox === "none" ? " (writes detected after the run)" : ""}.`] : [];
 							}),
@@ -1436,8 +1426,6 @@ export default function (pi: ExtensionAPI) {
 			const unknown = [...new Set(items.map((item) => item.agent))].filter((name) => !agents.some((a) => a.name === name));
 			if (unknown.length > 0) return fail(`Unknown agent(s): ${unknown.join(", ")}. Available agents: ${agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none"}`);
 			const roleOf = (item: BriefItem) => agents.find((a) => a.name === item.agent)!;
-			const agy = items.filter((item) => roleOf(item).runner === "agy").map((item) => item.agent);
-			if (agy.length > 0) return fail(`Board members cannot run on agy (no board tool there): ${[...new Set(agy)].join(", ")}.`);
 			const empty = items.flatMap((item, i) => (!(item.task ?? "").trim() && !hasBriefContent(item.brief) ? [i] : []));
 			if (empty.length > 0) return fail(`Empty task(s) at index ${empty.join(", ")}: each item needs a brief or a task text.`);
 			const gaps = items
@@ -1524,9 +1512,7 @@ export default function (pi: ExtensionAPI) {
 		if (!writerRole) return fail(`Unknown writer agent ${writerIn.agent ?? "worker"}. Available agents: ${available()}`);
 		if (!reviewerRole) return fail(`Unknown reviewer agent ${reviewerIn.agent ?? "reviewer"}. Available agents: ${available()}`);
 		const edits = (role: AgentConfig) => !role.tools?.length || role.tools.some((tool) => tool === "edit" || tool === "write");
-		if (writerRole.runner === "agy") return fail(`Writer ${writerRole.name} runs on agy, which keeps no Pi session to resume between rounds.`);
 		if (!edits(writerRole)) return fail(`Writer ${writerRole.name} has no edit/write tool.`);
-		if (reviewerRole.runner === "agy") return fail(`Reviewer ${reviewerRole.name} runs on agy, which keeps no Pi session to resume between rounds.`);
 		if (edits(reviewerRole)) return fail(`Reviewer ${reviewerRole.name} must be read-only (no edit/write tool).`);
 
 		const writerBrief = writerIn.brief as Brief | undefined;

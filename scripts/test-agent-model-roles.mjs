@@ -57,6 +57,10 @@ const catalog = [
   { provider: 'test', id: 'sol', name: 'Sol 6.1', contextWindow: 400_000 },
   { provider: 'test', id: 'flash', name: 'Flash 3.8', contextWindow: 1_000_000 },
   { provider: 'test', id: 'google/gemini-test', name: 'Blocked Google Chat' },
+  { provider: 'google', id: 'gemini-4-neon', name: 'Gemini API Neon' },
+  { provider: 'google-ai-ultra', id: 'gemini-4-neon', name: 'Ultra Neon' },
+  { provider: 'google-ai-ultra', id: 'gemini-4-carbon', name: 'Ultra Carbon' },
+  { provider: 'google-ai-ultra', id: 'gemini-4-hydrogen', name: 'Ultra Hydrogen' },
   { provider: 'test', id: 'img', name: 'GPT Image', type: 'image' },
 ];
 
@@ -388,9 +392,43 @@ try {
   const snapshot = bytes();
   assert.throws(() => tiers.setRolePreference('scout', 'test/opus'), /is not allowed/);
   assert.throws(() => tiers.setRolePreference('inexistente', 'test/opus'), /has no allowed models/);
-  assert.throws(() => tiers.setSwarmModel('writer', { model: 'test/google/gemini-test', thinking: 'high' }), /not the Pi API/);
+  assert.throws(() => tiers.setSwarmModel('writer', { model: 'test/google/gemini-test', thinking: 'high' }), /only through the Google AI Ultra plan \(google-ai-ultra\), not the pay-per-use Google API/);
   assert.equal(bytes(), snapshot, 'recusa não grava');
   checks++; console.log('ok helper recusa modelo fora da allowlist e papel inexistente');
+  // 8b. gemini: papel Pi com allowlist padrão do Google AI Ultra; `agyModels` legado é ignorado e preservado.
+  for (const ref of ['google-ai-ultra/gemini-4-neon', 'google-ai-ultra/gemini-3.5-flash-lite']) assert.equal(tiers.isGoogleApiModel(ref), false, ref);
+  for (const ref of ['google/gemini-4-neon', 'google-vertex/gemini-4-neon', 'google-gemini-cli/gemini-4-neon', 'google-antigravity/gemini-4-neon', 'openrouter/google/gemini-4-neon', 'vercel-ai-gateway/google/gemini-4-neon', 'google-ai-ultra/google/gemini-x', 'agy/gemini-4-neon'])
+    assert.equal(tiers.isGoogleApiModel(ref), true, ref);
+  const ultra = (id) => ({ model: `google-ai-ultra/${id}`, thinking: 'high' });
+  const withLegacy = { ...fixture(), agyModels: { gemini: { model: 'antigravity/gemini-4-carbon', thinking: 'xhigh' } } };
+  writeFixture(withLegacy);
+  assert.deepEqual(tiers.getRoleModelChoices('gemini'), [ultra('gemini-4-neon'), ultra('gemini-4-carbon'), ultra('gemini-4-hydrogen')]);
+  assert.deepEqual(tiers.resolveRoleModel('gemini'), { ...ultra('gemini-4-neon'), preference: true });
+  process.env.AGENT_RUNTIME_ENABLED = '1';
+  const pilotAgain = await loadExtensions([modelsPath], dir, createEventBus(), runtime);
+  done = await openPanel(pilotAgain.extensions[0]);
+  assert.match(rowOf('gemini'), /Ultra Neon.*padrão.*high/, screen());
+  goTo('gemini');
+  type(KEY.enter);
+  const geminiPicker = screen();
+  assert.ok(geminiPicker.indexOf('Ultra Neon') < geminiPicker.indexOf('Ultra Carbon') && geminiPicker.indexOf('Ultra Carbon') < geminiPicker.indexOf('Ultra Hydrogen'), geminiPicker);
+  assert.ok(geminiPicker.indexOf('Ultra Hydrogen') < geminiPicker.indexOf('Opus 5'), `allowlist do gemini primeiro:\n${geminiPicker}`);
+  assert.doesNotMatch(geminiPicker, /Gemini API Neon|Blocked Google Chat/, 'Google API fora do picker');
+  type(KEY.down); type(KEY.enter);
+  assert.deepEqual(readConfig().roleModels.gemini, [ultra('gemini-4-carbon'), ultra('gemini-4-neon'), ultra('gemini-4-hydrogen')], 'escolha grava a allowlist do gemini');
+  assert.deepEqual(readConfig().agyModels, withLegacy.agyModels, 'chave legada preservada sem uso');
+  assert.match(rowOf('gemini'), /Ultra Carbon.*models\.json.*high/, screen());
+  goTo('swarm writer');
+  type(KEY.enter);
+  assert.match(screen(), /Ultra Neon/, 'Google AI Ultra no picker do swarm');
+  assert.doesNotMatch(screen(), /Gemini API Neon/);
+  for (const ch of 'ultra hydrogen') type(ch);
+  type(KEY.enter);
+  assert.deepEqual(readConfig().swarmModels?.writer, { model: 'google-ai-ultra/gemini-4-hydrogen', thinking: 'medium' });
+  type(KEY.esc); await done.pending;
+  delete process.env.AGENT_RUNTIME_ENABLED;
+  checks++; console.log('ok gemini: allowlist padrão do Google AI Ultra no painel, picker e swarm; Google API bloqueada; agyModels legado ignorado');
+
   // 9. Malformed presets don't affect the same role lookup used by ordinary subagents.
   const bad = fixture();
   bad.swarmModels = { writer: { model: 'test/astra', thinking: 'turbo' }, board: { model: 'test/luna', thinking: 'high' } };

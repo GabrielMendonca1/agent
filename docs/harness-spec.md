@@ -116,7 +116,7 @@ Ordem de execução proposta: **0 → 1 → 2 → 3 → 4**. A suíte de evals e
 - **Escritor único sem worktree:** o `continue` captura um `writerCheckpoint` novo, como o `launch` faz (`subagent/index.ts:858`), para o segundo turno continuar coberto pelo `/rewind`.
 - **Papel alterado:** o registro guarda o texto do system prompt usado no launch. O `continue` reusa esse texto e avisa se o `.md` do papel mudou desde então, sem trocar o prompt nem quebrar o cache.
 - **Recusas:**
-  - papel com `runner: agy` (gemini), porque não gera JSONL do Pi; a mensagem manda usar `launch`;
+  - registro antigo do runner agy (já removido; o `gemini` hoje roda no Pi), porque não tem JSONL do Pi; a mensagem manda usar `launch`;
   - a task ainda está rodando;
   - já existe outro `continue` na mesma sessão (lock no JSONL);
   - o worktree já foi integrado ou descartado. A mensagem de erro diz para relançar.

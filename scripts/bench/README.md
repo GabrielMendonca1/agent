@@ -64,7 +64,7 @@ Como a estimativa foi feita (sem probe pago; o `--max-usd` protege de erro na es
 - Pai, solo: 12 execuções × ~12 requisições × US$ 0,04 ≈ US$ 6.
 - Pai, orquestração: 24 execuções × ~15 requisições (lançar, receber, integrar, verificar) × US$ 0,04 ≈ US$ 14.
 - Filhos: usam os modelos de papel do perfil (`roleModels`), não `--models`. Pelas medianas dos registros de job do perfil, um `scout` em Haiku 5.5 custa ~US$ 0,02 e um `worker` em gpt-6.2-sol ~US$ 0,43, mas as tarefas do bench são menores. Por rodada das 4 tarefas, contei ~US$ 0,05 (scout) + 0,50 (2 workers) + 0,55 (worker + reviewer) + 0,80 (worker + reviewer + worker) ≈ US$ 1,9. Com 6 rodadas (3 trials × 2 modos), dá ≈ US$ 11.
-- Papéis que rodam por `agy` (por exemplo, o `reviewer` em Gemini) podem não informar custo. Nesse caso, o total dos filhos é um piso.
+- Papéis em modelo de assinatura (por exemplo, `gemini` no Google AI Ultra) podem informar custo zero. Nesse caso, o total dos filhos é um piso.
 
 ## Saídas
 

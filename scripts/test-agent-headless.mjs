@@ -154,7 +154,8 @@ try {
 	assert.ok(subagentBytes <= 8994 + 600, `schema de subagent cresceu demais: ${subagentBytes} B`);
 	assert.ok(subagentBytes <= 9400, `subagent schema over the 9,400 B budget: ${subagentBytes} B`);
 	// Swarm (item 5) vive na tool deferred `swarm`: o schema de subagent não cresce (6956 B medidos antes do item 5).
-	assert.ok(subagentBytes <= 6956, `subagent schema grew past 6956 B: ${subagentBytes} B`);
+	// +133 B: o papel `gemini` passou do agy para o Pi e lista na descrição a allowlist padrão do Google AI Ultra.
+	assert.ok(subagentBytes <= 7089, `subagent schema grew past 7089 B: ${subagentBytes} B`);
 	ok(`política de autoridade e diretriz de orquestrador, sem modos nem inferência extra; schema subagent ${subagentBytes} B`);
 	assert.ok(enabled.bytes < fullRun.bytes, `headless (${enabled.bytes}) não é menor que o completo (${fullRun.bytes})`);
 	ok(`prompt: completo ${fullRun.bytes} B, headless ${enabled.bytes} B; schemas: completo ${fullRun.toolBytes} B, headless ${enabled.toolBytes} B`);

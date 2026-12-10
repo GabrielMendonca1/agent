@@ -746,7 +746,7 @@ try {
   }
 
   // continue pelo manager: worktree do launch, snapshot contra papel alterado, lock no JSONL,
-  // discard fecha o handle, worktree removido, agy e handle desconhecido recusados.
+  // discard fecha o handle, worktree removido, registro agy legado e handle desconhecido recusados.
   {
     for (const key of ['FG_CHECKS_ARGS', 'FG_CHILD_CTX', 'FG_LOG', 'FG_DELAY']) delete process.env[key];
     const { updateRegistry, sessionLockPath } = await jiti.import(join(repo, 'agent/extensions/brain-live/subagent/handles.ts'));
@@ -828,17 +828,17 @@ try {
     rmSync(second.worktree, { recursive: true, force: true });
     assert.match(cont('cwriter-1', 'cont-5').error, /^Handle cwriter-1: worktree \S+ was removed\. Launch a new task instead\.$/);
     assert.equal(mgr.handles('cont')[1].lifecycle, 'closed');
-    // agy keeps no Pi session; unknown handles are named.
+    // A legacy agy record (removed runner, no Pi session) still loads and is refused; unknown handles are named.
     updateRegistry(contJobs, 'cont', registry => {
       registry.handles['gemini-1'] = { handle: 'gemini-1', agent: 'gemini', jobId: 'g', taskIndex: 1, lastJobId: 'g', lifecycle: 'closed', continues: 0, createdAt: 1, updatedAt: 1,
         invocation: { version: 1, runner: 'agy', agent: 'gemini', agentSource: 'user', extensions: [], systemPrompt: '', cwd: contRepo, writes: false } };
     });
-    assert.match(cont('gemini-1', 'cont-6').error, /^Handle gemini-1 ran on the agy runner \(gemini\), which keeps no Pi session to resume\. Use action "launch" with a fresh brief\.$/);
+    assert.match(cont('gemini-1', 'cont-6').error, /^Handle gemini-1 ran on the legacy agy runner \(gemini\), which keeps no Pi session to resume\. Use action "launch" with a fresh brief\.$/);
     assert.match(cont('nope', 'cont-7').error, /^Unknown handle nope in this session\./);
     assert.equal(done.length, 3, 'refusals never start a job');
     await mgr.shutdown();
     delete process.env.FG_CHILD_LOG;
-    console.log('ok continue (manager): worktree reused, snapshot over changed role, lock live/stale, discard closes, removed worktree, agy and unknown refused');
+    console.log('ok continue (manager): worktree reused, snapshot over changed role, lock live/stale, discard closes, removed worktree, legacy agy record and unknown refused');
   }
   } else {
     // State the manager part leaves for the parts below it.
