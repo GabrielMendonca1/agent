@@ -21,6 +21,10 @@ case "${1:-}" in
     shift
     exec "$NODE_BIN" "$OVERLAY_REPO/scripts/migrate-from-mark.mjs" "$@"
     ;;
+  checks)
+    shift
+    exec "$NODE_BIN" "$OVERLAY_REPO/scripts/agent-checks.mjs" "$@"
+    ;;
   deps)
     shift
     exec "$NODE_BIN" "$OVERLAY_REPO/scripts/lib/agent-deps.mjs" "$@"

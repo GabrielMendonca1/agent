@@ -914,6 +914,8 @@ function installOverlayBundle(store) {
 		"scripts/lib/session-worktree.mjs",
 		// `agent deps` e o passo de dependências externas do install/update.
 		"scripts/lib/agent-deps.mjs",
+		// `agent checks`; opcional como os arquivos do Agent abaixo, para fixtures sem ele.
+		...["scripts/agent-checks.mjs"].filter((relative) => existsSync(join(repoRoot, relative))),
 		// Skills padrão do Agent: o bundle instalado precisa delas para reinstalar sem checkout.
 		...skillFiles(repoRoot),
 		// Idem as integrações padrão de `extensions/`, que o artefato copia para agent/extensions/standard.
