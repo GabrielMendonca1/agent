@@ -2,14 +2,16 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { hubMessage, localMessage, transcriptText } from "./lib/mm-items.mjs";
+import { hasDeliveries, hubMessage, localMessage, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
 import { SECRET_PATTERNS } from "./lib/secret-scan.ts";
 
 // Megamind through mm, the local client. This session opens itself in mm (so partners and other
 // sessions can address it), its tools are mm's MCP server inside code mode, and whatever arrives
 // for it is delivered as one labelled message, then acknowledged. No mm running: nothing happens.
+// mm >= 0.3 hands out local and hub items through one door, labelled, and answers hub controls;
+// older mm is read the old way (local inbox long poll plus a hub read every 15 s).
 
-type Api = { url: string; token: string };
+type Api = { url: string; token: string; version?: string };
 type Delivery = { key: string; text: string; wake: boolean; interrupt: boolean };
 
 const HUB_EVERY_MS = 15_000;
@@ -19,7 +21,7 @@ function readApi(): Api | undefined {
 	try {
 		const root = process.env.MEGAMIND_HOME || join(homedir(), ".config", "megamind");
 		const api = JSON.parse(readFileSync(join(root, "mm", "api.json"), "utf8"));
-		return typeof api?.url === "string" && typeof api?.token === "string" ? { url: api.url, token: api.token } : undefined;
+		return typeof api?.url === "string" && typeof api?.token === "string" ? { url: api.url, token: api.token, version: api.version } : undefined;
 	} catch {
 		return undefined;
 	}
@@ -94,7 +96,37 @@ export default function (pi: ExtensionAPI) {
 		connect();
 	}
 
-	// Messages from sessions on this computer: a long poll, acknowledged after delivery.
+	// mm >= 0.3: one long poll for everything; notices are for the person, never the model.
+	async function deliveryLoop() {
+		while (!stopped) {
+			try {
+				if (!opened) { await open(ctxRef!); void publishTranscript(); }
+				const page = await call("GET", "/v1/sessions/" + session + "/deliveries?wait_s=25&waiter=1&notices=1", undefined, 35_000);
+				for (const notice of Array.isArray(page?.notices) ? page.notices : []) if (typeof notice === "string") ctxRef?.ui.notify(notice, "info");
+				for (const item of Array.isArray(page?.items) ? page.items : []) {
+					if (typeof item?.key === "string" && typeof item?.text === "string") deliver({ key: item.key, text: item.text, wake: item.wake !== false, interrupt: item.steer === "interrupt" });
+				}
+				if (typeof page?.token === "string" && page.token) await call("POST", "/v1/sessions/" + session + "/deliveries/ack", { token: page.token });
+			} catch (error: any) {
+				if (stopped) return;
+				if (/superseded/.test(String(error?.message))) { await new Promise((r) => setTimeout(r, 1000).unref()); continue; }
+				if (/not_found/.test(String(error?.message))) opened = false;
+				await new Promise((r) => setTimeout(r, 10_000).unref());
+			}
+		}
+	}
+
+	// What other sessions see of this one (local transcript requests), published when it changes.
+	let published = "";
+	async function publishTranscript() {
+		if (!opened || !ctxRef) return;
+		const turns = transcriptTurns(ctxRef.sessionManager.getBranch() as any[], redact);
+		const body = JSON.stringify({ turns });
+		if (body === published) return;
+		await call("PUT", "/v1/sessions/" + session + "/transcript", { turns }).then(() => { published = body; }, () => {});
+	}
+
+	// Older mm: messages from sessions on this computer, a long poll acknowledged after delivery.
 	async function localLoop() {
 		while (!stopped) {
 			try {
@@ -158,10 +190,14 @@ export default function (pi: ExtensionAPI) {
 			if (entry?.customType === "megamind" && typeof key === "string") delivered.add(key);
 		}
 		localAbort = new AbortController();
+		published = "";
 		connect();
-		void open(ctx).catch(() => {});
-		void localLoop();
-		timers.push(setInterval(() => void hubPoll(), HUB_EVERY_MS).unref());
+		if (hasDeliveries(api.version)) void deliveryLoop();
+		else {
+			void open(ctx).catch(() => {});
+			void localLoop();
+			timers.push(setInterval(() => void hubPoll(), HUB_EVERY_MS).unref());
+		}
 		timers.push(setInterval(() => { if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {}); }, HEARTBEAT_MS).unref());
 	});
 
@@ -176,7 +212,7 @@ export default function (pi: ExtensionAPI) {
 		if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {});
 	};
 	pi.on("agent_start", () => setBusy(true));
-	pi.on("agent_end", () => { setBusy(false); void hubPoll(); });
+	pi.on("agent_end", () => { setBusy(false); if (hasDeliveries(api?.version)) void publishTranscript(); else void hubPoll(); });
 
 	pi.on("session_shutdown", () => stop());
 }

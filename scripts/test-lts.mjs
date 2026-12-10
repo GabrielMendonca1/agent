@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { CLOSED_LINES, OPEN_LINE, boundaryPrompt, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
 import { addUsage, meterLine } from "../agent/extensions/agent/lib/meter-line.mjs";
 import { harnessPrompt } from "../agent/extensions/agent/lib/harness-prompt.mjs";
-import { hubMessage, localMessage, transcriptText } from "../agent/extensions/agent/lib/mm-items.mjs";
+import { hasDeliveries, hubMessage, localMessage, transcriptText, transcriptTurns } from "../agent/extensions/agent/lib/mm-items.mjs";
 import { skillsLine } from "../agent/extensions/agent/lib/skills-line.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -93,6 +93,9 @@ try {
 	const local = localMessage({ id: "L1", from_label: "pi · app", from_harness: "pi", from_session_id: "s2", body: "ping", ask: true });
 	assert.match(local.text, /^\[megamind\] local message from session pi · app \(pi, s2\) \[agent, this computer\] · reply awaited/);
 	assert.equal(localMessage({ id: "L2", control: { kind: "transcript" } }), undefined);
+	assert.deepEqual(transcriptTurns([{ timestamp: "2026-12-10T00:00:00Z", message: { role: "user", content: "a".repeat(450) } }, { message: { role: "toolResult", content: "x" } }], (t) => t.replace("aaa", "b")).map((t) => [t.role, t.text.length, t.at]), [["user", 400, "2026-12-10T00:00:00.000Z"]]);
+	assert.equal(transcriptTurns(Array.from({ length: 30 }, (_, i) => ({ message: { role: "assistant", content: [{ type: "text", text: "t" + i }] } }))).length, 20);
+	assert.deepEqual(["0.2.2", "0.3.0", "v0.3.1", "1.0.0", undefined].map(hasDeliveries), [false, true, true, true, false]);
 	assert.equal(transcriptText([{ role: "user", content: "a" }, { role: "toolResult", content: "x" }, { role: "assistant", content: [{ type: "text", text: "b" }] }], 100), "user: a\n\nassistant: b");
 	// Commands get the user's environment, without the harness preload.
 	const env = userEnv({ NODE_OPTIONS: "--max-old-space-size=4096 --import=file:///s/core/runtime.mjs", AGENT_RUNTIME_ENABLED: "1", AGENT_PI_ROOT: "/p", HOME: "/h" });

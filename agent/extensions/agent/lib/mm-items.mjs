@@ -75,3 +75,25 @@ export function transcriptText(messages, max) {
 	const all = parts.join("\n\n");
 	return all.length > max ? all.slice(all.length - max) : all;
 }
+
+/** The transcript snapshot mm keeps for this session (PUT /v1/sessions/{id}/transcript): the last 20
+ *  user and assistant turns, each clipped to its last 400 code points. */
+export function transcriptTurns(entries, redact = (t) => t) {
+	const turns = [];
+	for (const e of entries) {
+		const m = e?.message;
+		if (m?.role !== "user" && m?.role !== "assistant") continue;
+		const text = typeof m.content === "string" ? m.content
+			: Array.isArray(m.content) ? m.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n") : "";
+		if (!text.trim()) continue;
+		const points = [...redact(text.trim())];
+		turns.push({ role: m.role, at: new Date(e.timestamp ?? m.timestamp ?? Date.now()).toISOString(), text: (points.length > 400 ? points.slice(-400) : points).join("") });
+	}
+	return turns.slice(-20);
+}
+
+/** mm 0.3 delivers local and hub items through one door, labelled by mm. */
+export function hasDeliveries(version) {
+	const [major = 0, minor = 0] = String(version ?? "").replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+	return major > 0 || minor >= 3;
+}
