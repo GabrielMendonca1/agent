@@ -38,6 +38,27 @@ export function userCredentials(home) {
 }
 
 const TOKEN_ENV = /(_TOKEN|_SECRET|_PASSWORD|_API_KEY|_ACCESS_KEY|_KEY_ID)$|^(GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK|NPM_TOKEN)$/i;
+// Commands the agent runs get the user's environment, without the Agent's own preload and markers:
+// otherwise every node program in bash would load the harness runtime.
+const PRELOAD = /core[\\/]runtime\.mjs/;
+const HARNESS_KEYS = /^(AGENT_RUNTIME_ENABLED|AGENT_PI_ROOT|AGENT_ARTIFACT(_ROOT)?|AGENT_JUICE_\w+|AGENT_SKILLS_BEFORE)$/;
+export function userEnv(env) {
+	const copy = {};
+	for (const [k, v] of Object.entries(env)) if (!HARNESS_KEYS.test(k)) copy[k] = v;
+	if (typeof copy.NODE_OPTIONS === "string") {
+		const tokens = copy.NODE_OPTIONS.split(/\s+/).filter(Boolean);
+		const kept = [];
+		for (let i = 0; i < tokens.length; i++) {
+			if (/^--(import|require)$/.test(tokens[i]) && PRELOAD.test(tokens[i + 1] ?? "")) { i++; continue; }
+			if (/^--(import|require)=/.test(tokens[i]) && PRELOAD.test(tokens[i])) continue;
+			kept.push(tokens[i]);
+		}
+		if (kept.length) copy.NODE_OPTIONS = kept.join(" ");
+		else delete copy.NODE_OPTIONS;
+	}
+	return copy;
+}
+
 export function scrubEnv(env, credentials) {
 	if (credentials) return { ...env };
 	return Object.fromEntries(Object.entries(env).filter(([name]) => !TOKEN_ENV.test(name)));

@@ -74,7 +74,9 @@ export const MANAGED_SETTINGS_KEYS = ["extensions", "skills", "warnings"];
  * Folhas aninhadas que o perfil lean recebe só quando ausentes: `chave.folha` → valor.
  * O aviso de extra usage da Anthropic é ruído no Agent (Pi 1.5.0, interactive-mode.js).
  */
-export const MANAGED_SETTINGS_LEAVES = { warnings: { anthropicExtraUsage: false } };
+// codemode.inlineBudget 0: tools are found inside code mode, never listed up front (MCP servers would
+// otherwise put their declarations in every request).
+export const MANAGED_SETTINGS_LEAVES = { warnings: { anthropicExtraUsage: false }, codemode: { inlineBudget: 0 } };
 const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 /** Arquivo e keybindings gerenciadas: ação reservada → tecla que o Agent assume. */
 export const KEYBINDINGS_FILE = "keybindings.json";

@@ -1,17 +1,182 @@
-import { execFileSync } from "node:child_process";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { hubMessage, localMessage, transcriptText } from "./lib/mm-items.mjs";
+import { SECRET_PATTERNS } from "./lib/secret-scan.ts";
 
-// Megamind is reached through its own client: `mm mcp` serves every Megamind tool, and Pi keeps
-// MCP tools inside code mode, so nothing is declared up front. No client installed, no server.
-export default function (pi: ExtensionAPI) {
+// Megamind through mm, the local client. This session opens itself in mm (so partners and other
+// sessions can address it), its tools are mm's MCP server inside code mode, and whatever arrives
+// for it is delivered as one labelled message, then acknowledged. No mm running: nothing happens.
+
+type Api = { url: string; token: string };
+type Delivery = { key: string; text: string; wake: boolean; interrupt: boolean };
+
+const HUB_EVERY_MS = 15_000;
+const HEARTBEAT_MS = 30_000;
+
+function readApi(): Api | undefined {
 	try {
-		execFileSync("mm", ["version"], { stdio: "ignore", timeout: 5000 });
+		const root = process.env.MEGAMIND_HOME || join(homedir(), ".config", "megamind");
+		const api = JSON.parse(readFileSync(join(root, "mm", "api.json"), "utf8"));
+		return typeof api?.url === "string" && typeof api?.token === "string" ? { url: api.url, token: api.token } : undefined;
 	} catch {
-		return;
+		return undefined;
 	}
-	(pi as any).registerMcpServer("megamind", {
-		command: "mm",
-		args: ["mcp", "--harness", "pi"],
-		description: "Megamind: messages, tasks and sessions shared with people and their agents across your companies.",
+}
+
+const redact = (text: string) => SECRET_PATTERNS.reduce((t, p) => t.replace(new RegExp(p.source, p.flags.includes("g") ? p.flags : p.flags + "g"), "[redacted]"), text);
+
+export default function (pi: ExtensionAPI) {
+	let api = readApi();
+	let session: string | undefined;
+	let opened = false;
+	let busy = false;
+	let stopped = false;
+	let ctxRef: ExtensionContext | undefined;
+	const delivered = new Set<string>();
+	const timers: NodeJS.Timeout[] = [];
+	let localAbort: AbortController | undefined;
+
+	async function call(method: string, path: string, body?: unknown, timeoutMs = 10_000): Promise<any> {
+		api ??= readApi();
+		if (!api) throw new Error("mm_unavailable");
+		let res: Response;
+		try {
+			res = await fetch(api.url + path, {
+				method,
+				signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(localAbort ? [localAbort.signal] : [])]),
+				headers: { authorization: "Bearer " + api.token, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+				...(body === undefined ? {} : { body: JSON.stringify(body) }),
+			});
+		} catch (error) {
+			const fresh = readApi();
+			if (fresh && (fresh.url !== api.url || fresh.token !== api.token)) { api = fresh; connect(); }
+			throw error;
+		}
+		if (res.status === 401) { api = readApi(); connect(); }
+		if (res.status === 204) return undefined;
+		const out = await res.json().catch(() => undefined);
+		if (!res.ok) throw new Error((out?.error ?? "http_" + res.status) + (out?.message ? ": " + out.message : ""));
+		return out;
+	}
+
+	async function tool(name: string, args: Record<string, unknown>): Promise<any> {
+		const reply = await call("POST", "/mcp", { jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name, arguments: args } }, 30_000);
+		const text = reply?.result?.content?.find?.((c: any) => c?.type === "text")?.text;
+		if (reply?.error || reply?.result?.isError) throw new Error(text ?? reply?.error?.message ?? "tool_error");
+		try { return text ? JSON.parse(text) : reply?.result; } catch { return text; }
+	}
+
+	// The tools: mm's own MCP endpoint, reached inside code mode. Re-registered when mm restarts.
+	let connected = "";
+	function connect() {
+		if (!api || connected === api.url + api.token) return;
+		connected = api.url + api.token;
+		pi.registerMcpServer("megamind", { url: api.url + "/mcp", headers: { Authorization: "Bearer " + api.token }, exposure: "codemode" } as any);
+	}
+
+	function deliver(d: Delivery | undefined): boolean {
+		if (!d || delivered.has(d.key)) return false;
+		delivered.add(d.key);
+		const ctx = ctxRef;
+		if (d.interrupt && ctx && !ctx.isIdle()) ctx.abort();
+		const message = { customType: "megamind", content: d.text, display: true, details: { key: d.key } };
+		if (!d.wake) pi.sendMessage(message, { deliverAs: "nextTurn" });
+		else pi.sendMessage(message, { triggerTurn: true, deliverAs: busy ? "steer" : "followUp" });
+		return true;
+	}
+
+	async function open(ctx: ExtensionContext) {
+		if (opened || stopped || !session) return;
+		await call("POST", "/v1/sessions", { session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm", ...(ctx.sessionManager.getSessionName?.() ? { label: ctx.sessionManager.getSessionName() } : {}) });
+		opened = true;
+		connect();
+	}
+
+	// Messages from sessions on this computer: a long poll, acknowledged after delivery.
+	async function localLoop() {
+		while (!stopped) {
+			try {
+				if (!opened) { await open(ctxRef!); }
+				const page = await call("GET", "/v1/sessions/" + session + "/inbox?wait_s=25", undefined, 35_000);
+				const items: any[] = Array.isArray(page?.items) ? page.items : [];
+				for (const item of items) {
+					if (item?.control?.kind === "transcript") {
+						const branch = ctxRef?.sessionManager.getBranch() ?? [];
+						const text = redact(transcriptText(branch.map((e: any) => e?.message).filter(Boolean), item.control.max_chars || 24_000));
+						await call("POST", "/v1/local/transcript/" + item.control.request_id + "/result", { text }).catch(() => {});
+					} else deliver(localMessage(item));
+				}
+				if (items.length) await call("POST", "/v1/sessions/" + session + "/inbox/ack", { cursor: page.cursor });
+			} catch (error: any) {
+				if (stopped) return;
+				if (/not_found/.test(String(error?.message))) opened = false;
+				await new Promise((r) => setTimeout(r, 10_000).unref());
+			}
+		}
+	}
+
+	// Messages through the company hubs this session is registered in. A failed read or ack is
+	// retried by the next poll; unacknowledged items come back and their keys drop the repeats.
+	let polling = false;
+	async function hubPoll() {
+		if (!opened || stopped || polling) return;
+		polling = true;
+		try {
+			const identity = await call("GET", "/v1/sessions/" + session);
+			const companies = Object.keys(identity?.hubs ?? {}).length ? Object.keys(identity.hubs) : identity?.company ? [identity.company] : [];
+			for (const company of companies) {
+				try {
+					const page = await tool("read", { session_id: session, cursor: "", company });
+					const items: any[] = Array.isArray(page?.items) ? page.items : [];
+					if (!items.length || typeof page?.cursor !== "string" || !page.cursor) continue;
+					for (const item of items) deliver(hubMessage(item, company));
+					await tool("acknowledge", { session_id: session, cursor: page.cursor, company });
+				} catch {}
+			}
+		} catch {} finally { polling = false; }
+	}
+
+	async function stop() {
+		stopped = true;
+		for (const t of timers.splice(0)) clearInterval(t);
+		localAbort?.abort();
+		localAbort = undefined;
+		if (opened) await call("DELETE", "/v1/sessions/" + session, undefined, 3000).catch(() => {});
+		opened = false;
+	}
+
+	pi.on("session_start", async (_event, ctx) => {
+		if (!api) return;
+		if (session && session !== ctx.sessionManager.getSessionId()) await stop();
+		stopped = false;
+		ctxRef = ctx;
+		session = ctx.sessionManager.getSessionId();
+		for (const entry of ctx.sessionManager.getEntries() as any[]) {
+			const key = entry?.details?.key ?? entry?.message?.details?.key;
+			if (entry?.customType === "megamind" && typeof key === "string") delivered.add(key);
+		}
+		localAbort = new AbortController();
+		connect();
+		void open(ctx).catch(() => {});
+		void localLoop();
+		timers.push(setInterval(() => void hubPoll(), HUB_EVERY_MS).unref());
+		timers.push(setInterval(() => { if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {}); }, HEARTBEAT_MS).unref());
 	});
+
+	pi.on("before_agent_start", (event: any) => {
+		if (!api || !session) return;
+		const line = "Megamind (messages, requests and sessions shared with people and their agents across your companies) is the megamind MCP server in codemode; its tools take session_id " + session + ". What arrives for this session comes as messages labelled [megamind].";
+		if (!event.systemPrompt.includes(line)) return { systemPrompt: event.systemPrompt + "\n\n" + line };
+	});
+
+	const setBusy = (value: boolean) => {
+		busy = value;
+		if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {});
+	};
+	pi.on("agent_start", () => setBusy(true));
+	pi.on("agent_end", () => { setBusy(false); void hubPoll(); });
+
+	pi.on("session_shutdown", () => stop());
 }

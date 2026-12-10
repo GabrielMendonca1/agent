@@ -1,9 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createBashTool, getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_TIMEOUT_S, boundaryPrompt, canonical, fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "./lib/boundary.mjs";
+import { DEFAULT_TIMEOUT_S, boundaryPrompt, canonical, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "./lib/boundary.mjs";
 
 // The boundary limits what the agent may do, never how it works: bash runs under an OS
 // sandbox, Pi's file tools follow the same rules, and the user widens both with grants.
@@ -31,10 +31,16 @@ export default function (pi: ExtensionAPI) {
 	};
 	const roots = () => writableRoots({ home, project: projectRoots(), worktrees, extra: grants.write });
 
-	const base = createBashTool(cwd, {
+	// Open: Pi's own shell (the user's shellPath and prefix from settings), with the user's environment.
+	const settings = (() => { try { return JSON.parse(readFileSync(join(getAgentDir(), "settings.json"), "utf8")); } catch { return {}; } })();
+	const native = {
+		...(typeof settings.shellPath === "string" ? { shellPath: settings.shellPath.replace(/^~(?=$|[\\/])/, homedir()) } : {}),
+		...(typeof settings.shellCommandPrefix === "string" ? { commandPrefix: settings.shellCommandPrefix } : {}),
+		spawnHook: (context: any) => ({ ...context, env: { ...userEnv(context.env ?? process.env), AGENT_WORKTREES: worktrees } }),
+	};
+	const base = off ? createBashTool(cwd, native as any) as any : createBashTool(cwd, {
 		spawnHook: (context: any) => {
-			const env = { ...scrubEnv(context.env ?? process.env, off || grants.credentials), AGENT_WORKTREES: worktrees };
-			if (off) return { ...context, env, command: JSON.stringify(["/bin/bash", "-c", context.command]) };
+			const env = { ...scrubEnv(userEnv(context.env ?? process.env), grants.credentials), AGENT_WORKTREES: worktrees };
 			if (process.platform !== "darwin") throw new Error("AGENT_LTS_SANDBOX=on has no sandbox for this platform yet.");
 			const profile = seatbeltProfile({ home, agentDirs, writable: roots(), credentials: grants.credentials, sshSock: process.env.SSH_AUTH_SOCK });
 			return { ...context, env, command: JSON.stringify(["/usr/bin/sandbox-exec", "-p", profile, "/bin/bash", "-c", context.command]) };
@@ -63,7 +69,8 @@ export default function (pi: ExtensionAPI) {
 		},
 	} as any) as any;
 	const timeout = { ...base.parameters.properties.timeout, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S})` };
-	pi.registerTool({ ...base, parameters: { ...base.parameters, properties: { ...base.parameters.properties, timeout } }, label: "bash" });
+	const execute = (id: string, params: any, ...rest: any[]) => base.execute(id, { ...params, timeout: params?.timeout ?? DEFAULT_TIMEOUT_S }, ...rest);
+	pi.registerTool({ ...base, execute, parameters: { ...base.parameters, properties: { ...base.parameters.properties, timeout } }, label: "bash" });
 
 	pi.on("tool_call", (event: any) => {
 		if (off || !["read", "write", "edit"].includes(event.toolName) || typeof event.input?.path !== "string") return;

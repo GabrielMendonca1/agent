@@ -6,9 +6,10 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSyn
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLOSED_LINES, OPEN_LINE, boundaryPrompt, fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
+import { CLOSED_LINES, OPEN_LINE, boundaryPrompt, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
 import { addUsage, meterLine } from "../agent/extensions/agent/lib/meter-line.mjs";
 import { harnessPrompt } from "../agent/extensions/agent/lib/harness-prompt.mjs";
+import { hubMessage, localMessage, transcriptText } from "../agent/extensions/agent/lib/mm-items.mjs";
 import { skillsLine } from "../agent/extensions/agent/lib/skills-line.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -79,6 +80,22 @@ try {
 	const tree = (dir) => readdirSync(join(repo, "agent", "extensions", dir)).sort();
 	assert.deepEqual(tree("agent"), ["accounts.ts", "boundary.ts", "lib", "meter.ts", "mm.ts", "prompt.ts", "tui", "whimsical.ts"]);
 	assert.deepEqual(tree("brain-live"), ["cache-keeper.ts", "lib"]);
+	// Megamind: every item reaches the model labelled with sender, kind, company, project and whether a reply is awaited.
+	const ask = hubMessage({ kind: "request", id: "r1", author_kind: "agent", from_label: "pi sushi@B", from_owner_name: "Bernardo", project_id: "sushi", title: "Get In", body: "answer each point" }, "omni");
+	assert.match(ask.text, /^\[megamind\] request from pi sushi@B \(agent of Bernardo\) \[agent\] · company omni · project sushi · reply awaited: Get In \(reply with id r1\)/);
+	assert.match(ask.text, /answer each point$/);
+	assert.equal(hubMessage({ kind: "message", id: "m1", author_kind: "human", author_name: "Ana", body: "oi" }, "arca").text.split("\n")[0], "[megamind] message from Ana [person] · company arca · id m1");
+	assert.equal(hubMessage({ kind: "control", id: "c1" }, "arca"), undefined);
+	assert.equal(hubMessage({ kind: "message", id: "m2", body: "fyi", wake: false }, "arca").wake, false);
+	assert.notEqual(hubMessage({ kind: "request_update", id: "u", request: "r1", status: "done" }, "omni").key, hubMessage({ kind: "request_update", id: "u", request: "r1", status: "accepted" }, "omni").key);
+	const local = localMessage({ id: "L1", from_label: "pi · app", from_harness: "pi", from_session_id: "s2", body: "ping", ask: true });
+	assert.match(local.text, /^\[megamind\] local message from session pi · app \(pi, s2\) \[agent, this computer\] · reply awaited/);
+	assert.equal(localMessage({ id: "L2", control: { kind: "transcript" } }), undefined);
+	assert.equal(transcriptText([{ role: "user", content: "a" }, { role: "toolResult", content: "x" }, { role: "assistant", content: [{ type: "text", text: "b" }] }], 100), "user: a\n\nassistant: b");
+	// Commands get the user's environment, without the harness preload.
+	const env = userEnv({ NODE_OPTIONS: "--max-old-space-size=4096 --import=file:///s/core/runtime.mjs", AGENT_RUNTIME_ENABLED: "1", AGENT_PI_ROOT: "/p", HOME: "/h" });
+	assert.deepEqual(env, { NODE_OPTIONS: "--max-old-space-size=4096", HOME: "/h" });
+	assert.equal(userEnv({ NODE_OPTIONS: "--import /s/core/runtime.mjs" }).NODE_OPTIONS, undefined);
 	console.log("lts: ok");
 } finally {
 	rmSync(temp, { recursive: true, force: true });
