@@ -19,7 +19,7 @@ export const TIER_NAMES = ["fast", "standard", "deep", "visual"] as const;
 export type TierName = (typeof TIER_NAMES)[number];
 
 /** Papéis nativos do Agent. A ordem é a exibida em /models. */
-export const ROLE_NAMES = ["scout", "worker", "planner", "reviewer", "visual"] as const;
+export const ROLE_NAMES = ["scout", "worker", "planner", "reviewer", "visual", "gemini"] as const;
 export const SWARM_SLOTS = ["writer", "reviewer", "board"] as const;
 export type SwarmSlot = (typeof SWARM_SLOTS)[number];
 export const THINKING_LEVELS: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
@@ -36,36 +36,26 @@ export interface RoleModelChoice {
 	thinking: string;
 }
 
-export const AGY_THINKING = ["low", "medium", "high", "xhigh"] as const;
-type AgyThinking = (typeof AGY_THINKING)[number];
-const [low, medium, high] = AGY_THINKING;
-const regular = [low, medium, high] as const;
+/** Provider da assinatura Google AI Ultra no Pi (`/login google-ai-ultra`): o único caminho para Gemini. */
+export const GOOGLE_AI_ULTRA = "google-ai-ultra";
+export const GOOGLE_API_BLOCKED = "Gemini is available only through the Google AI Ultra plan (google-ai-ultra), not the pay-per-use Google API.";
 
-// Snapshot de `agy models`. Sem sufixos anunciados, o ID é fixo e só --effort varia.
-export const AGY_FAMILIES: ReadonlyArray<{ id: string; label: string; levels?: readonly AgyThinking[] }> = [
-	{ id: "gemini-4-neon", label: "Gemini 4 Neon", levels: AGY_THINKING },
-	{ id: "gemini-4-carbon", label: "Gemini 4 Carbon", levels: regular },
-	{ id: "gemini-4-argon", label: "Gemini 4 Argon", levels: regular },
-	{ id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", levels: AGY_THINKING },
-	{ id: "gemini-pro-orchestrator-neon", label: "Gemini Pro Orchestrator Neon" },
-	{ id: "gemini-pro-orchestrator", label: "Gemini Pro Orchestrator" },
-	{ id: "gemini-pro-orchestrator-argon", label: "Gemini Pro Orchestrator Argon" },
-	{ id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", levels: regular },
-	{ id: "claude-opus-5-5", label: "Claude Opus 5.5", levels: regular },
-	{ id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", levels: regular },
-	{ id: "gpt-oss-120b", label: "GPT OSS 120B", levels: [medium] },
-];
-export const agyFamilyRef = (id: string) => `antigravity/${id}`;
-export const DEFAULT_GEMINI_MODEL: Readonly<RoleModelChoice> = { model: agyFamilyRef("gemini-4-neon"), thinking: high };
+/**
+ * Allowlist padrão de papéis nativos sem config própria em `roleModels`. A primeira
+ * opção é a preferência; /models grava a lista no arquivo ao editar o papel.
+ */
+export const DEFAULT_ROLE_MODELS: Readonly<Record<string, readonly RoleModelChoice[]>> = {
+	gemini: [
+		{ model: `${GOOGLE_AI_ULTRA}/gemini-4-neon`, thinking: "high" },
+		{ model: `${GOOGLE_AI_ULTRA}/gemini-4-carbon`, thinking: "high" },
+		{ model: `${GOOGLE_AI_ULTRA}/gemini-4-hydrogen`, thinking: "high" },
+	],
+};
 
-/** Converte família virtual no par nativo, sem consultar o registry do Pi. */
-export function resolveAgyFamily(choice: RoleModelChoice): RoleModelChoice {
-	const family = AGY_FAMILIES.find(({ id }) => agyFamilyRef(id) === choice?.model);
-	const requested = AGY_THINKING.indexOf(choice?.thinking as AgyThinking);
-	if (!family || requested < 0) throw new Error("gemini: choose an Antigravity family and thinking low, medium, high or xhigh");
-	const distance = (level: AgyThinking) => Math.abs(AGY_THINKING.indexOf(level) - requested);
-	const effort = family.levels?.reduce((best, level) => distance(level) < distance(best) ? level : best) ?? AGY_THINKING[requested];
-	return { model: family.levels ? `${family.id}-${effort}` : family.id, thinking: effort };
+/** Lista do arquivo; sem ela, cópia da allowlist padrão do papel (se houver). */
+function configuredRoleChoices(data: TiersFile, role: string): RoleModelChoice[] | undefined {
+	if (data.roleModels && Object.hasOwn(data.roleModels, role)) return data.roleModels[role];
+	return Object.hasOwn(DEFAULT_ROLE_MODELS, role) ? DEFAULT_ROLE_MODELS[role].map((choice) => ({ ...choice })) : undefined;
 }
 
 export interface TiersFile {
@@ -78,8 +68,7 @@ export interface TiersFile {
 	roleModels?: Record<string, RoleModelChoice[]>;
 	/** Presets do swarm; slots ausentes herdam o papel. */
 	swarmModels?: Partial<Record<SwarmSlot, RoleModelChoice>>;
-	/** Preferência de CLI, separada das allowlists de inferência do Pi. */
-	agyModels?: { gemini?: RoleModelChoice };
+	// Chaves legadas (ex.: `agyModels` do runner agy removido) são ignoradas e preservadas.
 }
 
 export interface ResolvedRoleModel extends RoleModelChoice {
@@ -149,11 +138,15 @@ function validateSwarmChoice(slot: string, choice: RoleModelChoice): void {
 	}
 }
 
-/** Model refs from the Pi catalog, not native IDs for the agy runner. */
+/**
+ * Pay-per-use Google API refs from the Pi catalog. Only the Google AI Ultra
+ * subscription (`google-ai-ultra/<model>`) is allowed to reach Gemini.
+ */
 export function isGoogleApiModel(ref: string | null | undefined): boolean {
-	if (!ref || ref.startsWith("agy/")) return false;
+	if (!ref) return false;
+	if (new RegExp(`^${GOOGLE_AI_ULTRA}/[^/]+$`, "i").test(ref)) return false;
 	// Direct providers and publisher/model IDs exposed through aggregators.
-	return /^google(?:-ai-studio|-gemini-cli|-antigravity|-vertex)?\//i.test(ref) ||
+	return /^google(?:-[a-z0-9-]+)?\//i.test(ref) ||
 		/(?:^|[/.:])~?(?:google[/:]|gemini(?:[-/:.]|$))/i.test(ref);
 }
 
@@ -161,15 +154,16 @@ function allowedRoleChoices(choices: RoleModelChoice[], isBlocked = isGoogleApiM
 	return choices.filter((choice) => !isBlocked(choice.model));
 }
 
-/** undefined = absent; [] = configured but no allowed model. */
+/** undefined = absent (no file entry, no default list); [] = configured but no allowed model. */
 export function getRoleModelChoices(role: string, isBlocked = isGoogleApiModel): RoleModelChoice[] | undefined {
-	const roles = loadTiers().roleModels;
-	return roles && Object.hasOwn(roles, role) ? allowedRoleChoices(roles[role], isBlocked) : undefined;
+	const choices = configuredRoleChoices(loadTiers(), role);
+	return choices ? allowedRoleChoices(choices, isBlocked) : undefined;
 }
 
 /** Keep empty configured roles visible in /models so they can be reconfigured. */
 export function loadRoleModels(data = loadTiers()): Record<string, RoleModelChoice[]> {
-	return Object.fromEntries(Object.entries(data.roleModels ?? {}).map(([role, choices]) => [role, allowedRoleChoices(choices)]));
+	const roles = [...new Set([...Object.keys(DEFAULT_ROLE_MODELS), ...Object.keys(data.roleModels ?? {})])];
+	return Object.fromEntries(roles.map((role) => [role, allowedRoleChoices(configuredRoleChoices(data, role)!)]));
 }
 
 /**
@@ -181,10 +175,10 @@ export function loadRoleModels(data = loadTiers()): Record<string, RoleModelChoi
  * do usuário em /models), autoriza o modelo novo naquele papel com esse thinking.
  */
 export function setRolePreference(role: string, model: string, addWithThinking?: string | ((current: RoleModelChoice | undefined) => string)): RoleModelChoice[] {
-	if (isGoogleApiModel(model)) throw new Error("Gemini is available through the agy role, not the Pi API.");
+	if (isGoogleApiModel(model)) throw new Error(GOOGLE_API_BLOCKED);
 	return withTiersLock(() => {
 		const data = loadTiers();
-		const choices = data.roleModels && Object.hasOwn(data.roleModels, role) ? data.roleModels[role] : undefined;
+		const choices = configuredRoleChoices(data, role);
 		if (addWithThinking && !choices?.some((choice) => choice.model === model)) {
 			if (!model.includes("/")) throw new Error(`model "${model}" must be provider/modelId`);
 			const current = choices?.find((choice) => !isGoogleApiModel(choice.model));
@@ -202,7 +196,7 @@ export function setRolePreference(role: string, model: string, addWithThinking?:
 		}
 		if (index === 0) return allowed;
 		const next = [choices[index], ...choices.filter((_, i) => i !== index)];
-		data.roleModels![role] = next;
+		data.roleModels = { ...(data.roleModels ?? {}), [role]: next };
 		saveTiers(data);
 		return allowedRoleChoices(next);
 	});
@@ -211,12 +205,13 @@ export function setRolePreference(role: string, model: string, addWithThinking?:
 export function setRoleThinking(role: string, thinking: string | ((current: string) => string)): RoleModelChoice[] {
 	return withTiersLock(() => {
 		const data = loadTiers();
-		const choices = data.roleModels && Object.hasOwn(data.roleModels, role) ? data.roleModels[role] : undefined;
+		const choices = configuredRoleChoices(data, role);
 		const active = choices?.find((choice) => !isGoogleApiModel(choice.model));
 		if (!choices || !active) throw new Error(`role "${role}" has no allowed models in ${MODELS_FILE}`);
 		const next = typeof thinking === "function" ? thinking(active.thinking) : thinking;
 		validateThinking(next);
 		active.thinking = next;
+		data.roleModels = { ...(data.roleModels ?? {}), [role]: choices };
 		saveTiers(data);
 		return allowedRoleChoices(choices);
 	});
@@ -270,7 +265,7 @@ export function setSwarmModel(slot: SwarmSlot, choice: RoleModelChoice | null | 
 			}
 		} else {
 			validateSwarmChoice(slot, next);
-			if (isGoogleApiModel(next.model)) throw new Error("Gemini is available through the agy role, not the Pi API.");
+			if (isGoogleApiModel(next.model)) throw new Error(GOOGLE_API_BLOCKED);
 			data.swarmModels = { ...(isSwarmSection(section) ? section : {}), [slot]: next };
 		}
 		saveTiers(data);
@@ -348,29 +343,6 @@ function saveTiers(data: TiersFile): void {
 	const temp = `${MODELS_FILE}.${randomUUID()}.tmp`;
 	writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, "utf-8");
 	renameSync(temp, MODELS_FILE);
-}
-
-export function getGeminiPreference(data = loadTiers()): RoleModelChoice | undefined {
-	const choice = data.agyModels?.gemini;
-	if (choice !== undefined) resolveAgyFamily(choice);
-	return choice;
-}
-
-export function setGeminiPreference(choice: RoleModelChoice): void {
-	resolveAgyFamily(choice);
-	return withTiersLock(() => {
-		const data = loadTiers();
-		data.agyModels = { ...data.agyModels, gemini: choice };
-		saveTiers(data);
-	});
-}
-
-/** Preferência salva > frontmatter nativo (se presente) > padrão do gemini. */
-export function resolveGeminiPreference(role: { model?: string; thinking?: string }): RoleModelChoice | undefined {
-	const choice = getGeminiPreference();
-	if (choice) return resolveAgyFamily(choice);
-	if (!role.model && !role.thinking) return resolveAgyFamily(DEFAULT_GEMINI_MODEL);
-	return undefined; // Runner mantém a semântica original do frontmatter nativo.
 }
 
 export function isTierRef(value: string | undefined): value is `tier:${TierName}` {

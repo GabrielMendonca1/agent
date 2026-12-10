@@ -284,13 +284,12 @@ try {
     if (existsSync(file)) check(`skill system/${dir}`, readFileSync(file, 'utf8'));
   }
 
-  // Erros de skills do launch (nome desconhecido, caminho, agy, papel com nome inválido).
+  // Erros de skills do launch (nome desconhecido, caminho, papel com nome inválido).
   const childSkills = await jiti.import(join(repo, 'agent/extensions/brain-live/subagent/skills.ts'));
   childSkills.runnerSkillHooks.catalog = async () => [{ name: 'debug', filePath: '/skills/debug/SKILL.md' }];
   for (const [role, extra] of [
     [{ name: 'worker', skills: ['debug'] }, ['nope']],
     [{ name: 'worker', skills: ['debug'] }, ['../x/SKILL.md']],
-    [{ name: 'gemini', runner: 'agy' }, ['debug']],
     [{ name: 'custom', skills: ['nope'] }, []],
   ]) {
     const resolved = await childSkills.resolveChildSkills(role, extra, sandbox);

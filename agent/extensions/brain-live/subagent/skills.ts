@@ -74,16 +74,11 @@ export function requestedSkills(names: unknown): string[] {
  * paths fail; nothing outside the catalog reaches `--skill`.
  */
 export async function resolveChildSkills(
-	role: Pick<AgentConfig, "name" | "skills" | "runner">,
+	role: Pick<AgentConfig, "name" | "skills">,
 	extraNames: string[] | undefined,
 	cwd: string,
 ): Promise<SkillResolution> {
 	const extras = requestedSkills(extraNames);
-	if (role.runner === "agy") {
-		return extras.length
-			? { ok: false, error: `Agent "${role.name}" runs on agy and does not load Pi skills; omit skills for it.` }
-			: { ok: true };
-	}
 	if (role.skills === undefined && extras.length === 0) return { ok: true };
 	const paths = extras.filter((name) => /[\\/]/.test(name) || name.endsWith(".md"));
 	if (paths.length) return { ok: false, error: `Skills are catalog names, not paths: ${paths.join(", ")}.` };

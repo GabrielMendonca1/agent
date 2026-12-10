@@ -1,8 +1,8 @@
 ---
 name: gemini
-description: "Gemini/agy (if missing: agent deps --install): reads, runs and edits."
-runner: agy
+description: "Gemini via the Google AI Ultra plan (if not logged in: /login google-ai-ultra): reads, runs and edits."
 tools: [read, grep, find, ls, bash, edit, write]
+skills: [debug, tdd]
 brief_required: [objective, context, scope, done_when, stop_if]
 return_format: "Files changed, commands and checks run with results, blockers or deviations from the brief."
 ---

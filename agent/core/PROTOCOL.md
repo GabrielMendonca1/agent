@@ -40,12 +40,14 @@ papel > slot. Não há classificador de dispatch. Sem modelo de apoio, o slot
 em `/models` e sem `model` no frontmatter. Se o apoio estiver sem modelo, a
 sessão principal avisa uma vez por processo e sugere configurá-lo em `/models`.
 
-`gemini` com `runner: agy` não usa slots, tiers ou allowlists do Pi. Sua
-preferência opcional no `agent-models.json` do perfil é `agyModels.gemini`, com
-`{ "model": "antigravity/<família>", "thinking": "<nível solicitado>" }`.
-A referência virtual é só do painel/arquivo. Ao criar o job, ela vira o ID nativo
-(e o esforço mais próximo disponível quando a família tem sufixos). Sem essa
-preferência, vale o frontmatter nativo se definido; senão, Gemini 4 Neon `high`.
+`gemini` é um papel comum do runner Pi, servido só pela assinatura Google AI
+Ultra (provider `google-ai-ultra`, login com `/login google-ai-ultra`). Sem
+entrada em `roleModels.gemini`, vale a allowlist padrão do Agent:
+`google-ai-ultra/gemini-4-neon` `high` (preferência), `gemini-4-carbon` e
+`gemini-4-hydrogen`, também em `high`. A escolha em `/models` grava a lista no
+`agent-models.json`, como nos outros papéis. A API Google paga por uso continua
+bloqueada (`google/`, `google-vertex/`, `google-gemini-cli/`, Gemini via
+gateways); uma chave legada `agyModels` no arquivo é ignorada.
 
 `contextFilesMessage` substitui AGENTS.md gerado por `.agent/rules.md` +
 `.agent/header.md` e ponteiros na tarefa de cada filho. Não duplica as fontes em

@@ -57,19 +57,6 @@ export const DEPENDENCIES = [
 		},
 		manual: ["cua-driver permissions grant   # conceda Acessibilidade e Gravação de Tela ao CuaDriver"],
 	},
-	{
-		name: "agy",
-		bin: "agy",
-		minVersion: "1.5.16",
-		usedBy: "papel gemini (Antigravity CLI)",
-		source: "https://antigravity.google",
-		install: { darwin: [{ kind: "brew", args: ["install", "--cask", "antigravity-cli"] }] },
-		instructions: {
-			linux: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-			win32: "irm https://antigravity.google/cli/install.ps1 | iex",
-		},
-		manual: ["agy   # uma vez, se ainda não fez o login Google (OAuth)"],
-	},
 ];
 
 function isExecutable(path) {
@@ -182,7 +169,7 @@ export function formatStatus({ ctx, results }) {
 		if (r.permissions && !r.permissions.known) lines.push("  permissões: status indisponível (daemon parado?); se preciso: cua-driver permissions grant");
 	}
 	if (ctx.platform === "darwin" && !ctx.brew && results.some((r) => r.state === "missing" && r.dep.install.darwin.some((s) => s.kind === "brew"))) {
-		lines.push("Homebrew não encontrado: instale em https://brew.sh para que `agent deps --install` instale agent-browser e agy.");
+		lines.push("Homebrew não encontrado: instale em https://brew.sh para que `agent deps --install` instale o agent-browser.");
 	}
 	return lines.join("\n");
 }

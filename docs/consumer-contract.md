@@ -40,7 +40,7 @@ O store padrão fica em `%USERPROFILE%\.local\share\agent`, o perfil em `%USERPR
 
 ## Dependências externas no install
 
-Depois de ativar a release, o install e o `agent update` conferem `agent-browser`, `cua-driver` e `agy`. Sem TTY nada é instalado e nada é perguntado, exceto com `AGENT_INSTALL_DEPS=1`, que o app Megamind usa para instalar as dependências junto com a migração/atualização. Se faltar alguma, o stdout ganha uma linha de log, `Agent: dependências externas ausentes (...); veja/instale com: agent deps --install`, sem formato estável. O código de saída continua sendo o da ativação: falha ou ausência de dependência nunca muda esse código. `AGENT_INSTALL_DEPS=0` suprime a verificação. `agent deps` é textual e de diagnóstico, não API.
+Depois de ativar a release, o install e o `agent update` conferem `agent-browser` e `cua-driver`. Sem TTY nada é instalado e nada é perguntado, exceto com `AGENT_INSTALL_DEPS=1`, que o app Megamind usa para instalar as dependências junto com a migração/atualização. Se faltar alguma, o stdout ganha uma linha de log, `Agent: dependências externas ausentes (...); veja/instale com: agent deps --install`, sem formato estável. O código de saída continua sendo o da ativação: falha ou ausência de dependência nunca muda esse código. `AGENT_INSTALL_DEPS=0` suprime a verificação. `agent deps` é textual e de diagnóstico, não API.
 
 ## Node portátil no store
 
