@@ -39,6 +39,7 @@ for /f "tokens=1,*" %%a in ("%*") do set "REST=%%b"
 
 if /i "%~1"=="migrate-from-mark" goto :migrate_from_mark
 if /i "%~1"=="deps" goto :deps
+if /i "%~1"=="checks" goto :checks
 if /i "%~1"=="overlay-update" goto :overlay_update
 if /i "%~1"=="overlay-rollback" goto :overlay_rollback
 if /i "%~1"=="overlay-status" goto :overlay_status
@@ -66,6 +67,10 @@ exit /b
 
 :deps
 "%NODE_BIN%" "%OVERLAY_REPO%\scripts\lib\agent-deps.mjs" %REST%
+exit /b
+
+:checks
+"%NODE_BIN%" "%OVERLAY_REPO%\scripts\agent-checks.mjs" %REST%
 exit /b
 
 :overlay_update
