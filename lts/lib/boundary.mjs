@@ -39,7 +39,7 @@ export function scrubEnv(env, credentials) {
 }
 
 export function writableRoots({ home, project, worktrees, extra = [] }) {
-	const caches = ["Library/Caches", ".cache", ".npm", ".pnpm-store", "Library/pnpm", ".bun/install/cache", ".cargo/registry", ".cargo/git"].map((p) => join(home, p));
+	const caches = ["Library/Caches", ".cache", ".npm", ".pnpm-store", "Library/pnpm", ".bun/install/cache", ".cargo/registry", ".cargo/git", "go/pkg"].map((p) => join(home, p));
 	return [...new Set([...project, worktrees, "/private/tmp", "/private/var/folders", "/dev", ...caches, ...extra].map(canonical))];
 }
 
