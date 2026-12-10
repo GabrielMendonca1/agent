@@ -1,4 +1,4 @@
-# Overlay do Agent — Pi oficial v1.5.2 clássico
+# Overlay do Agent — Pi oficial v1.9.0 clássico
 
 O entrypoint é o main oficial do Pi, com patches pequenos na ordem do manifesto:
 
@@ -14,8 +14,24 @@ O entrypoint é o main oficial do Pi, com patches pequenos na ordem do manifesto
 10. `cc-hidden-tool-names` — no OAuth Anthropic, `Bash`/`Read` de uma tool escondida pelo codemode `only` voltam em minúsculas.
 11. `auth-guidance-short` — avisos de falta de login, modelo ou chave indicam `agent auth login <provider>` no shell ou `/login` na sessão interativa, sem "See:" e sem os caminhos de `docs/providers.md` e `docs/models.md`; o diálogo de `/login` do Amazon Bedrock também não mostra mais o caminho de `docs/providers.md`.
 12. `mcp-structured-content` — em chamada direta de tool MCP, resultado com blocos de conteúdo e `structuredContent` ganha o bloco `structuredContent: <JSON compacto>` para o modelo, salvo quando um bloco de texto já é esse JSON; codemode recebe o `CallToolResult` como antes.
+13. `chat-model-visibility` — o seletor `/model`, o autocomplete de `/model` e a busca exata do chat escondem provedores Google e variantes Gemini; catálogo e credenciais ficam intactos. O provider `google-ai-ultra` (`/login google-ai-ultra`, plano Google AI Ultra) é a exceção e continua visível.
 
-Total: 12 patches, além das extensões do Agent.
+Total: 13 patches, além das extensões do Agent.
+
+## Port 1.9.0
+
+Base `1a6ac0bd5f435e21e35f1f9314ac24765664820d`. Os 13 patches seguem. Conflitos resolvidos:
+
+- `pi-black`: o teste upstream de threads para qualquer provider em `api.anthropic.com` (#11987) ficou ao lado do teste OAuth do patch; `CLAUDE_CODE_VERSION` continua 2.1.322, igual ao upstream.
+- `garime-frame`, `pi-account-env`, `transcript-feedback`, `auth-guidance-short`: só imports. `HangingIndent` e `CompactionSummaryMessageComponent` passaram a devolver `readonly string[]` em `render()` (quebra da 1.6.0); nenhum patch altera a saída de `render()` no lugar.
+- `codemode-typed-results`: só `docs/codemode.md`.
+- `codemode-background`: o corpo de `executeCodemode` continua dentro de `run`, agora com `createDiscoveryGlobals(callable, options)` e o `sessionId` em `createModelGlobals`, como no upstream; `index.ts` mantém a seção `codemode` do system prompt (1.9.0) junto dos jobs.
+- `mcp-structured-content`: a conversão do upstream foi para `toMcpModelContent` (`@earendil-works/pi-mcp`); o patch só acrescenta `structuredContentBlock` antes do limite de saída.
+- `chat-model-visibility`: o autocomplete de `/model` foi reescrito no upstream (rótulo e rank, #12926); o filtro entra em `models.filter(isChatModelVisible)`. A 1.9.0 traz o provider `google-ai-ultra` (#12614, API `google-interactions`, registrado pelo `ModelRuntime` do coding-agent com o cliente OAuth do Pi, fora de `builtinProviders()`); `isChatModelVisible` o deixa visível.
+
+`tool-search.test.ts` saiu do upstream (o ranker foi para `@earendil-works/pi-codemode`); em `tool-load-append` ele foi trocado por `test/suite/agent-session-tool-orchestration.test.ts`, que cobre `tool_search` inativo até ser nomeado.
+
+Snapshot `overlay/model-data/1.9.0`: 44 JSON de provedores + `.manifest.json`, inclusive `google-ai-ultra.json`. O snapshot 1.5.2 saiu: só o fixado é versionado.
 
 ## Port 1.5.2
 
@@ -94,7 +110,7 @@ O bullet `⏺` e o cabeçalho `✻ Thinking…` continuam sendo texto da extens�
 
 ### Retomar uma sessão — `/resume` e `--session`
 
-São os comandos oficiais do Pi 1.5.2, com sessões JSONL oficiais. Não há dispatcher durável, `PI_DURABLE_HOST`, `durableSessions` nem resolução customizada de sessões SQLite.
+São os comandos oficiais do Pi 1.9.0, com sessões JSONL oficiais. Não há dispatcher durável, `PI_DURABLE_HOST`, `durableSessions` nem resolução customizada de sessões SQLite.
 
 ### Taxa de quadros — `PI_TUI_HZ`
 
@@ -152,15 +168,15 @@ O terceiro é `packages/codemode`. O launcher do Agent roda o CLI clássico (`di
 
 `npm -w packages/ai run hydrate-model-data` busca o catálogo ao vivo (models.dev, openrouter, nvidia, vercel). Como esse catálogo muda sob uma tag congelada — provedores renomeados, ids de modelo trocados —, uma release que construía ontem passa a falhar hoje na hidratação ou nos testes upstream fixados naquela tag. O install deixa de ser reproduzível justamente quando um parceiro tenta instalar de uma máquina limpa.
 
-`overlay/model-data/<officialVersion>/` versiona um dataset já hidratado e aprovado no gate completo (43 JSON de provedores + `.manifest.json` no Pi 1.5.2). `manifest.json:modelData` declara `officialVersion`, `path` e o `manifestSha256` do `.manifest.json` — que por sua vez fixa o sha256 de cada arquivo de provedor, então um único checksum no manifesto trava todos os bytes do snapshot.
+`overlay/model-data/<officialVersion>/` versiona um dataset já hidratado e aprovado no gate completo (44 JSON de provedores + `.manifest.json` no Pi 1.9.0). `manifest.json:modelData` declara `officialVersion`, `path` e o `manifestSha256` do `.manifest.json` — que por sua vez fixa o sha256 de cada arquivo de provedor, então um único checksum no manifesto trava todos os bytes do snapshot.
 
-Depois de `npm ci --ignore-scripts`, quando existe entrada para a versão oficial resolvida e `--hydrate` não foi passado, o updater verifica os checksums, copia o snapshot para `packages/ai/src/providers/data/` e roda `npm -w packages/ai run check:model-data` (validação upstream: schemaVersion 6 no Pi 1.5.2 (manifest v2), structureHash contra `src/models.generated.ts` e sha256 por arquivo). O build usa então `npm run build:offline`, porque o `build` padrão regenera o catálogo pela rede e sobrescreveria tanto o snapshot quanto os shards de provedor fixados pela tag. Sem entrada correspondente, ou com `--hydrate`, o caminho continua sendo hidratação ao vivo + `npm run build`.
+Depois de `npm ci --ignore-scripts`, quando existe entrada para a versão oficial resolvida e `--hydrate` não foi passado, o updater verifica os checksums, copia o snapshot para `packages/ai/src/providers/data/` e roda `npm -w packages/ai run check:model-data` (validação upstream: schemaVersion 6 no Pi 1.9.0 (manifest v2), structureHash contra `src/models.generated.ts` e sha256 por arquivo). O build usa então `npm run build:offline`, porque o `build` padrão regenera o catálogo pela rede e sobrescreveria tanto o snapshot quanto os shards de provedor fixados pela tag. Sem entrada correspondente, ou com `--hydrate`, o caminho continua sendo hidratação ao vivo + `npm run build`.
 
 Para renovar o snapshot, use `--vendor-model-data` (só válido com `--check --hydrate`): depois de o gate passar, o updater copia o dataset recém-hidratado — os mesmos arquivos, inclusive o dotfile `.manifest.json` — para `overlay/model-data/<version>/` e cria ou substitui a entrada em `modelData` com o `manifestSha256` correto.
 
 ```sh
-node scripts/agent-update.mjs --check --hydrate --ref v1.5.2 --vendor-model-data
-node scripts/agent-update.mjs --check --ref v1.5.2   # agora offline, contra o snapshot
+node scripts/agent-update.mjs --check --hydrate --ref v1.9.0 --vendor-model-data
+node scripts/agent-update.mjs --check --ref v1.9.0   # agora offline, contra o snapshot
 ```
 
 Como o passo grava `overlay/manifest.json`, o fingerprint impresso naquele check é o de antes da gravação; o check offline seguinte é quem valida o snapshot já declarado. O caminho manual equivalente (copiar `…/releases/<releaseId>/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/providers/data/` e recalcular o sha à mão) continua possível, mas não é mais necessário.
@@ -282,16 +298,16 @@ No checkout:
 node scripts/agent-update.mjs --check
 node scripts/agent-update.mjs --check --ref vX.Y.Z
 
-# Só o snapshot fixado (1.5.2) é versionado; outro ref hidrata o catálogo ao vivo
+# Só o snapshot fixado (1.9.0) é versionado; outro ref hidrata o catálogo ao vivo
 # (--vendor-model-data grava o snapshot no checkout)
 # Ignorar o snapshot versionado e hidratar o catálogo ao vivo
 node scripts/agent-update.mjs --check --ref vX.Y.Z --hydrate
 
 # Hidratar e vendorar o snapshot novo no checkout
-node scripts/agent-update.mjs --check --hydrate --ref v1.5.2 --vendor-model-data
+node scripts/agent-update.mjs --check --hydrate --ref v1.9.0 --vendor-model-data
 
 # Camadas opcionais
-node scripts/agent-update.mjs --check --ref v1.5.2 --with <camada>
+node scripts/agent-update.mjs --check --ref v1.9.0 --with <camada>
 
 # Construir, instalar e ativar
 node scripts/agent-update.mjs

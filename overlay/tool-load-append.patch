@@ -1,8 +1,8 @@
 diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-agent/src/core/agent-session.ts
-index f76247d5647a6ab17923425ebb0cee5b4ca6495b..f836170d3edda64e93deba73c8004c09b3eefe37 100644
+index 97ea8342d1c139dad3797d9b3ffc520ec8f79e01..0b801ebc2c3f5ccc1141e5b4d5d34fbc87c2ee21 100644
 --- a/packages/coding-agent/src/core/agent-session.ts
 +++ b/packages/coding-agent/src/core/agent-session.ts
-@@ -1597,7 +1597,7 @@ export class AgentSession {
+@@ -1624,7 +1624,7 @@ export class AgentSession {
  	/**
  	 * Set active tools by name.
  	 * Only tools in the registry can be enabled. Unknown and hidden tool names are ignored.
@@ -11,8 +11,8 @@ index f76247d5647a6ab17923425ebb0cee5b4ca6495b..f836170d3edda64e93deba73c8004c09
  	 * Changes take effect on the next agent turn.
  	 */
  	setActiveToolsByName(toolNames: string[]): void {
-@@ -1609,10 +1609,28 @@ export class AgentSession {
- 		if (previous.some((name) => !active.has(name))) this._pendingToolNames.clear();
+@@ -1640,10 +1640,28 @@ export class AgentSession {
+ 		}
  	}
  
 -	private _setActiveTools(toolNames: string[]): void {
@@ -42,7 +42,7 @@ index f76247d5647a6ab17923425ebb0cee5b4ca6495b..f836170d3edda64e93deba73c8004c09
  	}
  
  	/**
-@@ -1839,16 +1857,6 @@ export class AgentSession {
+@@ -1870,16 +1888,6 @@ export class AgentSession {
  		return sections ? { role: "system", content: "", sections, timestamp: Date.now() } : undefined;
  	}
  
@@ -59,7 +59,7 @@ index f76247d5647a6ab17923425ebb0cee5b4ca6495b..f836170d3edda64e93deba73c8004c09
  	/**
  	 * Remove the declarations that `prepareLoadout` hooks hide from every request. The whole
  	 * transcript is filtered with the current set, so the projected declarations stay consistent
-@@ -1874,20 +1882,31 @@ export class AgentSession {
+@@ -1905,20 +1913,31 @@ export class AgentSession {
  		};
  	}
  
@@ -95,16 +95,16 @@ index f76247d5647a6ab17923425ebb0cee5b4ca6495b..f836170d3edda64e93deba73c8004c09
  		};
  	}
  
-@@ -1927,7 +1946,7 @@ export class AgentSession {
- 		// activated when they register. Excluded tools never register, so they are not kept pending.
- 		this._pendingToolNames = new Set(names.filter((name) => this._isAllowedTool(name)));
+@@ -1965,7 +1984,7 @@ export class AgentSession {
+ 			),
+ 		);
  		// Ignores names that are not registered.
 -		this._setActiveTools(names);
 +		this._setActiveTools(names, true);
  	}
  
  	// =========================================================================
-@@ -3744,7 +3763,7 @@ export class AgentSession {
+@@ -3813,7 +3832,7 @@ export class AgentSession {
  		// Pending tools that are registered now become active.
  		nextActiveToolNames.push(...this._pendingToolNames);
  
@@ -114,10 +114,10 @@ index f76247d5647a6ab17923425ebb0cee5b4ca6495b..f836170d3edda64e93deba73c8004c09
  
  	/** Whether activating the tool declares it to the model. */
 diff --git a/packages/coding-agent/src/modes/interactive/run-feedback.ts b/packages/coding-agent/src/modes/interactive/run-feedback.ts
-index 89486313a52612e02c15ffa9a6f7991751277ce7..443cfb6289aab3c1ad5d02ac20f9bf75a6173160 100644
+index 179847c2792b6288e6c27fdf7a4f6a961d1db819..062986b6f6d08af62f3bbbcfef679bb2a0fb402b 100644
 --- a/packages/coding-agent/src/modes/interactive/run-feedback.ts
 +++ b/packages/coding-agent/src/modes/interactive/run-feedback.ts
-@@ -589,7 +589,8 @@ export class RunFeedback {
+@@ -642,7 +642,8 @@ export class RunFeedback {
  			const max = rawMax?.trim() ? Number(rawMax) : 3;
  			const maxNotices = Number.isSafeInteger(max) && max >= 0 ? Math.min(max, 10) : 3;
  			if (
@@ -141,7 +141,7 @@ index b8ea046374583f4e43e04b72a7ccc3adb05787f8..5e3dc348613ec6b41a094ccae3b011a0
  	});
  });
 diff --git a/packages/coding-agent/test/system-prompt-updates.test.ts b/packages/coding-agent/test/system-prompt-updates.test.ts
-index bbe5fb9f0b12cc1cf38c4f1a3a51fce6aef3b8d5..52c2497f1c0ce8c66e79f2bf53db1d9c28e56c48 100644
+index 1cc9c8d1de42d6cf4d2252a7e45800f0c95ca14f..c2f06f59bfa03179f0bd4c4925449c6fe66122f7 100644
 --- a/packages/coding-agent/test/system-prompt-updates.test.ts
 +++ b/packages/coding-agent/test/system-prompt-updates.test.ts
 @@ -147,9 +147,8 @@ describe("system prompt updates", () => {

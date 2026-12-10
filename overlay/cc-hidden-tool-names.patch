@@ -1,8 +1,8 @@
 diff --git a/packages/ai/src/api/anthropic-messages.ts b/packages/ai/src/api/anthropic-messages.ts
-index a5e0c101e4bdc559de0eff0ccb6e78a11933e1e7..55b7f077688b1219ea859e7cd364a9ce297d7abc 100644
+index 012abff7adc280402c22d834bccec410833bf802..618468405a9196ba136c09647bf43c5eb657401b 100644
 --- a/packages/ai/src/api/anthropic-messages.ts
 +++ b/packages/ai/src/api/anthropic-messages.ts
-@@ -133,12 +133,14 @@ const ccToolLookup = new Map(claudeCodeTools.map((t) => [t.toLowerCase(), t]));
+@@ -134,12 +134,14 @@ const ccToolLookup = new Map(claudeCodeTools.map((t) => [t.toLowerCase(), t]));
  
  // Convert tool name to CC canonical casing if it matches (case-insensitive)
  const toClaudeCodeName = (name: string) => ccToolLookup.get(name.toLowerCase()) ?? name;

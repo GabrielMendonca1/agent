@@ -1,5 +1,5 @@
 diff --git a/packages/coding-agent/src/cli/args.ts b/packages/coding-agent/src/cli/args.ts
-index 8de8441c43185db446cdb1290c1d4f0f9a1f5cb0..ac9358c2935d79cc4e02fb270ebfe1d7978c34a0 100644
+index a06f72fe5c774a9cc14e6031fa1abbf7e52a812c..b523d5b2364a084b5f423beb6d5734f9fac3a7d5 100644
 --- a/packages/coding-agent/src/cli/args.ts
 +++ b/packages/coding-agent/src/cli/args.ts
 @@ -21,6 +21,8 @@ export interface Args {
@@ -11,7 +11,7 @@ index 8de8441c43185db446cdb1290c1d4f0f9a1f5cb0..ac9358c2935d79cc4e02fb270ebfe1d7
  	mode?: Mode;
  	name?: string;
  	noSession?: boolean;
-@@ -93,6 +95,8 @@ export function parseArgs(args: string[]): Args {
+@@ -137,6 +139,8 @@ export function parseArgs(args: string[]): Args {
  			result.help = true;
  		} else if (arg === "--version" || arg === "-v") {
  			result.version = true;
@@ -484,7 +484,7 @@ index 0000000000000000000000000000000000000000..36298a08815cfdaabd281bffe2623b2a
 +	}
 +}
 diff --git a/packages/coding-agent/src/core/auth-storage.ts b/packages/coding-agent/src/core/auth-storage.ts
-index de4e57244bb167510898114f5cf1eb3c3cbb1027..706f8689c5480afcb53badedd776af8d97ae7d2c 100644
+index 32bbe4a4c835109da8337c2bf358d7205d2d084e..fef897d8ff433be775bda55dbf78ad998c0557a5 100644
 --- a/packages/coding-agent/src/core/auth-storage.ts
 +++ b/packages/coding-agent/src/core/auth-storage.ts
 @@ -12,6 +12,7 @@ import { getAgentDir } from "../config.ts";
@@ -492,7 +492,7 @@ index de4e57244bb167510898114f5cf1eb3c3cbb1027..706f8689c5480afcb53badedd776af8d
  import { getFileRevision, normalizePath } from "../utils/paths.ts";
  import { stripBom } from "../utils/text.ts";
 +import { AccountCredentials, AccountSelectionError, accountEnvName, selectedAccount } from "./account-selection.ts";
- import { isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.ts";
+ import { clearConfigValueCacheEntry, isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.ts";
  
  type AuthStorageData = Record<string, Credential>;
 @@ -205,9 +206,11 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
@@ -600,7 +600,7 @@ index de4e57244bb167510898114f5cf1eb3c3cbb1027..706f8689c5480afcb53badedd776af8d
  	): Promise<Credential | undefined> {
  		let latestData = this.readState.data;
  		let revision: string | undefined;
-@@ -473,6 +518,12 @@ export class AuthStorage implements CredentialStore {
+@@ -478,6 +523,12 @@ export class AuthStorage implements CredentialStore {
  	}
  
  	async delete(provider: string, options?: AuthOperationOptions): Promise<void> {
@@ -613,7 +613,7 @@ index de4e57244bb167510898114f5cf1eb3c3cbb1027..706f8689c5480afcb53badedd776af8d
  		let latestData = this.readState.data;
  		await this.storage.withLockAsync(async (content) => {
  			const currentData = this.parseStorageData(content);
-@@ -487,7 +538,13 @@ export class AuthStorage implements CredentialStore {
+@@ -492,7 +543,13 @@ export class AuthStorage implements CredentialStore {
  	async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
  		const entries = Object.entries(await this.readLatestData(options));
  		options?.signal?.throwIfAborted();
@@ -629,7 +629,7 @@ index de4e57244bb167510898114f5cf1eb3c3cbb1027..706f8689c5480afcb53badedd776af8d
  }
  
 diff --git a/packages/coding-agent/src/core/model-runtime.ts b/packages/coding-agent/src/core/model-runtime.ts
-index ff5f42b3984a289c665855fe3ec676265bc8c4b9..4a143c629b5f73341b92915bf7ca07b23f6e4d70 100644
+index 08d6474f72f1ba56061f56f41aec137dc3977720..1d22e72086407bcb81365a0e1a9c37f6aa99f14a 100644
 --- a/packages/coding-agent/src/core/model-runtime.ts
 +++ b/packages/coding-agent/src/core/model-runtime.ts
 @@ -69,6 +69,7 @@ import {
@@ -638,9 +638,9 @@ index ff5f42b3984a289c665855fe3ec676265bc8c4b9..4a143c629b5f73341b92915bf7ca07b2
  import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 +import { AccountSelectionError, accountEnvName, loginsInProgress, selectedAccount } from "./account-selection.ts";
  import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
+ import { PI_GOOGLE_AI_ULTRA_CLIENT } from "./client-identity.ts";
  import { ModelConfig } from "./model-config.ts";
- import { FileModelsStore, InMemoryCodingAgentModelsStore } from "./models-store.ts";
-@@ -867,10 +868,23 @@ export class ModelRuntime implements Models {
+@@ -876,10 +877,23 @@ export class ModelRuntime implements Models {
  		options?: LoginOptions,
  	): Promise<Credential> {
  		const signal = operationSignal(interaction.signal);
@@ -668,7 +668,7 @@ index ff5f42b3984a289c665855fe3ec676265bc8c4b9..4a143c629b5f73341b92915bf7ca07b2
  	}
  
 diff --git a/packages/coding-agent/src/core/resource-loader.ts b/packages/coding-agent/src/core/resource-loader.ts
-index bb0740e49675be6a28a537fc1d8ae92d06fbb924..b8a528c7a063bb2d43c995fd9cd872fbf7861209 100644
+index 632ceeee11404b66c4b276ffefeac6de8b889daf..6fdf2c2f74b73c1a5792087acbe7361be9bfb341 100644
 --- a/packages/coding-agent/src/core/resource-loader.ts
 +++ b/packages/coding-agent/src/core/resource-loader.ts
 @@ -4,6 +4,7 @@ import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from
@@ -679,7 +679,7 @@ index bb0740e49675be6a28a537fc1d8ae92d06fbb924..b8a528c7a063bb2d43c995fd9cd872fb
  import type { ResourceDiagnostic } from "./diagnostics.ts";
  
  export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
-@@ -626,6 +627,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+@@ -634,6 +635,7 @@ export class DefaultResourceLoader implements ResourceLoader {
  			}
  		}
  		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
@@ -688,10 +688,10 @@ index bb0740e49675be6a28a537fc1d8ae92d06fbb924..b8a528c7a063bb2d43c995fd9cd872fb
  
  		const skillPaths = this.noSkills
 diff --git a/packages/coding-agent/src/main.ts b/packages/coding-agent/src/main.ts
-index 0fae552814b1a9723e5281a37bac0ed8541a1936..1484b3e5891742b6a8509554d53e273c3dad9d12 100644
+index dbd72f52bf1341e02da397a12a9948f28f211cb0..ec732e98a88138114a18ffffcd8a950baa34f18c 100644
 --- a/packages/coding-agent/src/main.ts
 +++ b/packages/coding-agent/src/main.ts
-@@ -37,6 +37,7 @@ import { createProjectTrustContext } from "./cli/project-trust.ts";
+@@ -38,6 +38,7 @@ import { createProjectTrustContext } from "./cli/project-trust.ts";
  import { selectSession } from "./cli/session-picker.ts";
  import { shouldRunFirstTimeSetup, showFirstTimeSetup, showStartupSelector } from "./cli/startup-ui.ts";
  import { APP_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir, getPackageDir, VERSION } from "./config.ts";
@@ -699,7 +699,7 @@ index 0fae552814b1a9723e5281a37bac0ed8541a1936..1484b3e5891742b6a8509554d53e273c
  import { type CreateAgentSessionRuntimeFactory, createAgentSessionRuntime } from "./core/agent-session-runtime.ts";
  import {
  	type AgentSessionRuntimeDiagnostic,
-@@ -685,6 +686,11 @@ export async function main(args: string[], options?: MainOptions) {
+@@ -692,6 +693,11 @@ export async function main(cliArgs: string[], options?: MainOptions) {
  		process.exit(0);
  	}
  

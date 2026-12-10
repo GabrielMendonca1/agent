@@ -3,13 +3,13 @@
 	"name": "agent",
 	"officialRepository": "https://github.com/earendil-works/pi.git",
 	"officialPackage": "@earendil-works/pi-coding-agent",
-	"overlayBase": "b4afdddf44e059c67ccf5097e5317d913521b470",
-	"overlayRef": "v1.5.2",
+	"overlayBase": "1a6ac0bd5f435e21e35f1f9314ac24765664820d",
+	"overlayRef": "v1.9.0",
 	"patches": [
 		{
 			"name": "pi-black",
 			"path": "overlay/pi-black.patch",
-			"sha256": "1fad30d74e9b7ec61c7abf19d0c4925bf21d6eea66eb33ffbddd81575c6f5fdf",
+			"sha256": "0b29f1984eb68fdf5e8e4cf953f580c3792c19391a075747edadc46a466c8695",
 			"tests": [
 				"packages/ai/test/anthropic-claude-code.test.ts",
 				"packages/ai/test/anthropic-auth-token.test.ts",
@@ -20,7 +20,7 @@
 		{
 			"name": "garime-frame",
 			"path": "overlay/garime-frame.patch",
-			"sha256": "6a9143bc869a8b764be4c781250a59107325f514eda2143e7fd3a45947720bb4",
+			"sha256": "685fe2e6b239ab51bc58852af3010b159968ceef084791a88b4298de6d42fa33",
 			"tests": [
 				"packages/coding-agent/test/garime-frame.test.ts",
 				"packages/coding-agent/test/interactive-tui.test.ts"
@@ -30,7 +30,7 @@
 			"name": "pi-account-env",
 			"path": "overlay/pi-account-env.patch",
 			"description": "PI_ACCOUNT_<PROVIDER>=<nome> resolve a credencial pela conta do bucket accounts.json (contas por projeto no ARCA); estrito, refresh sob proper-lockfile; `pi --arca-capabilities` declara suporte.",
-			"sha256": "02e9ff0586b8da50a137550d5ba076092cbdbb964a420a11dca8d40c347c422b",
+			"sha256": "517e805b240cb9f371e8c35272feebbfa5b070ae9a8deede5af662d578c12cab",
 			"tests": [
 				"packages/coding-agent/test/account-selection.test.ts",
 				"packages/coding-agent/test/auth-storage.test.ts"
@@ -39,7 +39,7 @@
 		{
 			"name": "transcript-feedback",
 			"path": "overlay/transcript-feedback.patch",
-			"sha256": "deb4551246e3736349cc1d0431fdaedabc2794f7669360d670832238649f1c72",
+			"sha256": "b41253c52c460f50d3c530c959aaba5028c8c3fc945ecd317d61ed65490f5386",
 			"description": "Transcript rendering, masking and local recap only. No auxiliary inference for recaps or notices.",
 			"tests": [
 				"packages/coding-agent/test/run-feedback.test.ts",
@@ -50,7 +50,7 @@
 			"name": "stream-markdown",
 			"path": "overlay/stream-markdown.patch",
 			"description": "Agrupamento de message_update por quadro no host clássico e PI_TUI_HZ (30..240, default 60), com teto adaptativo. Cache de Markdown e reuso de componentes são upstream Pi 1.5.0.",
-			"sha256": "7b15e319db53f976f06b81666409b34bce6075ab97989585bd136b651ffb43c9",
+			"sha256": "c8b7fbde7a23c6214aee1f6bb0f4263be13264274986462be49b851318043f07",
 			"tests": [
 				"packages/coding-agent/test/stream-markdown.test.ts",
 				"packages/coding-agent/test/garime-frame.test.ts",
@@ -61,7 +61,7 @@
 			"name": "agent-skill-curation",
 			"path": "overlay/agent-skill-curation.patch",
 			"description": "PI_AUTOMATIC_SKILLS opt-in: curadoria do anúncio no formatter compartilhado; catálogo e arquivos intactos.",
-			"sha256": "2f0b6f017947f4b72c80353e89041707b240a990b949ecdaecb7e917c6ac1ab9",
+			"sha256": "c050dbf18c6f71cb6e0a1268e5ae5bf1241f2a1f27686a5cfe7edfe51d68d186",
 			"tests": [
 				"packages/coding-agent/test/skill-curation.test.ts",
 				"packages/coding-agent/test/skills.test.ts"
@@ -71,7 +71,7 @@
 			"name": "codemode-typed-results",
 			"path": "overlay/codemode-typed-results.patch",
 			"description": "Structured read/grep/find results in scripts; direct display text unchanged.",
-			"sha256": "9e42b798e884b014994b309897cb493630e0e31b71b288de767cca4c1343ec28",
+			"sha256": "689bb3aaffe8646ee5fe6d303bab12d9bddfb0684b0999146a9b4702bee232e0",
 			"tests": [
 				"packages/coding-agent/test/codemode-typed-results.test.ts",
 				"packages/coding-agent/test/tools.test.ts",
@@ -82,7 +82,7 @@
 			"name": "codemode-background",
 			"path": "overlay/codemode-background.patch",
 			"description": "Background codemode runs after a five-minute wait, partial output, completion events and cancellation.",
-			"sha256": "2036e77e3d68a1bdfd4b2cb60713c894fe4ba800fb0a17fff6428d132f08e8dd",
+			"sha256": "19a8d9e5f30307867595e522859c7b9cdd4746ced9404cb38352e79f875315e1",
 			"tests": [
 				"packages/coding-agent/test/codemode-background.test.ts",
 				"packages/coding-agent/test/codemode-worker-admission.test.ts",
@@ -97,18 +97,18 @@
 			"description": "Mid-session tool additions preserve the initial prompt and append guidelines through structured system updates.",
 			"tests": [
 				"packages/coding-agent/test/tool-load-append.test.ts",
-				"packages/coding-agent/test/tool-search.test.ts",
+				"packages/coding-agent/test/suite/agent-session-tool-orchestration.test.ts",
 				"packages/coding-agent/test/suite/agent-session-codemode.test.ts",
 				"packages/coding-agent/test/suite/agent-session-prompt.test.ts",
 				"packages/coding-agent/test/suite/agent-session-mcp.test.ts"
 			],
-			"sha256": "8924e721860c5a93da1fcd6d10376d0828afd34df093c839a2465bf9daed6025"
+			"sha256": "24bc76f9e60bfa528679d8d9ddaa8ae3fde6ee56790d8adc516fc9691fd57ccf"
 		},
 		{
 			"name": "cc-hidden-tool-names",
 			"path": "overlay/cc-hidden-tool-names.patch",
 			"description": "Lane OAuth Anthropic: o modelo chama tools pelo nome do Claude Code (Bash, Read). Quando a tool está escondida do request (codemode only), o nome volta em minúsculas em vez de dar 'Tool Bash not found'.",
-			"sha256": "4231f440e824880f4b0897eb7c8be5427574a2128c96b3a51c65af8953040268",
+			"sha256": "4d8718c5cfe70bc29d54a53aba4b8453c1883b5993f2d2b838ffa8a383c4a31e",
 			"tests": [
 				"packages/ai/test/cc-hidden-tool-names.test.ts",
 				"packages/ai/test/anthropic-claude-code.test.ts"
@@ -118,7 +118,7 @@
 			"name": "auth-guidance-short",
 			"path": "overlay/auth-guidance-short.patch",
 			"description": "Mensagens de falta de login/modelo/chave indicam agent auth login <provider> no shell e /login na sessão interativa, sem caminhos absolutos de documentação; o diálogo de /login do Amazon Bedrock também omite esse caminho.",
-			"sha256": "5cbbe3dfdbeccd951a85630b98d5a174100a102b74753ea052512e9cdb92b33c",
+			"sha256": "9587ab0a14205cef65a5b16f0769132622b45a677f1c9ad50b4a5bc62c2fdbbf",
 			"tests": [
 				"packages/coding-agent/test/auth-guidance-short.test.ts",
 				"packages/coding-agent/test/rpc-prompt-response-semantics.test.ts"
@@ -128,7 +128,7 @@
 			"name": "mcp-structured-content",
 			"path": "overlay/mcp-structured-content.patch",
 			"description": "Chamada direta de tool MCP: quando o resultado tem blocos de conteúdo e structuredContent, e nenhum bloco de texto já é esse JSON, o modelo recebe também `structuredContent: <JSON compacto>`. Codemode inalterado.",
-			"sha256": "8616b2a2f38ccd0d92d3184db41561424ae5b4b335c14038765b82bcaad17619",
+			"sha256": "2e8c58321c2d90c872d8113b9a60e0599a4553bf9a14effe54bdf0c503b3869b",
 			"tests": [
 				"packages/coding-agent/test/mcp-extension.test.ts",
 				"packages/coding-agent/test/suite/agent-session-mcp.test.ts"
@@ -137,8 +137,8 @@
 		{
 			"name": "chat-model-visibility",
 			"path": "overlay/chat-model-visibility.patch",
-			"description": "Oculta provedores Google e variantes Gemini no seletor /model e na busca exata do chat, sem alterar catálogo ou credenciais.",
-			"sha256": "08b2d1d862ca755763726e249f794542865716094e01a1379b64d260dc050ca9",
+			"description": "Oculta provedores Google e variantes Gemini no seletor /model e na busca exata do chat, sem alterar catálogo ou credenciais. Exceção: o provider google-ai-ultra (login do plano Google AI Ultra) continua visível.",
+			"sha256": "838ebaef83cebbf4d0593b8f791de56e46d1e6e6f1446d1c3550d28efe8c63b5",
 			"tests": [
 				"packages/coding-agent/test/model-selector.test.ts",
 				"packages/coding-agent/test/suite/regressions/7443-model-command-cached-match.test.ts"
@@ -147,9 +147,9 @@
 	],
 	"modelData": [
 		{
-			"officialVersion": "1.5.2",
-			"path": "overlay/model-data/1.5.2",
-			"manifestSha256": "aa8ae1795ec75bcb34b61d9d835d272ebe03f956a4ba206d1106dcb26a0f7fc1"
+			"officialVersion": "1.9.0",
+			"path": "overlay/model-data/1.9.0",
+			"manifestSha256": "7c21021793e9fa3d1c6a6519caa6689d7b877f22be7c046f0002e0f533f7715a"
 		}
 	],
 	"releaseOverlays": [

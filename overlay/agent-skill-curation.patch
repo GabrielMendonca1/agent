@@ -1,9 +1,9 @@
 diff --git a/packages/coding-agent/src/core/skills.ts b/packages/coding-agent/src/core/skills.ts
-index 48df4536b9a62642855fdeed2ab44a6202968a96..7dbd8e056e90387da69ae109dad323f40d0d1db1 100644
+index 0c949db4a7e4f64bd16ff80d0a5e3fdd7734e7bb..247828729d93a4e5c4e4e53ac7ec54cb1c5ad57c 100644
 --- a/packages/coding-agent/src/core/skills.ts
 +++ b/packages/coding-agent/src/core/skills.ts
-@@ -344,6 +344,30 @@ function loadSkillFromFile(
- 	};
+@@ -350,6 +350,30 @@ function copyString(value: string): string {
+ 	return ` ${value}`.slice(1);
  }
  
 +/**
@@ -33,7 +33,7 @@ index 48df4536b9a62642855fdeed2ab44a6202968a96..7dbd8e056e90387da69ae109dad323f4
  /**
   * Format skills for inclusion in a system prompt.
   * Uses XML format per Agent Skills standard.
-@@ -356,7 +380,18 @@ function loadSkillFromFile(
+@@ -362,7 +386,18 @@ function copyString(value: string): string {
   * is reachable only through another tool.
   */
  export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "bash" | "indirect" = "read"): string {
