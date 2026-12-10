@@ -58,15 +58,15 @@ function canSymlinkDirs() {
 }
 
 try {
-	test("o repo leva as duas árvores de extensão, os temas e os papéis", () => {
+	test("o repo leva as duas árvores de extensão e os temas", () => {
 		const files = agentSetupFiles(repo);
 		for (const file of [
-			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${BRAIN_LIVE_TREE}/subagent/index.ts`,
-			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${BRAIN_LIVE_TREE}/lib/paths.ts`,
+			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${BRAIN_LIVE_TREE}/cache-keeper.ts`,
+			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${AGENT_TREE}/prompt.ts`,
+			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${AGENT_TREE}/lib/harness-prompt.md`,
 			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${AGENT_TREE}/accounts.ts`,
 			`${AGENT_DIR}/${EXTENSIONS_SUBDIR}/${AGENT_TREE}/tui/index.ts`,
 			`${AGENT_DIR}/${THEMES_SUBDIR}/grayscale-baimin-claude-cc-agent.json`,
-			`${AGENT_DIR}/${AGENTS_SUBDIR}/worker.md`,
 		]) {
 			assert.ok(files.includes(file), `falta no bundle: ${file}`);
 		}
@@ -75,21 +75,11 @@ try {
 		assert.ok(files.includes("agent/core/client.mjs"), "cliente do piloto viaja com suas extensões");
 	});
 
-	test("o vault-runtime vendorizado degrada quieto sem ~/Sistema/Pi", () => {
-		const file = join(repo, AGENT_DIR, EXTENSIONS_SUBDIR, BRAIN_LIVE_TREE, "vault-runtime.ts");
-		const source = readFileSync(file, "utf8");
-		assert.ok(source.includes("if (!existsSync(root)) return { skills: 0, errors: [] };"));
-		assert.ok(source.includes('if (!existsSync(PI_VAULT_DIR)) return;'));
-	});
-
 	test("as libs usadas nas duas árvores estão na cópia", () => {
 		const files = new Set(agentSetupFiles(repo));
 		// As duas árvores viajam juntas; o normalizador de brain-live também atende à TUI.
 		for (const kept of [
-			`${BRAIN_LIVE_TREE}/lib/tiers.ts`,
 			`${BRAIN_LIVE_TREE}/lib/compaction-epoch.ts`,
-			`${BRAIN_LIVE_TREE}/lib/paths.ts`,
-			`${BRAIN_LIVE_TREE}/lib/durable-sessions.ts`,
 			`${BRAIN_LIVE_TREE}/lib/image-normalize.ts`,
 			`${AGENT_TREE}/lib/json-file.ts`,
 			`${AGENT_TREE}/lib/secret-scan.ts`,
@@ -98,14 +88,10 @@ try {
 		}
 	});
 
-	test("lib/ e sessions.md não contam como extensão; peers foi aposentado", () => {
+	test("as extensões descobertas são exatamente as da LTS; lib/ não conta", () => {
 		const tree = join(repo, AGENT_DIR, EXTENSIONS_SUBDIR);
-		const names = extensionsIn(join(tree, BRAIN_LIVE_TREE)).map((extension) => extension.name);
-		assert.ok(!names.includes("lib"));
-		assert.ok(!names.includes("sessions.md"));
-		assert.ok(names.includes("sessions"));
-		for (const removed of ["btw", "cost", "generate-image"]) assert.ok(!names.includes(removed), `extensão removida descoberta: ${removed}`);
-		assert.deepEqual(extensionsIn(join(tree, AGENT_TREE)).map((e) => e.name), ["accounts", "skim", "tui", "web", "whimsical"]);
+		assert.deepEqual(extensionsIn(join(tree, BRAIN_LIVE_TREE)).map((e) => e.name), ["cache-keeper"]);
+		assert.deepEqual(extensionsIn(join(tree, AGENT_TREE)).map((e) => e.name), ["accounts", "boundary", "meter", "mm", "prompt", "tui", "whimsical"]);
 	});
 
 	const clean = machine("clean");
@@ -118,13 +104,12 @@ try {
 		const registered = new Set(
 			[BRAIN_LIVE_TREE, AGENT_TREE]
 				.flatMap((tree) => extensionsIn(join(clean.store, AGENT_DIR, EXTENSIONS_SUBDIR, tree)))
-				.filter((extension) => extension.name !== "web")
 				.map((extension) => extension.name),
 		);
-		assert.equal(settings.extensions.length, registered.size + 1);
-		assert.ok(settings.extensions.includes("-builtin:codemode"));
-		assert.ok(registered.has("codemode-mode"));
-		assert.ok(settings.extensions.every((entry) => entry === "-builtin:codemode" || entry.startsWith(join(clean.store, AGENT_DIR))));
+		assert.equal(settings.extensions.length, registered.size);
+		// O codemode nativo do Pi fica ligado: é uma das cinco tools do kernel.
+		assert.ok(!settings.extensions.some((entry) => /builtin:codemode/.test(entry)));
+		assert.ok(settings.extensions.every((entry) => entry.startsWith(join(clean.store, AGENT_DIR))));
 		// Um nome por extensão.
 		const names = settings.extensions.map((entry) => entry.split("/").pop().replace(/\.ts$/, ""));
 		assert.equal(new Set(names).size, names.length);
@@ -132,8 +117,9 @@ try {
 		assert.ok(existsSync(join(clean.agentDir, THEMES_SUBDIR, "grayscale-baimin-claude-cc-agent.json")));
 		assert.equal(cleanResult.themes.length, themesIn(join(repo, AGENT_DIR, THEMES_SUBDIR)).length);
 		for (const [key, value] of Object.entries(AGENT_SETTINGS_DEFAULTS)) assert.deepEqual(settings[key], value);
-		assert.deepEqual(cleanResult.agents, ["gemini.md", "planner.md", "reviewer.md", "scout.md", "visual.md", "worker.md"]);
-		assert.ok(existsSync(join(clean.agentDir, AGENTS_SUBDIR, "worker.md")));
+		// Sem papéis de subagente: nada é escrito em <agent-dir>/agents.
+		assert.deepEqual(cleanResult.agents, []);
+		assert.ok(!existsSync(join(clean.agentDir, AGENTS_SUBDIR)));
 		if (posixShells) {
 			for (const rc of [".zshrc", ".bashrc"]) assert.ok(readFileSync(join(clean.home, rc), "utf8").includes(PATH_MARKER));
 		} else {
@@ -165,26 +151,12 @@ try {
 		if (posixShells) assert.equal(readFileSync(join(clean.home, ".zshrc"), "utf8"), zshrc);
 	});
 
-	test("papel novo entra e papel sumido sai, sem tocar nos do usuário", () => {
-		const own = join(clean.agentDir, AGENTS_SUBDIR, "meu.md");
-		writeFileSync(own, "---\nname: meu\ndescription: meu papel\n---\n");
-		writeFileSync(join(clean.agentDir, AGENTS_SUBDIR, "stale.md"), "antigo");
-		const marker = join(clean.agentDir, AGENTS_SUBDIR, AGENTS_MARKER);
-		writeFileSync(marker, `${JSON.stringify({ agents: ["worker.md", "stale.md"] }, null, 2)}\n`);
-		clean.sync();
-		assert.ok(!existsSync(join(clean.agentDir, AGENTS_SUBDIR, "stale.md")));
-		assert.ok(existsSync(own));
-		assert.ok(existsSync(join(clean.agentDir, AGENTS_SUBDIR, "planner.md")));
-	});
-
-	test("máquina do Gabriel: nada é registrado duas vezes e o settings dele fica igual", () => {
+	test("máquina do Gabriel: nada é registrado duas vezes e as entradas dele ficam como estão", () => {
 		const gabriel = machine("gabriel");
 		// Pasta auto-carregada com os mesmos nomes da árvore brain-live.
 		const auto = join(gabriel.agentDir, EXTENSIONS_SUBDIR);
-		mkdirSync(join(auto, "subagent"), { recursive: true });
-		writeFileSync(join(auto, "subagent", "index.ts"), "export default function () {}\n");
+		mkdirSync(auto, { recursive: true });
 		for (const { name } of extensionsIn(join(repo, AGENT_DIR, EXTENSIONS_SUBDIR, BRAIN_LIVE_TREE))) {
-			if (name === "subagent") continue;
 			writeFileSync(join(auto, `${name}.ts`), "export default function () {}\n");
 		}
 		// Temas auto-carregados com os mesmos nomes.
@@ -210,15 +182,14 @@ try {
 		};
 		writeSettings(gabriel.agentDir, original);
 		const result = gabriel.sync();
-		// skim não existe na ARCA dele: é a única extensão do Agent registrada, uma vez.
-		assert.deepEqual(result.extensions, ["skim"]);
+		// Só as extensões da LTS que a ARCA dele não tem entram, uma vez cada, depois das dele.
+		const fresh = ["boundary", "meter", "mm", "prompt"];
+		assert.deepEqual(result.extensions, fresh);
 		assert.deepEqual(result.themes, []);
 		assert.deepEqual(result.agents, []);
-		assert.equal(result.settingsUpdated, true); // os defaults que ele não tinha e o skim
+		assert.equal(result.settingsUpdated, true);
 		const settings = readSettings(gabriel.agentDir);
-		const skimPath = join(gabriel.store, AGENT_DIR, EXTENSIONS_SUBDIR, AGENT_TREE, "skim");
-		assert.deepEqual(settings.extensions.filter((entry) => entry !== skimPath), [...original.extensions, "-builtin:codemode"]);
-		assert.equal(settings.extensions.filter((entry) => entry === skimPath).length, 1);
+		assert.deepEqual(settings.extensions, [...original.extensions, ...fresh.map((name) => join(gabriel.store, AGENT_DIR, EXTENSIONS_SUBDIR, AGENT_TREE, `${name}.ts`))]);
 		assert.equal(settings.themes, undefined);
 		assert.equal(settings.theme, original.theme);
 		assert.equal(readFileSync(join(gabriel.agentDir, AGENTS_SUBDIR, "worker.md"), "utf8"), "meu worker\n");
@@ -226,7 +197,7 @@ try {
 		assert.deepEqual(result.skippedThemes.length, themesIn(join(repo, AGENT_DIR, THEMES_SUBDIR)).length);
 		assert.ok(result.skippedExtensions.includes("accounts"));
 		assert.ok(result.skippedExtensions.includes("tui"));
-		assert.ok(result.skippedExtensions.includes("subagent"));
+		assert.ok(result.skippedExtensions.includes("cache-keeper"));
 	});
 
 	test("colisão de um tema só registra os outros arquivo por arquivo", () => {
@@ -347,11 +318,11 @@ try {
 		assert.deepEqual(readSettings(off.agentDir), { extensions: ["-agent-setup"] });
 
 		const partial = machine("partial");
-		writeSettings(partial.agentDir, { extensions: ["-plan", "!todos"] });
+		writeSettings(partial.agentDir, { extensions: ["-meter", "!whimsical"] });
 		const run = partial.sync();
-		assert.ok(run.skippedExtensions.includes("plan"));
-		assert.ok(run.skippedExtensions.includes("todos"));
-		assert.ok(!readSettings(partial.agentDir).extensions.some((entry) => /\/(?:plan|todos\.ts)$/.test(entry)));
+		assert.ok(run.skippedExtensions.includes("meter"));
+		assert.ok(run.skippedExtensions.includes("whimsical"));
+		assert.ok(!readSettings(partial.agentDir).extensions.some((entry) => /\/(?:meter|whimsical)\.ts$/.test(entry)));
 	});
 
 	test("a linha de PATH vai para os rc existentes e nunca duplica", () => {
@@ -389,14 +360,14 @@ try {
 		const m = machine("later-extension");
 		m.sync();
 		mkdirSync(join(m.agentDir, "extensions"));
-		writeFileSync(join(m.agentDir, "extensions", "todos.ts"), "export default function () {}\n");
+		writeFileSync(join(m.agentDir, "extensions", "meter.ts"), "export default function () {}\n");
 		const settings = readSettings(m.agentDir);
-		settings.extensions.push("/personal/subagent/index.ts");
+		settings.extensions.push("/personal/mm/index.ts");
 		writeSettings(m.agentDir, settings);
 		m.sync();
 		const entries = readSettings(m.agentDir).extensions;
-		assert.ok(!entries.some((entry) => entry.startsWith(m.store) && /(?:todos\.ts|subagent)$/.test(entry)));
-		assert.ok(entries.includes("/personal/subagent/index.ts"));
+		assert.ok(!entries.some((entry) => entry.startsWith(m.store) && /\/(?:meter|mm)\.ts$/.test(entry)));
+		assert.ok(entries.includes("/personal/mm/index.ts"));
 	});
 
 	const linksTest = () => {
@@ -407,7 +378,7 @@ try {
 		symlinkSync(personal, join(m.agentDir, "agents"), "dir");
 		symlinkSync(join(repo, "agent/extensions/brain-live"), join(m.agentDir, "extensions"), "dir");
 		symlinkSync(join(repo, "agent/themes"), join(m.agentDir, "themes"), "dir");
-		const settings = { ...AGENT_SETTINGS_DEFAULTS, extensions: ["accounts.ts", "peers", "skim", "whimsical.ts", "garime-tui", "-builtin:codemode"] };
+		const settings = { ...AGENT_SETTINGS_DEFAULTS, extensions: ["accounts.ts", "boundary.ts", "meter.ts", "mm.ts", "prompt.ts", "whimsical.ts", "garime-tui"] };
 		writeSettings(m.agentDir, settings);
 		const before = readFileSync(join(m.agentDir, "settings.json"), "utf8");
 		assert.equal(m.sync().settingsUpdated, false);

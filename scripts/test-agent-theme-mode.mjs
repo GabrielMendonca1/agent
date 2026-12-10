@@ -183,8 +183,8 @@ async function run({ label, colorfgbg, expectTheme, bg, swapTo }) {
   const sock = `agentthm${process.pid}${label}`;
   const term = terminal(sock);
   const fake = await startFakeAnthropic([
-    { tool: { name: 'plan', input: { steps: [{ text: 'medir cores', status: 'in_progress' }] } } },
-    { text: 'ok', usage: { input: 100, cacheRead: 900, output: 3 } },
+    { tool: { name: 'bash', input: { command: 'echo medir-cores' } } },
+    { text: 'cores medidas', usage: { input: 100, cacheRead: 900, output: 3 } },
   ]);
   try {
     // O prepare separa os registros gerenciados da seed por CAS, somente na cópia.
@@ -263,12 +263,10 @@ async function run({ label, colorfgbg, expectTheme, bg, swapTo }) {
       check(!/simple|complex/.test(term.screen()), `${id}/no-legacy-mode`, 'sem modos legados no rodapé');
     };
     checkNative(first.name, label);
-    // The native editor border represents thinking; there is no subagent opt-in status.
-    check(!/(?<!\/)subagents on/.test(term.screen()), `${label}/no-opt-in-status`, 'subagentes sempre ligados, sem status de opt-in');
     term.keys('-l', 'oi');
     await term.waitScreen(/oi/, `${label}: texto no editor`);
     term.keys('Enter');
-    await term.waitScreen(/▸ plano 0\/1/, `${label}: plano concluído`);
+    await term.waitScreen(/cores medidas/, `${label}: turno concluído`);
     await term.waitScreen(/⏺/, `${label}: card Claude`);
     const cardBullet = fgAt(cardLine(), '⏺');
     const cardText = plain(cardLine());

@@ -21,10 +21,10 @@ const quiet = { log: () => {}, warn: () => {} };
 let checks = 0;
 function test(name, fn) { fn(); checks++; console.log(`ok ${name}`); }
 try {
-	// Agent: system automática; design/plan sob demanda.
+	// Agent: system visível ao modelo; design/dev sob demanda.
 	test("agent/skills: nomes, frontmatter válido e créditos", () => {
 		const dir = join(repo, "agent/skills");
-		const expected = ["a11y", "award-site", "colors", "computer-use", "debug", "figma-to-code", "handoff", "html-plan", "iso-figure", "layout", "microcopy", "polish", "pr", "prototype", "tdd", "type", "ui-review"];
+		const expected = ["a11y", "award-site", "colors", "computer-use", "debug", "figma-to-code", "html-plan", "iso-figure", "layout", "microcopy", "polish", "pr", "prototype", "tdd", "type", "ui-review"];
 		assert.deepEqual(agentNames(), expected);
 		assert.ok(existsSync(join(dir, "CREDITS.md")), "CREDITS.md com origem e licença");
 		for (const name of expected) {
@@ -52,7 +52,7 @@ try {
 	test("categorias geram resumo determinístico sem system", () => {
         assert.deepEqual(categories.map(c => c.name), ['design', 'dev', 'system']);
         assert.deepEqual(categories.find(c => c.name === 'dev').skills, ['debug', 'pr', 'tdd']);
-        assert.deepEqual(categories.find(c => c.name === 'system').skills, ['computer-use', 'handoff', 'html-plan']);
+        assert.deepEqual(categories.find(c => c.name === 'system').skills, ['computer-use', 'html-plan']);
         assert.equal(categoryPrompt().split('\n').length, 2);
         assert.equal(categoryPrompt(), categoryPrompt());
         assert.ok(!categoryPrompt().includes('system:'));

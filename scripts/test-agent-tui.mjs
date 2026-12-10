@@ -2,19 +2,17 @@
 /**
  * Smoke da TUI real no perfil Agent (host clássico), offline:
  * provider Anthropic falso em loopback, terminal via tmux. Confere a montagem aprovada:
- * startup compacto, editor/rodapé nativos, status único, plano abaixo do input,
- * seletor de skills, papéis, thinking manual e subagentes opt-in. --regular valida
+ * startup compacto, editor/rodapé nativos, status único, seletor de skills, thinking
+ * manual e o prompt do harness estável em quatro turnos. --regular valida
  * também o modo scrollback do terminal; sem flag usa fullscreen. Requer tmux.
  * Nada fora de um diretório temporário.
  */
 import './lib/hermetic-test-env.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
-import { AUTONOMY_POLICY } from '../agent/core/policy.mjs';
 import { startFakeAnthropic } from './lib/fake-anthropic.mjs';
 
 const repo = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -30,110 +28,6 @@ function setFixtureTui(info) {
   settings.lastChangelogVersion = JSON.parse(readFileSync(join(env.AGENT_PI_ROOT, 'package.json'), 'utf8')).version;
   writeFileSync(path, JSON.stringify(settings));
 }
-// Execução independe de tmux e de qualquer extensão visual. Loader, resolver e
-// backend de shell são os do Pi real; só HOME, settings e contexto são fixtures.
-async function checkShellRuntime() {
-  const piRoot = realpathSync(process.env.AGENT_PI_ROOT || join(process.env.AGENT_STORE || join(homedir(), '.local/share/agent'), 'current/lib/node_modules/@earendil-works/pi-coding-agent'));
-  const load = p => import(pathToFileURL(join(piRoot, p)).href);
-  const { loadExtensions, createExtensionRuntime } = await load('dist/core/extensions/loader.js');
-  const { ExtensionRunner } = await load('dist/core/extensions/runner.js');
-  const { createEventBus } = await load('dist/core/event-bus.js');
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-shell-')));
-  const saved = { ...process.env };
-  try {
-    const agent = join(root, 'agent'); mkdirSync(agent);
-    const work = join(root, 'work'); mkdirSync(join(work, '.pi'), { recursive: true });
-    const other = join(root, 'other'); mkdirSync(other);
-    for (const shell of ['global', 'project']) {
-      writeFileSync(join(root, `shell-${shell}`), `#!/bin/sh\nexport SHELL_FIXTURE=${shell}\nexec /bin/bash "$@"\n`, { mode: 0o755 });
-    }
-    const prefixFor = value => `export PREFIX_FIXTURE="\${PREFIX_FIXTURE:-}${value}"`;
-    const settings = prefix => writeFileSync(join(work, '.pi/settings.json'), JSON.stringify({ shellPath: '~/shell-project', shellCommandPrefix: prefixFor(prefix) }));
-    writeFileSync(join(agent, 'settings.json'), JSON.stringify({ shellPath: '~/shell-global', shellCommandPrefix: prefixFor('global') }));
-    settings('project');
-    Object.assign(process.env, { HOME: root, PI_CODING_AGENT_DIR: agent,
-      NODE_OPTIONS: '--no-warnings --import=/tmp/agent/core/runtime.mjs',
-      AGENT_SKILLS_BEFORE: 'null', PI_AUTOMATIC_SKILLS: 'fixture-curated',
-      AGENT_JUICE_SECRET: 'filtered', SHELL_ALLOWED: 'kept' });
-    delete process.env.PREFIX_FIXTURE;
-    delete process.env.SHELL_FIXTURE;
-    const runtimePath = join(repo, 'agent/extensions/brain-live/shell-runtime.ts');
-    const tui = join(repo, 'agent/extensions/agent/tui');
-    const probe = `node -e 'console.log(JSON.stringify({cwd:process.cwd(),allowed:process.env.SHELL_ALLOWED,pre:process.env.PREFIX_FIXTURE??null,shell:process.env.SHELL_FIXTURE??null,options:process.env.NODE_OPTIONS,skills:process.env.PI_AUTOMATIC_SKILLS??null,legacyEnv:Object.keys(process.env).filter(k=>k.startsWith("AGENT_JUICE_"))}))'`;
-    const expected = { cwd: work, allowed: 'kept', pre: 'global', shell: 'global', options: '--no-warnings', skills: null, legacyEnv: [] };
-    for (const mode of ['plain', 'none', 'claude']) {
-      delete process.env.AGENT_TRUST_PROJECT_SHELL;
-      process.env.ARCA_COMPACT_TOOLS = mode === 'plain' ? '0' : '1';
-      process.env.GARIME_CLAUDE_STYLE = mode === 'claude' ? '1' : '0';
-      const paths = [runtimePath];
-      if (mode === 'claude') paths.push(join(tui, 'claude-cards.ts'));
-      const runtime = createExtensionRuntime();
-      const loaded = await loadExtensions(paths, root, createEventBus(), runtime);
-      assert.deepEqual(loaded.errors, [], mode);
-      const [shell, ...visual] = loaded.extensions;
-      assert.equal(shell.tools.size, 1);
-      for (const ext of visual) {
-        assert.equal(ext.tools.size, 0, 'TUI não registra execução');
-        assert.equal(ext.handlers.size, 0, 'TUI não intercepta !cmd');
-      }
-      const tool = shell.tools.get('bash').definition;
-      const ctx = { cwd: work, sessionManager: { getSessionId: () => 'shell-check', getSessionFile: () => undefined } };
-      const execute = (command, signal, cwd = work) => tool.execute('shell-check', { command }, signal, undefined, { ...ctx, cwd });
-      const userBash = shell.handlers.get('user_bash')[0];
-      const runUser = async (command, projectPrefix, options) => {
-        const { operations } = await userBash({ command }, ctx);
-        // Pi antepõe o prefixo mesclado antes de chamar operations, mesmo sem opt-in do Agent.
-        return operations.exec(`${prefixFor(projectPrefix)}\n${command}`, work, options);
-      };
-      const checkShell = async (projectPrefix, expectedOutput) => {
-        const result = await execute(probe);
-        assert.equal(result.structuredContent.exit_code, 0);
-        assert.deepEqual(JSON.parse(result.content[0].text), expectedOutput, `${mode}: bash do modelo`);
-        let userOut = '';
-        const status = await runUser(probe, projectPrefix, { env: { ...process.env }, onData: b => { userOut += b; } });
-        assert.equal(status.exitCode, 0);
-        assert.deepEqual(JSON.parse(userOut), expectedOutput, `${mode}: !cmd`);
-      };
-      settings('project');
-      await checkShell('project', expected);
-      process.env.AGENT_TRUST_PROJECT_SHELL = '1';
-      await checkShell('project', { ...expected, pre: 'project', shell: 'project' });
-      settings('updated');
-      await checkShell('updated', { ...expected, pre: 'updated', shell: 'project' });
-      const global = JSON.parse((await execute(probe, undefined, other)).content[0].text);
-      assert.deepEqual(global, { ...expected, cwd: other });
-      const failed = await execute('printf stdout; printf stderr >&2; exit 7');
-      assert.match(failed.content[0].text, /stdoutstderr/);
-      assert.equal(failed.structuredContent.exit_code, 7);
-      assert.equal(failed.isError, true);
-      let failedOut = '';
-      assert.equal((await runUser('printf stdout; printf stderr >&2; exit 7', 'updated', { onData: b => { failedOut += b; } })).exitCode, 7);
-      assert.equal(failedOut, 'stdoutstderr');
-      // Cancela após a primeira saída: prova propagação de AbortSignal em execução.
-      const controller = new AbortController();
-      await assert.rejects(tool.execute('cancel', { command: 'printf ready; sleep 30' }, controller.signal, () => controller.abort(), ctx), /aborted/i);
-      const userAbort = new AbortController();
-      await assert.rejects(runUser('printf ready; sleep 30', 'updated', { signal: userAbort.signal, onData: () => userAbort.abort() }), /aborted/i);
-      const runner = new ExtensionRunner(loaded.extensions, runtime, root, {}, {});
-      const base = { marker: 'native' };
-      const renderer = runner.resolveToolRenderers('bash', () => base);
-      if (mode === 'plain' || mode === 'none') assert.equal(renderer, base);
-      else {
-        const text = renderer.renderCall({ command: 'echo marker' }, { fg: (_c, t) => t, bold: t => t }, { isPartial: true, isError: false, executionStarted: true, state: {} }).render(100).join('\n');
-        assert.match(text.replace(/\x1b\[[0-9;]*m/g, ''), /⏺ Bash/, 'Claude precede compacto na ordem da TUI');
-      }
-      if (mode !== 'claude') assert.equal(runner.resolveToolRenderers('read', () => base), base, 'compacto preserva renderer das outras tools');
-      assert.ok(process.env.NODE_OPTIONS.includes('/agent/core/runtime.mjs'), 'env do pai intacto');
-      assert.equal(process.env.AGENT_JUICE_SECRET, 'filtered');
-      console.log(`ok shell ${mode}: bash/!cmd, cwd, settings, env, stdout/stderr, exit 7 e cancelamento`);
-    }
-  } finally {
-    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
-    Object.assign(process.env, saved);
-    rmSync(root, { recursive: true, force: true });
-  }
-}
-await checkShellRuntime();
 assert.equal(spawnSync('tmux', ['-V']).status, 0, 'tmux necessário');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const parent = mkdtempSync(join(tmpdir(), 'agent-tui-'));
@@ -164,14 +58,8 @@ const { tmux, screen, screenAnsi, waitScreen, waitGone } = terminal(session);
 const SKILLS_DIR = join(repo, 'agent/skills');
 const USER_ONLY_SKILLS = ['design', 'dev'].flatMap(category => readdirSync(join(SKILLS_DIR, category), { withFileTypes: true })
   .filter(e => e.isDirectory()).map(e => e.name));
-const PLAN_STEPS = [
-  { text: 'Reproduzir o erro', status: 'done' },
-  { text: 'Corrigir refresh do token', status: 'in_progress' },
-  { text: 'Rodar checks gate', status: 'pending' },
-];
 const fake = await startFakeAnthropic([
-  { tool: { name: 'plan', input: { steps: PLAN_STEPS } } },
-  { text: 'ok', usage: { input: 100, cacheRead: 900, output: 3 } },
+  { text: 'resposta falsa', usage: { input: 100, cacheRead: 900, output: 3 } },
 ]);
 try {
   const seed = join(parent, 'seed'); mkdirSync(seed);
@@ -181,11 +69,8 @@ try {
   setFixtureTui(info);
   rmSync(join(info.agentDir, 'auth.json'), { force: true });
   writeFileSync(join(info.agentDir, 'models.json'), JSON.stringify({ providers: { anthropic: { baseUrl: fake.baseUrl, apiKey: 'fake-key', compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true } } } }));
-  // Megamind e o mm local não existem num perfil de teste (sem enrollment, sem daemon):
-  // uma extensão fixa publica os mesmos statuses que eles publicariam, para a
-  // linha acima do input ser conferida na tela real.
-  // Os status são reescritos algumas vezes porque a extensão real do megamind
-  // publica as mesmas chaves depois (e limpa quando não há enrollment).
+  // Uma extensão fixa publica statuses de outras extensões, reescritos algumas vezes,
+  // para a linha de status ser conferida na tela real sem duplicar.
   writeFileSync(join(info.agentDir, 'extensions/agent-tui-coordination.ts'), `export default function (pi) {
   pi.on('session_start', async (_event, ctx) => {
     if (!ctx.hasUI) return;
@@ -231,85 +116,24 @@ try {
     assert.doesNotMatch(screen(), /┌─|└─|Dicas/);
   }
   assert.equal(fake.messages().length, 0, 'startup não consulta modelo');
-  assert.doesNotMatch(screen(), /(?<!\/)subagents on/, 'sem status de opt-in: subagentes sempre ligados');
   tmux('send-keys', '-t', session, '-l', 'oi');
   await waitScreen(/oi/, 'texto no editor nativo');
   tmux('send-keys', '-t', session, 'Enter');
-  let s = await waitScreen(/plano 1\/3/, 'turno publica plano');
-  await waitScreen(/◈ megamind · ARCA/u, 'coordenação preservada');
-  await waitScreen(/4 sessões/, 'status Peers após o turno');
-  assert.equal(screen().split('4 sessões').length - 1, 1, 'sessões locais não duplicadas na conversa');
-
-  // 5) Plano ABAIXO do input: ↓ vazio foca, Enter alterna, ←/→ fecham/abrem, ↑/esc voltam.
-  const lines = () => screen().split('\n');
-  const rowOf = (re) => lines().findIndex(l => re.test(l));
-  const planLine = () => lines().find(l => /plano 1\/3/.test(l)) ?? '';
-  await waitScreen(/▸ plano 1\/3 · ◉ Corrigir refresh do token/, 'plano recolhido abaixo do input');
-  const rowsBeforePlan = screen().split('\n');
-  const nativeRule = rowsBeforePlan.findIndex(l => /^\s*─{10}/u.test(l));
-  assert.ok(nativeRule >= 0 && nativeRule < rowOf(/▸ plano 1\/3/), 'plano abaixo do editor nativo');
-  assert.ok(rowOf(/▸ plano 1\/3/) < rowOf(/work \(main\)/), 'plano acima do rodapé nativo');
-  assert.match(planLine(), /↓ seleciona · clique abre\/fecha/, 'dica do plano aponta para baixo');
-
-  // Input NÃO vazio: ↓ continua sendo do editor (não foca o plano, não perde o texto).
-  tmux('send-keys', '-t', session, '-l', 'rascunho');
-  await waitScreen(/rascunho/, 'texto no input');
-  tmux('send-keys', '-t', session, 'Down');
-  await sleep(750);
-  assert.match(planLine(), /↓ seleciona/, '↓ com texto no input não foca o plano');
-  assert.match(screen(), /rascunho/, '↓ com texto preserva o input');
-  tmux('send-keys', '-t', session, 'C-u');
-  await waitGone(/rascunho/, 'Ctrl+U limpa o input');
-
-  // Input vazio: ↓ desce para o plano (dica focada, com ›) e → expande.
-  tmux('send-keys', '-t', session, 'Down');
-  await waitScreen(/› ▸ plano 1\/3/u, '↓ com input vazio foca o plano abaixo');
-  assert.match(planLine(), /Enter abre\/fecha · ←\/→ fecha\/abre · ↑\/esc volta/, 'dica do plano focado');
-  tmux('send-keys', '-t', session, 'Right');
-  s = await waitScreen(/▾ plano 1\/3/, 'plano expandido com →');
-  assert.match(s, /✓ Reproduzir o erro/);
-  assert.match(s, /◉ Corrigir refresh do token/);
-  assert.match(s, /◻ Rodar checks gate/);
-  tmux('send-keys', '-t', session, 'Left');
-  await waitScreen(/› ▸ plano 1\/3 · ◉ Corrigir refresh do token/u, '← recolhe o plano');
-  // ↓ no plano não tem para onde ir (é o último bloco antes do rodapé): o foco fica.
-  tmux('send-keys', '-t', session, 'Down');
-  await sleep(750);
-  assert.match(planLine(), /› ▸ plano/u, '↓ no plano mantém o foco');
-  // Caminho inverso: ↑ devolve o foco ao input.
-  tmux('send-keys', '-t', session, 'Up');
-  await waitScreen(/▸ plano 1\/3 · ◉ Corrigir refresh do token · ↓ seleciona/u, '↑ devolve o foco ao input');
-  tmux('send-keys', '-t', session, 'Down');
-  await waitScreen(/› ▸ plano 1\/3/u, '↓ foca o plano de novo');
-  tmux('send-keys', '-t', session, 'Escape');
-  await waitScreen(/▸ plano 1\/3 · ◉ Corrigir refresh do token · ↓ seleciona/u, 'esc devolve o foco ao input');
-  // Enter abre/fecha a lista mantendo o foco no plano, sem enviar um prompt.
-  const requestsBeforeEnter = fake.messages().length;
-  tmux('send-keys', '-t', session, 'Down');
-  await waitScreen(/› ▸ plano 1\/3/u, '↓ foca o plano antes do Enter');
-  tmux('send-keys', '-t', session, 'Enter');
-  await waitScreen(/› ▾ plano 1\/3/u, 'Enter abre a lista do plano');
-  assert.match(screen(), /◻ Rodar checks gate/);
-  tmux('send-keys', '-t', session, 'Enter');
-  await waitScreen(/› ▸ plano 1\/3/u, 'Enter fecha a lista do plano');
-  assert.equal(fake.messages().length, requestsBeforeEnter, 'Enter no plano não envia mensagem ao modelo');
-  tmux('send-keys', '-t', session, 'Up');
-  await waitScreen(/▸ plano 1\/3 · ◉ Corrigir refresh do token · ↓ seleciona/u, '↑ devolve o foco ao input após Enter');
-  tmux('send-keys', '-t', session, '-l', 'tchau');
-  await waitScreen(/tchau/, 'editor normal depois de voltar do plano');
-  tmux('send-keys', '-t', session, 'C-u');
-  await waitGone(/tchau/, 'Ctrl+U limpa o input depois do plano');
+  await waitScreen(/resposta falsa/, 'turno responde');
+  await waitScreen(/◈ megamind · ARCA/u, 'status de outra extensão preservado');
+  await waitScreen(/4 sessões/, 'status após o turno');
+  assert.equal(screen().split('4 sessões').length - 1, 1, 'status não duplicado na conversa');
 
   if (process.env.SHOW) console.log(screen().split('\n').filter(l => l.trim()).slice(-8).join('\n'));
-  assert.ok(fake.messages().length >= 2, 'provider falso recebeu o turno e a volta da tool');
-  console.log(`ok tui ${info.host}: startup compacto, editor/rodapé nativos, status único e plano navegável`);
+  assert.equal(fake.messages().length, 1, 'provider falso recebeu um turno');
+  console.log(`ok tui ${info.host}: startup compacto, editor/rodapé nativos e status único`);
 } finally {
   tmux('kill-server');
   await fake.close();
   rmSync(parent, { recursive: true, force: true });
 }
 
-// ---- opt-in a quente no MESMO processo -----------------------------------
+// ---- quatro turnos no MESMO processo --------------------------------------
 // ctx.getSystemPrompt() mede o prompt efetivo em before_provider_request.
 // PID e contador sequencial provam que o processo não reinicia durante a troca.
 async function runHotSwitch(host) {
@@ -343,7 +167,6 @@ async function runHotSwitch(host) {
       '}',
       '',
     ].join('\n'));
-    writeFileSync(join(info.agentDir, 'agent-models.json'), JSON.stringify({ tiers: {}, roleModels: Object.fromEntries(['scout', 'worker', 'planner', 'reviewer', 'visual'].map(role => [role, [{ model: 'anthropic/claude-haiku-5-5', thinking: 'medium' }]])) }));
     const env = JSON.parse(readFileSync(join(info.root, 'environment.json'), 'utf8'));
     const exports = Object.entries({ ...env, AGENT_LEARN: '0', AGENT_DISPATCHER: '0', AGENT_CACHE_KEEPER: '0', AGENT_OBSERVE_SYSTEM: observeFile, AGENT_LUCID_SSH: '/usr/bin/false' })
       .map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ');
@@ -411,7 +234,6 @@ async function runHotSwitch(host) {
     term.keys('Tab');
     picker = await term.waitScreen(/skills · dev/, `${host}: Tab em /skill visita dev`, 5_000);
     assert.match(picker, /^\s*▸ debug\s+ /m, `${host}: debug sob demanda`);
-    assert.doesNotMatch(picker, /simple|complex|(?<!\/)subagents on/, 'Tab não ativa equipe nem modo');
     assert.equal(sessionId(), originalSession, 'Tab não troca sessão');
     term.keys('Down');
     picker = await term.waitScreen(/^\s*▸ pr\s+\S/m, `${host}: dev inclui pr`);
@@ -450,31 +272,6 @@ async function runHotSwitch(host) {
     assert.equal(sessionId(), originalSession, 'seletor preserva sessão');
     console.log(`ok skill-picker ${host}: filtro, ◆, setas, Tab visita sem trocar sessão, Enter insere, Esc fecha; zero requests`);
 
-    // ---- /models real: papéis visíveis e abrir/cancelar não grava ----------
-    const rolesFile = join(info.agentDir, 'agent-models.json');
-    const rolesBefore = readFileSync(rolesFile, 'utf8');
-    const sessionModel = () => /claude-haiku-5-5 [•·] \w+/.exec(term.screen())?.[0];
-    const modelBeforePanel = sessionModel();
-    assert.ok(modelBeforePanel, `${host}: modelo/thinking visíveis antes do painel`);
-    term.keys('-l', '/models'); term.keys('Enter');
-    const modelPanel = await term.waitScreen(/scout[\s\S]*worker[\s\S]*planner[\s\S]*reviewer[\s\S]*visual/, `${host}: cinco papéis no painel real`);
-    for (const role of ['scout', 'worker', 'planner', 'reviewer', 'visual']) {
-      const line = modelPanel.split('\n').find(l => new RegExp(`\\b${role}\\b`).test(l));
-      assert.match(line ?? '', /models\.json.*(?:medium|high|low)/, `${host}/${role}: origem e thinking efetivos`);
-    }
-    term.keys('Down', 'Down', 'Enter');
-    await term.waitScreen(/autorizados neste papel/, `${host}: picker restrito de scout`);
-    term.keys('Escape');
-    const modelsPanelHint = /Enter modelo.*thinking.*Esc fecha/;
-    await term.waitScreen(modelsPanelHint, `${host}: cancelar volta ao papel`);
-    // `q` fecha o painel; dois Esc rápidos são o atalho global da lista de fork.
-    term.keys('q');
-    await term.waitGone(modelsPanelHint, `${host}: fecha painel`);
-    assert.equal(readFileSync(rolesFile, 'utf8'), rolesBefore, `${host}: abrir/cancelar não grava preferências`);
-    assert.equal(sessionModel(), modelBeforePanel, `${host}: sessão/thinking intactos`);
-    assert.equal(hotFake.messages().length, 0, `${host}: /models não consulta modelo`);
-    console.log(`ok roles ${host}: cinco papéis, origem/thinking, picker autorizado; cancelar preserva arquivo e sessão`);
-
     // ---- escolha manual de modelo + thinking (bug relatado) ---------------
     // `/thinking <nível>` é do Pi; o Agent não pode desfazer nem levar o modelo
     // com ele. O rodapé nativo mostra modelo e nível.
@@ -491,9 +288,9 @@ async function runHotSwitch(host) {
     }
 
     const phases = [];
-    // Quatro turnos no mesmo processo: subagentes sempre ligados, sem acumular bloco.
+    // Quatro turnos no mesmo processo, sem acumular bloco no system.
     phases.push({ label: 'turno1', obs: await turn('oi', 'turno1') });
-    phases.push({ label: 'turno2', obs: await turn('com a equipe', 'turno2') });
+    phases.push({ label: 'turno2', obs: await turn('mais um', 'turno2') });
     phases.push({ label: 'turno3', obs: await turn('continue', 'turno3') });
     phases.push({ label: 'turno4', obs: await turn('sozinho de novo', 'turno4') });
 
@@ -505,24 +302,13 @@ async function runHotSwitch(host) {
     assert.ok(all.length >= 4, `${host}: ${all.length} observações para 4 turnos`);
 
     const count = (text, re) => (text.match(re) ?? []).length;
-    const body = (policy) => new RegExp(policy.split('\n')[0].replace(/[().*+?^${}|[\]\\]/g, '\\$&'), 'g');
-    const counts = (text) => ({
-      autonomy: count(text, /<agent_autonomy>/g),
-      complex: count(text, /<agent_complex>/g),
-      autonomyBody: count(text, body(AUTONOMY_POLICY)),
-    });
-    // Autonomia é exatamente 1 em TODA observação (inclusive fora dos turnos): nada acumula.
-    for (const o of all) assert.equal(counts(o.system).autonomy, 1, `${host}: observação ${o.seq} com autonomia ${counts(o.system).autonomy}`);
-    for (const { label, obs } of phases) {
-      assert.ok(obs.length > 0, `${host}/${label}: turno sem requisição observada`);
-      for (const o of obs) {
-        assert.deepEqual(counts(o.system), { autonomy: 1, complex: 0, autonomyBody: 1 },
-          `${host}/${label}: observação ${o.seq} deveria ter autonomia 1 e complex 0`);
-        assert.equal(count(o.system, /^<\/?agent_workflow>$/gm), 0, `${host}/${label}: receita no system efetivo`);
-        assert.equal(count(o.system, /Receita deste projeto|Regras aprendidas aqui/g), 0, `${host}/${label}: conteúdo da receita no system efetivo`);
-        assert.doesNotMatch(o.system, /Modo complex \(vale só enquanto/, `${host}/${label}: delegação obrigatória no prompt`);
-      }
+    const harness = readFileSync(join(repo, 'agent/extensions/agent/lib/harness-prompt.md'), 'utf8').trim();
+    for (const o of all) {
+      assert.ok(o.system.startsWith(harness), `${host}: observação ${o.seq} não começa pelo prompt do harness`);
+      assert.equal(count(o.system, /You are running in Agent, a harness on Pi\./g), 1, `${host}: observação ${o.seq} repete o harness`);
+      assert.equal(count(o.system, /<agent_autonomy>|<skills>/g), 0, `${host}: observação ${o.seq} com bloco antigo`);
     }
+    for (const { label, obs } of phases) assert.ok(obs.length > 0, `${host}/${label}: turno sem requisição observada`);
     // Ancoragem: na 1ª requisição da sessão nova o observado é o system que foi pela rede
     // (prova que `ctx.getSystemPrompt()` não é uma reconstrução do teste).
     const wire = hotFake.messages()[0].system;
@@ -531,10 +317,8 @@ async function runHotSwitch(host) {
     assert.equal(p3.obs.at(-1).system, p2.obs.at(-1).system, `${host}: turnos seguidos mandam o mesmo system efetivo (sem acúmulo)`);
     assert.equal(p4.obs.at(-1).system, p1.obs.at(-1).system, `${host}: quarto turno preserva o system efetivo inicial`);
     assert.equal(p2.obs.at(-1).system, p1.obs.at(-1).system, `${host}: segundo turno preserva o system efetivo`);
-    assert.match(p1.obs[0].system, /Your user \(the person in this session\) decides/);
-    assert.match(p1.obs[0].system, /Act as an orchestrator: delegate recon and bulk reading to `scout`/, `${host}: diretriz de orquestrador no system`);
     assert.equal(hotFake.messages().length, 4, `quatro turnos, sem inferência auxiliar: ${JSON.stringify(hotFake.messages().map(p => ({ model: p.model, max_tokens: p.max_tokens })))}`);
-    console.log(`ok hot ${host}: subagentes sempre ligados (PID ${pids[0]}, ${all.length} observações seq 1..${all.length}) em 4 turnos — autoridade e diretriz de orquestrador estáveis, sem inferência extra`);
+    console.log(`ok turns ${host}: mesmo processo (PID ${pids[0]}, ${all.length} observações seq 1..${all.length}) em 4 turnos — prompt do harness estável, sem inferência extra`);
   } finally {
     term.tmux('kill-server');
     await hotFake.close();

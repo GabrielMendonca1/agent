@@ -1,5 +1,5 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { isKeyRelease, matchesKey, Key, type Component, type TUI } from "@earendil-works/pi-tui";
+import { isKeyRelease, matchesKey, Key } from "@earendil-works/pi-tui";
 
 import { loadAllSkillCategories } from "../../../core/skill-categories.mjs";
 import { isAutomaticSkill } from "../../../core/skill-policy.mjs";
@@ -23,14 +23,6 @@ import {
 } from "./skill-picker";
 import { configuredTuiHz, installAdaptiveRenderRate, ScrollFollowMonitor } from "./tui-responsiveness";
 
-const PLAN_FOCUS_EVENT = "garime:plan:focus";
-
-interface PlanFocusRequest {
-	tui: TUI;
-	editor: Component;
-	handled: boolean;
-}
-
 /** Janela do ESC duplo (mesma do /tree nativo com input vazio). */
 const DOUBLE_ESC_MS = 500;
 
@@ -46,7 +38,6 @@ export interface SkillPickerSources {
 
 export class AgentEditor extends CustomEditor {
 	private readonly agentKeys: { matches(data: string, action: string): boolean };
-	private readonly focusPlan: (request: PlanFocusRequest) => void;
 	/** Tema ATIVO do Pi (o `theme` do editor é um `EditorTheme`, sem `appearance`). */
 	private readonly appTheme: () => ThemeLike | undefined;
 	private lastEscAt = 0;
@@ -60,13 +51,11 @@ export class AgentEditor extends CustomEditor {
 		tui: any,
 		theme: any,
 		keybindings: any,
-		focusPlan: (request: PlanFocusRequest) => void = () => {},
 		appTheme: () => ThemeLike | undefined = () => undefined,
 		skillSources?: SkillPickerSources,
 	) {
 		super(tui, theme, keybindings);
 		this.agentKeys = keybindings;
-		this.focusPlan = focusPlan;
 		this.appTheme = appTheme;
 		this.skillSources = skillSources;
 	}
@@ -234,19 +223,6 @@ export class AgentEditor extends CustomEditor {
 			// best-effort: nunca bloquear o input
 		}
 
-		// O plano fica ABAIXO do input (placement público em plan.ts), então é o ↓ que desce
-		// para ele; o ↑ continua inteiro para o histórico de prompts do Pi.
-		const mayFocusPlan = !isKeyRelease(data)
-			&& this.agentKeys.matches(data, "tui.editor.cursorDown")
-			&& !this.isShowingAutocomplete();
-		// Só com o input vazio: com texto (inclusive histórico já trazido ou prompt
-		// multilinha) o ↓ é todo do editor. Sem plano visível, `handled` fica false e
-		// a tecla segue para o editor como sempre.
-		if (mayFocusPlan && this.getText().length === 0) {
-			const request: PlanFocusRequest = { tui: this.tui, editor: this, handled: false };
-			this.focusPlan(request);
-			if (request.handled) return;
-		}
 		super.handleInput(data);
 		// A digitação/paste acabou de mudar o texto. Abrir/filtrar já neste quadro,
 		// não só na próxima tecla (que poderia ser Enter e enviar sem seleção).
@@ -285,7 +261,6 @@ export default function agentEditor(pi: ExtensionAPI) {
 			tui,
 			theme,
 			keybindings,
-			(request) => pi.events.emit(PLAN_FOCUS_EVENT, request),
 			// Lido a cada render: `ctx.ui.theme` é vivo, então troca de tema (inclusive
 			// o lado claro/escuro do par) chega ao seletor sem reinstalar o editor.
 			() => ctx.ui.theme as unknown as ThemeLike,

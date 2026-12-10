@@ -13,10 +13,10 @@
  *    (SYSTEM.md, models.json com modelo/thinking, keybindings, papel pessoal, Vault fake e a
  *    extensão pessoal homônima) continuam byte a byte onde estavam;
  *  - os recursos do Agent entram **uma única vez** (`planAgentResources`/`applyAgentResources`
- *    idempotentes) e as políticas chegam ao modelo EFETIVO: `agent_autonomy` sempre, `agent_complex`
- *    não exigem modo complex — lido no corpo que foi pela rede ao provider falso;
+ *    idempotentes) e o modelo EFETIVO recebe o prompt do harness seguido do SYSTEM.md pessoal, com
+ *    read/write/edit/bash/codemode como tools — lido no corpo que foi pela rede ao provider falso;
  *  - nenhum ledger é criado; um ledger legado corrompido/bloqueado é ignorado e preservado;
- *    relançamentos (subagentes sempre ligados) preservam preferências;
+ *    relançamentos preservam preferências;
  *  - `rollbackAgentResources` + opt-out devolvem o settings pessoal e o launcher ao modo legado,
  *    sem nenhuma `AGENT_JUICE_*`.
  *
@@ -74,7 +74,7 @@ const PERSONAL = {
 	vault: "SENTINELA VAULT FAKE (nunca o ~/Sistema real).\n",
 	role: "---\nname: pessoal\ndescription: papel pessoal do usuário\n---\nFaça do jeito do usuário.\n",
 	keybindings: `${JSON.stringify({ "app.thinking.cycle": [], "app.session.tree": "ctrl+shift+alt+k" }, null, 2)}\n`,
-	checkpoints: "// extensão pessoal homônima do Agent: SENTINELA-CHECKPOINTS-PESSOAL\nexport default function (_pi: any) {}\n",
+	meter: "// extensão pessoal homônima do Agent: SENTINELA-METER-PESSOAL\nexport default function (_pi: any) {}\n",
 	sentinel: "export default function (_pi: any) {}\n",
 };
 
@@ -125,7 +125,7 @@ try {
 	writeFileSync(join(home, "Sistema", "Pi", "system-prompt.md"), PERSONAL.vault);
 	writeFileSync(join(agentDir, "extensions", "personal-sentinel", "index.ts"), PERSONAL.sentinel);
 	// Homônima de uma extensão do artefato: o plano tem de excluir a descoberta, não apagar o arquivo.
-	writeFileSync(join(agentDir, "extensions", "checkpoints.ts"), PERSONAL.checkpoints);
+	writeFileSync(join(agentDir, "extensions", "meter.ts"), PERSONAL.meter);
 	// Observação do system EFETIVO (mesma técnica do test-agent-host): no host durável as trocas de
 	// política vão como delta de meio de conversa e NÃO aparecem em `payload.system`, então o único
 	// jeito de ler o que o modelo recebe é `ctx.getSystemPrompt()` antes de cada requisição. A
@@ -144,6 +144,7 @@ try {
 
 	// ---------------------------------------------------------------- artefato + recursos + config
 	const sourceRoot = resolve(option("--source-root", repo));
+	const HARNESS = readFileSync(join(sourceRoot, "agent/extensions/agent/lib/harness-prompt.md"), "utf8").trim();
 	const artifact = prepareAgentArtifact({ sourceRoot, store, piRoot, log: () => {} });
 	test("artefato preparado dentro do store fictício, com agentRoot próprio", artifact.agentRoot.startsWith(store) && artifact.piRoot === piRoot);
 
@@ -272,19 +273,25 @@ try {
 		assert.ok(fake.messages().length >= 1, "nenhuma requisição chegou ao provider falso");
 		return true;
 	})());
-	test("políticas no system EFETIVO sem modo obrigatório: autonomia 1, complex 0", (() => {
+	test("system EFETIVO: prompt do harness, SYSTEM.md pessoal intacto, só nomes de skills; tools nativas + codemode", (() => {
 		assert.equal(first.observed.length, fake.messages().length, "uma observação por requisição");
 		assert.equal(first.observed[0], systemText(0), "ctx.getSystemPrompt() != system da 1ª requisição (observação não finge)");
 		for (const [index, text] of first.observed.entries()) {
-			assert.equal(count(text, /<agent_autonomy>/g), 1, `requisição ${index} sem autonomia única`);
-			assert.equal(count(text, /<agent_complex>/g), 0, `requisição ${index} com complex em simple`);
+			assert.ok(text.startsWith(HARNESS), `requisição ${index} não começa pelo prompt do harness`);
+			assert.equal(count(text, new RegExp(HARNESS.split("\n")[0], "g")), 1, `requisição ${index} com o harness repetido`);
+			assert.equal(text.indexOf(PERSONAL.system.trim()), HARNESS.length + 2, `requisição ${index}: SYSTEM.md pessoal não segue o harness`);
+			assert.ok(/^Skills in .+: .*computer-use.*\.$/m.test(text), `requisição ${index} sem a linha de nomes de skills`);
+			assert.equal(count(text, /<skills>|<agent_autonomy>|You are a coding assistant running inside pi/g), 0, `requisição ${index} com bloco que o harness substitui`);
 		}
+		// `defer_loading` é o marcador do Pi para tools carregadas sob demanda, não uma tool declarada.
+		const tools = (fake.messages()[0].tools ?? []).filter((tool) => !tool.defer_loading).map((tool) => tool.name).sort();
+		assert.deepEqual(tools, ["bash", "codemode", "edit", "read", "write"], `tools declaradas: ${JSON.stringify(tools)}`);
 		return true;
 	})());
 	test("extensão pessoal homônima preservada no disco e fora da carga dupla", (() => {
-		assert.equal(readFileSync(join(agentDir, "extensions", "checkpoints.ts"), "utf8"), PERSONAL.checkpoints);
+		assert.equal(readFileSync(join(agentDir, "extensions", "meter.ts"), "utf8"), PERSONAL.meter);
 		const exclusions = settingsAfterApply.extensions.filter((entry) => typeof entry === "string" && /^[-!]/.test(entry));
-		assert.ok(exclusions.includes("-extensions/checkpoints.ts"), `sem exclusão da homônima pessoal: ${JSON.stringify(exclusions)}`);
+		assert.ok(exclusions.includes("-extensions/meter.ts"), `sem exclusão da homônima pessoal: ${JSON.stringify(exclusions)}`);
 		return true;
 	})());
 
@@ -311,8 +318,8 @@ try {
 	})());
 
 	const afterDefault = fake.messages().length;
-	const enabledSubagents = await runPi("agora com a equipe", "run3-team");
-	test("subagentes sempre ligados não exigem comando complex nem trocam modelo pessoal", (() => {
+	const enabledSubagents = await runPi("mais uma vez", "run3-again");
+	test("relançamento não troca o modelo pessoal", (() => {
 		assert.equal(enabledSubagents.code, 0, enabledSubagents.err);
 		assert.ok(enabledSubagents.observed.length > 0);
 		for (const payload of fake.messages().slice(afterDefault)) assert.ok(String(payload.model).includes("haiku"));
@@ -323,7 +330,6 @@ try {
 	test("novo processo não cria modo ou contabilidade", (() => {
 		assert.equal(back.code, 0, back.err);
 		assert.ok(back.observed.length > 0);
-		for (const text of back.observed) assert.equal(count(text, /<agent_complex>/g), 0);
 		assert.equal(readFileSync(preferencesPath, "utf8"), preferencesBefore);
 		assert.equal(readFileSync(ledgerPath, "utf8"), "corrupt legacy sentinel");
 		return true;
@@ -353,7 +359,7 @@ try {
 		assert.deepEqual(settings.extensions, personalSettings.extensions, `extensions após rollback: ${JSON.stringify(settings.extensions)}`);
 		assert.equal(settings.defaultModel, personalSettings.defaultModel);
 		assert.equal(settings.defaultThinkingLevel, personalSettings.defaultThinkingLevel);
-		assert.equal(readFileSync(join(agentDir, "extensions", "checkpoints.ts"), "utf8"), PERSONAL.checkpoints);
+		assert.equal(readFileSync(join(agentDir, "extensions", "meter.ts"), "utf8"), PERSONAL.meter);
 		assert.equal(readFileSync(join(agentDir, "SYSTEM.md"), "utf8"), PERSONAL.system);
 		assert.equal(readFileSync(join(agentDir, "keybindings.json"), "utf8"), PERSONAL.keybindings);
 		return true;
