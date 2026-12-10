@@ -53,6 +53,8 @@ try {
 		assert.notEqual(run("echo no > " + outside).status, 0);
 		assert.equal(existsSync(outside), false);
 		assert.notEqual(run("ls " + join(home, ".ssh")).status, 0);
+		assert.equal(run("/bin/ps -o pid= -p $$ > ps.txt").status, 0, "ps runs, so tests that inspect processes leave no stale state");
+		assert.doesNotMatch(closed, /sudo|crontab/);
 	}
 
 	// Skills: names and place only.

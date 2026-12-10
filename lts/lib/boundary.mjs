@@ -43,6 +43,8 @@ export function writableRoots({ home, project, worktrees, extra = [] }) {
 	return [...new Set([...project, worktrees, "/private/tmp", "/private/var/folders", "/dev", ...caches, ...extra].map(canonical))];
 }
 
+// Set-uid tools cannot start inside a sandbox. These two only read process state, so they run outside it.
+const INSPECTION_TOOLS = ["/bin/ps", "/usr/bin/top"];
 const both = (paths) => [...new Set(paths.flatMap((p) => [resolve(p), canonical(p)]))];
 const q = (value) => `"${value.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
 
@@ -57,6 +59,7 @@ export function seatbeltProfile({ home, agentDirs, writable, credentials, sshSoc
 		if (sshSock) lines.push(`(deny network-outbound (literal ${q(sshSock)}))`);
 	}
 	lines.push(`(deny file-read* file-write*\n${[...both(denyDirs).map((p) => `  (subpath ${q(p)})`), ...both(denyFiles).map((p) => `  (literal ${q(p)})`)].join("\n")})`);
+	lines.push(`(allow process-exec\n${INSPECTION_TOOLS.map((p) => `  (literal ${q(p)})`).join("\n")}\n  (with no-sandbox))`);
 	lines.push(`(deny file-write*\n  (require-all\n${both(writable).map((p) => `    (require-not (subpath ${q(p)}))`).join("\n")}))`);
 	return `${lines.join("\n")}\n`;
 }
