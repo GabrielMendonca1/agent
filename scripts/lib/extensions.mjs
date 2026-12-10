@@ -12,7 +12,7 @@
  * também fica, para a entrada não apontar para um caminho inexistente.
  */
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 export const legacyMegamindPath = (store) => resolve(store, "extensions", "megamind");
 
@@ -35,8 +35,13 @@ export function standardExtensionFiles(repoRoot) {
 }
 
 /** `true` se `entry` é o caminho gerenciado, ligado ou desligado. */
-const isManagedEntry = (entry, target) =>
-	typeof entry === "string" && resolve(entry.replace(/^[-!+]/, "").replace(/[\\/]+$/, "")) === target;
+const isManagedEntry = (entry, target) => {
+	if (typeof entry !== "string") return false;
+	// Written by the old codemode wrapper; the LTS harness needs Pi's own code mode.
+	if (/^[-!]builtin:codemode$/.test(entry)) return true;
+	const path = resolve(entry.replace(/^[-!+]/, "").replace(/[\\/]+$/, ""));
+	return path === target || path.startsWith(target + sep);
+};
 
 /**
  * Remove o registro e a cópia do Megamind antigo de `<store>`.
@@ -64,7 +69,7 @@ export function removeLegacyMegamind({ store, agentDir, log = console.log, warn 
 			const temporary = `${settingsFile}.tmp-${process.pid}`;
 			writeFileSync(temporary, `${JSON.stringify(settings, null, 2)}\n`);
 			renameSync(temporary, settingsFile);
-			log(`Megamind antigo tirado do settings do Pi: ${removed.join(", ")}`);
+			log(`Entradas do harness antigo tiradas do settings do Pi: ${removed.join(", ")}`);
 		}
 	}
 	const deletedCopy = existsSync(target);

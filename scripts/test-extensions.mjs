@@ -35,11 +35,11 @@ try {
 		oldCopy(store);
 		write(agentDir, {
 			theme: "dark",
-			extensions: ["/Users/x/ARCA/arca/extensions/arca-megamind", target, "-megamind", `-${target}`, `!${target}/`, "/tmp/other-store/extensions/megamind", "/x/accounts.ts"],
+			extensions: ["/Users/x/ARCA/arca/extensions/arca-megamind", target, "-megamind", `-${target}`, `!${target}/`, `-${target}/index.ts`, "-builtin:codemode", "/tmp/other-store/extensions/megamind", "/x/accounts.ts"],
 			skills: ["/x/skills"],
 		});
 		const result = removeLegacyMegamind({ store, agentDir, ...quiet });
-		assert.deepEqual(result.removed, [target, `-${target}`, `!${target}/`]);
+		assert.deepEqual(result.removed, [target, `-${target}`, `!${target}/`, `-${target}/index.ts`, "-builtin:codemode"]);
 		assert.equal(result.settingsUpdated, true);
 		assert.equal(result.deletedCopy, true);
 		assert.ok(!existsSync(target));
