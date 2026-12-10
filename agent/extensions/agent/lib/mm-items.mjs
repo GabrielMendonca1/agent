@@ -23,19 +23,23 @@ export function hubMessage(raw, company) {
 	const who = authorKind === "human" || authorKind === "person"
 		? (person ?? "a person") + (agent ? " (through agent " + agent + ")" : "") + " [person]"
 		: (agent ?? "an agent") + (person ? " (agent of " + person + ")" : "") + " [agent]";
-	const label = ["[megamind] " + what + " from " + who];
-	label.push("company " + company);
-	if (project) label.push("project " + project);
-	if (session) label.push("from session " + session);
-	if (kind === "request") label.push("reply awaited" + (title ? ": " + title : "") + " (reply with id " + id + ")");
-	else if (kind === "request_update") label.push("your request " + (str(raw.request) ?? id) + (status ? " is " + status : "") + (title ? ": " + title : ""));
-	else if (str(raw.reply_to)) label.push("in reply to " + str(raw.reply_to));
-	label.push("id " + id);
+	// mm builds the label once (mm >= 0.3: raw.label); the rest only serves an older mm.
+	let label = str(raw.label);
+	if (!label) {
+		const parts = ["[megamind] " + what + " from " + who, "company " + company];
+		if (project) parts.push("project " + project);
+		if (session) parts.push("from session " + session);
+		if (kind === "request") parts.push("reply awaited" + (title ? ": " + title : "") + " (reply with id " + id + ")");
+		else if (kind === "request_update") parts.push("your request " + (str(raw.request) ?? id) + (status ? " is " + status : "") + (title ? ": " + title : ""));
+		else if (str(raw.reply_to)) parts.push("in reply to " + str(raw.reply_to));
+		parts.push("id " + id);
+		label = parts.join(" · ");
+	}
 	const files = Array.isArray(raw.attachments) ? raw.attachments.map((a) => str(a?.name)).filter(Boolean) : [];
 	const body = [str(raw.body), str(raw.result) && "Result: " + str(raw.result), files.length ? "Attachments (download with the fetch tool): " + files.join(", ") : undefined].filter(Boolean).join("\n\n");
 	return {
 		key: "hub:" + company + ":" + kind + ":" + id + ":" + (raw.version ?? status ?? 0),
-		text: label.join(" · ") + "\n\n" + (body || "(no text)"),
+		text: label + "\n\n" + (body || "(no text)"),
 		wake: raw.wake !== false,
 		interrupt: raw.steer?.mode === "interrupt",
 	};
@@ -46,6 +50,7 @@ export function localMessage(raw) {
 	if (!raw || typeof raw !== "object" || raw.control) return undefined;
 	const id = str(raw.id);
 	if (!id) return undefined;
+	if (str(raw.label)) return { key: "local:" + id, text: str(raw.label) + "\n\n" + (str(raw.body) ?? "(no text)"), wake: true, interrupt: raw.steer?.mode === "interrupt" };
 	const label = ["[megamind] local message from session " + (str(raw.from_label) ?? "?") + " (" + (str(raw.from_harness) ?? "agent") + ", " + (str(raw.from_session_id) ?? "?") + ") [agent, this computer]"];
 	if (raw.ask) label.push("reply awaited (local_send with reply_to " + id + ")");
 	else if (str(raw.reply_to)) label.push("in reply to " + str(raw.reply_to));

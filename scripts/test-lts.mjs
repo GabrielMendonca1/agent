@@ -86,6 +86,8 @@ try {
 	assert.match(ask.text, /answer each point$/);
 	assert.equal(hubMessage({ kind: "message", id: "m1", author_kind: "human", author_name: "Ana", body: "oi" }, "arca").text.split("\n")[0], "[megamind] message from Ana [person] · company arca · id m1");
 	assert.equal(hubMessage({ kind: "control", id: "c1" }, "arca"), undefined);
+	assert.equal(hubMessage({ kind: "ask", id: "r9", label: "[megamind] request from X [agent] · company omni · id r9", body: "b" }, "omni").text, "[megamind] request from X [agent] · company omni · id r9\n\nb");
+	assert.equal(localMessage({ id: "L9", label: "[megamind] local message · id L9", body: "hi" }).text, "[megamind] local message · id L9\n\nhi");
 	assert.equal(hubMessage({ kind: "message", id: "m2", body: "fyi", wake: false }, "arca").wake, false);
 	assert.notEqual(hubMessage({ kind: "request_update", id: "u", request: "r1", status: "done" }, "omni").key, hubMessage({ kind: "request_update", id: "u", request: "r1", status: "accepted" }, "omni").key);
 	const local = localMessage({ id: "L1", from_label: "pi · app", from_harness: "pi", from_session_id: "s2", body: "ping", ask: true });

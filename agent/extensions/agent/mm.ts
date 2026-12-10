@@ -89,7 +89,7 @@ export default function (pi: ExtensionAPI) {
 
 	async function open(ctx: ExtensionContext) {
 		if (opened || stopped || !session) return;
-		await call("POST", "/v1/sessions", { session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm", ...(ctx.sessionManager.getSessionName?.() ? { label: ctx.sessionManager.getSessionName() } : {}) });
+		await call("POST", "/v1/sessions", { session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm", ...(process.env.MEGAMIND_OPEN_COMMAND_ID ? { open_command_id: process.env.MEGAMIND_OPEN_COMMAND_ID } : {}), ...(process.env.MEGAMIND_ORIGIN_SESSION ? { origin_session_id: process.env.MEGAMIND_ORIGIN_SESSION } : {}), ...(ctx.sessionManager.getSessionName?.() ? { label: ctx.sessionManager.getSessionName() } : {}) });
 		opened = true;
 		connect();
 	}
