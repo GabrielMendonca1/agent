@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createBashTool, getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_TIMEOUT_S, boundaryPrompt, canonical, fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "../lib/boundary.mjs";
+import { DEFAULT_TIMEOUT_S, boundaryPrompt, canonical, fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "./lib/boundary.mjs";
 
 // The boundary limits what the agent may do, never how it works: bash runs under an OS
 // sandbox, Pi's file tools follow the same rules, and the user widens both with grants.

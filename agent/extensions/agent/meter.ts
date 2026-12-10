@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { addUsage, meterLine } from "../lib/meter-line.mjs";
+import { addUsage, meterLine } from "./lib/meter-line.mjs";
 
 // The meter: after each turn one line of facts lands in a tool result and stays there,
 // so the history is append-only. The budget is the host's limit on spending.

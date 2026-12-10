@@ -1,14 +1,15 @@
 #!/usr/bin/env node
-// Gate for the LTS harness (lts/): the meter, the boundary rules, the skills line and the installer.
+// Gate for the LTS harness: the prompt, the meter, the boundary rules and the skills line.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLOSED_LINES, OPEN_LINE, boundaryPrompt, fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "../lts/lib/boundary.mjs";
-import { addUsage, meterLine } from "../lts/lib/meter-line.mjs";
-import { skillsLine } from "../lts/lib/skills-line.mjs";
+import { CLOSED_LINES, OPEN_LINE, boundaryPrompt, fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
+import { addUsage, meterLine } from "../agent/extensions/agent/lib/meter-line.mjs";
+import { harnessPrompt } from "../agent/extensions/agent/lib/harness-prompt.mjs";
+import { skillsLine } from "../agent/extensions/agent/lib/skills-line.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const home = realpathSync(homedir());
@@ -62,22 +63,22 @@ try {
 	assert.equal(skillsLine(prompt), "head\nSkills in /s (each a directory with a SKILL.md): agenda, pr.\ntail");
 	assert.equal(skillsLine("no skills here"), "no skills here");
 
-	// Installer: copies the harness, keeps the user's settings, leaves the approved prompt untouched.
-	const profile = join(temp, "profile");
-	execFileSync(process.execPath, [join(repo, "lts", "install.mjs"), "--dir", profile, "--from", join(temp, "empty")], { stdio: "ignore" });
-	const settings = JSON.parse(readFileSync(join(profile, "settings.json"), "utf8"));
-	assert.deepEqual(settings.defaultTools, ["read", "write", "edit", "bash", "codemode"]);
-	assert.deepEqual(settings.codemode, { mode: "on", inlineBudget: 0 });
-	assert.equal(readFileSync(join(profile, "SYSTEM.md"), "utf8"), readFileSync(join(repo, "lts", "SYSTEM.md"), "utf8"));
-	for (const file of ["extensions/meter.ts", "extensions/boundary.ts", "extensions/skills.ts", "lib/boundary.mjs", "skills/debug/SKILL.md"]) assert.ok(existsSync(join(profile, file)), file);
-	assert.equal(existsSync(join(profile, "skills", "handoff")), false);
-	assert.equal(existsSync(join(profile, "auth.json")), false);
-	const system = readFileSync(join(repo, "lts", "SYSTEM.md"), "utf8");
+	const system = readFileSync(join(repo, "agent", "extensions", "agent", "lib", "harness-prompt.md"), "utf8");
 	assert.ok(system.length < 700 && system.trim().split("\n").length === 8, "the harness prompt is the eight approved lines");
 	// The prompt says what is true: open by default, and the sandbox text only when the sandbox is on.
 	assert.ok(system.includes(OPEN_LINE));
 	assert.equal(boundaryPrompt(system, false), system);
 	assert.ok(boundaryPrompt(system, true).includes(CLOSED_LINES) && !boundaryPrompt(system, true).includes(OPEN_LINE));
+	// The harness text replaces Pi's default prompt; a SYSTEM.md the user wrote follows it untouched.
+	const harness = system.trim();
+	const piDefault = "You are a coding assistant running inside pi, a coding agent harness.\n\n<tools>\n- read\n</tools>\n\n<rules>\n- Be concise\n</rules>\n\n<docs>\nPi documentation\n</docs>\n\n<cwd>\n/w\n</cwd>";
+	assert.equal(harnessPrompt(piDefault, harness, undefined), harness + "\n\n<cwd>\n/w\n</cwd>");
+	assert.equal(harnessPrompt("My rules.\n\n<cwd>\n/w\n</cwd>", harness, "My rules."), harness + "\n\nMy rules.\n\n<cwd>\n/w\n</cwd>");
+	assert.equal(harnessPrompt(harness + "\n\n<cwd>\n/w\n</cwd>", harness, harness), harness + "\n\n<cwd>\n/w\n</cwd>");
+	// What ships is what the two extension trees contain.
+	const tree = (dir) => readdirSync(join(repo, "agent", "extensions", dir)).sort();
+	assert.deepEqual(tree("agent"), ["accounts.ts", "boundary.ts", "lib", "meter.ts", "mm.ts", "prompt.ts", "tui", "whimsical.ts"]);
+	assert.deepEqual(tree("brain-live"), ["cache-keeper.ts", "lib"]);
 	console.log("lts: ok");
 } finally {
 	rmSync(temp, { recursive: true, force: true });

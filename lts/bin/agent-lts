@@ -1,6 +1,0 @@
-#!/usr/bin/env bash
-# Runs Pi with the LTS profile. The profile's SYSTEM.md is the harness prompt;
-# APPEND_SYSTEM.md beside it is the user's own text.
-set -euo pipefail
-export PI_CODING_AGENT_DIR="${AGENT_LTS_DIR:-$HOME/.agent-lts}"
-exec "${AGENT_LTS_PI:-$HOME/.local/share/agent/current/bin/pi}" "$@"

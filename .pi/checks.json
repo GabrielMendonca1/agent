@@ -56,6 +56,6 @@
     {"name": "cache-keeper", "cmd": "node scripts/test-cache-keeper.mjs", "tags": ["runtime", "fast"], "inputs": ["scripts/test-cache-keeper.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "agent-distribution", "cmd": "node scripts/test-install-artifact.mjs", "tags": ["integration", "agent"], "timeoutMs": 180000, "inputs": ["scripts/test-install-artifact.mjs", "scripts/**", ".gitattributes"]},
     {"name": "bench-dry", "cmd": "node scripts/bench/run.mjs --dry --tasks all", "tags": ["slow"], "inputs": ["scripts/bench/run.mjs", "scripts/bench/**"]},
-    {"name": "lts", "cmd": "node scripts/test-lts.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-lts.mjs", "lts/**", "agent/skills/**"]}
+    {"name": "lts", "cmd": "node scripts/test-lts.mjs", "tags": ["fast", "agent"], "inputs": ["scripts/test-lts.mjs", "agent/extensions/**"]}
   ]
 }
