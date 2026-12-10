@@ -4,7 +4,7 @@
  *   Default  → modelo da sessão e dos chats novos (o Pi grava o último usado)
  *   demais   → agent-models.json no perfil Agent: `subagent` usa `model: tier:<nome>`.
  *
- * Papéis nativos (scout/worker/planner/reviewer/visual) aparecem sempre, com o
+ * Papéis nativos (scout/worker/planner/reviewer/visual/gemini) aparecem sempre, com o
  * modelo/thinking/origem efetivos. Escolher ali lista primeiro os pares autorizados em
  * `roleModels` e depois todo modelo disponível; confirmado, promove o escolhido a
  * preferência daquele papel (autorizando-o, se era novo, com o thinking da preferência
@@ -18,9 +18,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { getSelectListTheme } from "@earendil-works/pi-coding-agent";
 import { Container, fuzzyFilter, Input, Key, matchesKey, type SelectItem, SelectList, Spacer, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getAgentPreferences, isChild, runtimeEnabled, setAgentPreferences } from "../../core/client.mjs";
-import { AGY_FAMILIES, AGY_THINKING, agyFamilyRef, DEFAULT_GEMINI_MODEL, getGeminiPreference, resolveAgyFamily, setGeminiPreference } from "./lib/tiers.ts";
-import { isGoogleApiModel, loadRoleModels, loadSwarmModels, loadTiers, MODELS_FILE, ROLE_NAMES, type RoleModelChoice, setRolePreference, setRoleThinking, setSwarmModel, setSwarmThinking, SWARM_SLOTS, type SwarmSlot, THINKING_LEVELS as THINKING, TIER_NAMES, type Tier, type TierName, type TiersFile, updateTier } from "./lib/tiers.ts";
-import { type AgentConfig, discoverAgents } from "./subagent/agents.ts";
+import { DEFAULT_ROLE_MODELS, isGoogleApiModel, loadRoleModels, loadSwarmModels, loadTiers, MODELS_FILE, ROLE_NAMES, type RoleModelChoice, setRolePreference, setRoleThinking, setSwarmModel, setSwarmThinking, SWARM_SLOTS, type SwarmSlot, THINKING_LEVELS as THINKING, TIER_NAMES, type Tier, type TierName, type TiersFile, updateTier } from "./lib/tiers.ts";
 
 const SWARM_INHERIT: Record<SwarmSlot, string> = { writer: "worker", reviewer: "reviewer", board: "papel da task" };
 const step = <T,>(levels: readonly T[], current: T, dir: 1 | -1): T => levels[(levels.indexOf(current) + dir + levels.length) % levels.length];
@@ -32,6 +30,7 @@ const PROVIDERS: Record<string, { glyph: string; color: string; name: string }> 
 	"openai-codex": { glyph: "⬢", color: "success", name: "OpenAI" },
 	openai: { glyph: "⬢", color: "success", name: "OpenAI" },
 	anthropic: { glyph: "✳", color: "warning", name: "Anthropic" },
+	"google-ai-ultra": { glyph: "✦", color: "accent", name: "Google AI Ultra" },
 	openrouter: { glyph: "◈", color: "muted", name: "OpenRouter" },
 };
 const OTHER = { glyph: "●", color: "dim", name: "" };
@@ -149,7 +148,7 @@ class ModelPicker extends Container {
 }
 
 type Row = (
-	| { kind: "session" | "support" | "tier" | "role" | "agy"; id: string }
+	| { kind: "session" | "support" | "tier" | "role"; id: string }
 	| { kind: "swarm"; id: SwarmSlot }
 ) & {
 	label: string;
@@ -187,6 +186,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			let data: TiersFile | undefined;
 			let roleChoices: Record<string, RoleModelChoice[]> = {};
+			// Papéis ainda na allowlist padrão do Agent (sem entrada no arquivo).
+			const defaultRoles = new Set<string>();
 			let swarmChoices: Partial<Record<SwarmSlot, RoleModelChoice>> = {};
 			let configError: string | undefined;
 			const invalidSwarmSlots = new Set<SwarmSlot>();
@@ -210,45 +211,11 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const config = data ?? loadTiers();
 				roleChoices = loadRoleModels(config);
+				for (const role of Object.keys(DEFAULT_ROLE_MODELS)) if (!config.roleModels || !Object.hasOwn(config.roleModels, role)) defaultRoles.add(role);
 				swarmChoices = loadSwarmModels(config, invalidSwarmSlots);
 			} catch (err) {
 				configError = err instanceof Error ? err.message : String(err);
 			}
-			let gemini: AgentConfig | undefined;
-			try {
-				gemini = discoverAgents(ctx.cwd, "user").agents.find((agent) => agent.name === "gemini");
-			} catch { /* A broken role file must not block the Pi model panel. */ }
-			const showAgy = !gemini || gemini.runner === "agy";
-			let geminiChoice: RoleModelChoice | undefined;
-			let geminiError: string | undefined;
-			if (showAgy) {
-				try {
-					geminiChoice = getGeminiPreference(data);
-				} catch (err) {
-					geminiError = err instanceof Error ? err.message : String(err);
-				}
-			}
-			const agyOptions = AGY_FAMILIES.map((family) => ({
-				value: agyFamilyRef(family.id), label: family.label, description: family.levels?.join(" / ") ?? "ID fixo · thinking via effort",
-			}));
-			const nativeFamily = AGY_FAMILIES.find(({ id, levels }) =>
-				levels ? levels.some((level) => `${id}-${level}` === gemini?.model) : id === gemini?.model,
-			);
-			const frontmatterThinking = gemini?.thinking ??
-				nativeFamily?.levels?.find((level) => `${nativeFamily.id}-${level}` === gemini?.model);
-			const agyChoice = () => geminiChoice ?? {
-				model: nativeFamily ? agyFamilyRef(nativeFamily.id) : DEFAULT_GEMINI_MODEL.model,
-				thinking: AGY_THINKING.find((level) => level === frontmatterThinking) ?? DEFAULT_GEMINI_MODEL.thinking,
-			};
-			const writeAgyChoice = (choice: RoleModelChoice) => {
-				try {
-					setGeminiPreference(choice);
-					geminiChoice = choice;
-					geminiError = undefined;
-				} catch (err) {
-					ctx.ui.notify(`erro salvando gemini: ${err instanceof Error ? err.message : String(err)}`, "error");
-				}
-			};
 			const options = modelOptions(ctx, pilot);
 			const currentDefault = () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "");
 			const normalModel = (model?: string | null) => isGoogleApiModel(model) ? "" : model ?? "";
@@ -267,7 +234,7 @@ export default function (pi: ExtensionAPI) {
 				};
 				// Papel nativo: a allowlist do models.json decide modelo E thinking (par autorizado).
 				// Papel sem allowlist não é escondido: aparece com a origem real (frontmatter/slot).
-				const roleIds = [...ROLE_NAMES, ...Object.keys(roleChoices).filter((r) => !ROLE_NAMES.includes(r as any) && !(showAgy && r === "gemini"))];
+				const roleIds = [...ROLE_NAMES, ...Object.keys(roleChoices).filter((r) => !ROLE_NAMES.includes(r as any))];
 				const roleRows: Row[] = roleIds.map((role) => ({
 					kind: "role",
 					id: role,
@@ -277,20 +244,9 @@ export default function (pi: ExtensionAPI) {
 					extra: () => {
 						const choice = roleChoices[role]?.[0];
 						if (!choice) return [configError ? "config inválida" : pilot ? "frontmatter/slot" : "frontmatter"];
-						return ["models.json", choice.thinking];
+						return [defaultRoles.has(role) ? "padrão" : "models.json", choice.thinking];
 					},
 				}));
-				if (showAgy) roleRows.push({
-					kind: "agy", id: "gemini", label: "gemini", description: "papel · Antigravity CLI",
-					model: () => geminiChoice?.model ?? (!nativeFamily && gemini?.model ? gemini.model : agyChoice().model),
-					extra: () => {
-						if (geminiError) return ["config inválida"];
-						if (!geminiChoice && (gemini?.model || gemini?.thinking)) return ["frontmatter", frontmatterThinking ?? ""];
-						const choice = agyChoice();
-						const actual = resolveAgyFamily(choice).thinking;
-						return [geminiChoice ? "models.json" : "padrão", actual === choice.thinking ? actual : `${choice.thinking} → ${actual}`];
-					},
-				});
 				const swarmRows: Row[] = SWARM_SLOTS.map((slot) => ({
 					kind: "swarm",
 					id: slot,
@@ -351,16 +307,6 @@ export default function (pi: ExtensionAPI) {
 
 				const cycle = (dir: 1 | -1) => {
 					const row = rows[cursor];
-					if (row.kind === "agy") {
-						if (geminiError || (!geminiChoice && gemini?.model && !nativeFamily)) {
-							ctx.ui.notify("gemini: escolha uma família com Enter antes de mudar o thinking", "warning");
-							return;
-						}
-						const choice = agyChoice();
-						const cur = AGY_THINKING.findIndex((level) => level === choice.thinking);
-						writeAgyChoice({ ...choice, thinking: AGY_THINKING[(cur + dir + AGY_THINKING.length) % AGY_THINKING.length] });
-						return;
-					}
 					if (row.kind === "role" || row.kind === "swarm") {
 						const choice = row.kind === "role" ? roleChoices[row.id]?.[0] : swarmChoices[row.id];
 						if (!choice) {
@@ -369,7 +315,10 @@ export default function (pi: ExtensionAPI) {
 						}
 						const next = (thinking: string) => step(THINKING, thinking, dir);
 						try {
-							if (row.kind === "role") roleChoices = { ...roleChoices, [row.id]: setRoleThinking(row.id, next) };
+							if (row.kind === "role") {
+								roleChoices = { ...roleChoices, [row.id]: setRoleThinking(row.id, next) };
+								defaultRoles.delete(row.id);
+							}
 							else swarmChoices = setSwarmThinking(row.id, next);
 						} catch (err) {
 							ctx.ui.notify(`erro salvando thinking de ${row.label}: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -389,13 +338,6 @@ export default function (pi: ExtensionAPI) {
 				};
 				const openPicker = () => {
 					const row = rows[cursor];
-					if (row.kind === "agy") {
-						picker = new ModelPicker(row.label, row.description, agyOptions, row.model(), (model) => {
-							writeAgyChoice({ ...agyChoice(), model });
-							picker = null;
-						}, () => { picker = null; }, theme);
-						return;
-					}
 					const rowError = row.kind === "swarm" || row.kind === "role" ? configError : undefined;
 					if (rowError) {
 						ctx.ui.notify(`erro lendo ${MODELS_FILE}: ${rowError}`, "error");
@@ -447,8 +389,11 @@ export default function (pi: ExtensionAPI) {
 							(v) => {
 								// Enter aqui é a confirmação do usuário: grava só a preferência deste papel.
 								try {
+									// Repetir a preferência atual não grava nada: o papel continua no padrão.
+									const unchanged = choices[0]?.model === v;
 									roleChoices = { ...roleChoices, [row.id]: setRolePreference(row.id, v, allowedIds.has(v) ? undefined : (current) => current?.thinking ?? "medium") };
 									const chosen = roleChoices[row.id][0];
+									if (!unchanged) defaultRoles.delete(row.id);
 									ctx.ui.notify(`${row.id}: ${chosen.model} · thinking ${chosen.thinking}`, "info");
 								} catch (err) {
 									ctx.ui.notify(`erro salvando preferência de ${row.id}: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -510,7 +455,7 @@ export default function (pi: ExtensionAPI) {
 								: r.kind === "swarm"
 									? theme.fg("dim", configError || invalidSwarmSlots.has(r.id) ? "config inválida" : `herda ${SWARM_INHERIT[r.id]}`)
 									: theme.fg("dim", "—")
-							: badge(theme, id, r.kind === "agy" ? agyOptions.find((o) => o.value === id)?.label ?? id : prettyName(ctx, id), sel);
+							: badge(theme, id, prettyName(ctx, id), sel);
 						const extra = r
 							.extra()
 							.filter(Boolean)

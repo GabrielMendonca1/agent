@@ -23,7 +23,7 @@ import { tryLock } from "./lockfile.ts";
 /** Everything needed to rebuild the child argv byte for byte on `continue`. */
 export interface ChildInvocation {
 	version: 1;
-	/** `agy` keeps no Pi JSONL: such tasks can only be relaunched. */
+	/** Always "pi" now. Legacy records may hold "agy" (removed runner, no Pi JSONL): such tasks can only be relaunched. */
 	runner: "pi" | "agy";
 	agent: string;
 	agentSource: "bundled" | "user" | "project";

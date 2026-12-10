@@ -19,7 +19,6 @@ export interface AgentConfig {
 	 * role of the same name.
 	 */
 	skills?: string[];
-	runner?: "agy";
 	model?: string;
 	thinking?: string;
 	/** Brief fields this role refuses to run without (frontmatter `brief_required`). */
@@ -49,7 +48,6 @@ type AgentFrontmatter = {
 	description?: unknown;
 	tools?: unknown;
 	skills?: unknown;
-	runner?: unknown;
 	model?: unknown;
 	thinking?: unknown;
 	brief_required?: unknown;
@@ -121,7 +119,6 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			description: frontmatter.description,
 			tools: parseNameList(frontmatter.tools),
 			...(Object.hasOwn(frontmatter, "skills") ? { skills: parseSkillList(frontmatter.skills) } : {}),
-			...(frontmatter.runner === "agy" ? { runner: "agy" as const } : {}),
 			model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
 			thinking: typeof frontmatter.thinking === "string" ? frontmatter.thinking : undefined,
 			briefRequired: parseNameList(frontmatter.brief_required),

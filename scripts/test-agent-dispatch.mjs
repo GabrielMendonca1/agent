@@ -90,6 +90,23 @@ try {
     const geminiRegistry = { getAll: () => [{ provider: 'google', id: 'economico', name: 'economico' }], hasConfiguredAuth: () => true };
     assert.equal(jobs.nextRoleModel('worker', 'test/principal', { ...defaults, resources: { supportModel: 'economico' } }, roleFiles, geminiRegistry), undefined, 'fallback passa pelo modelRegistry');
     checks++; console.log('ok fallback de cota: próximo modelo da lista do papel ou do par do piloto, nunca fora da allowlist');
+
+    // gemini: papel Pi com allowlist padrão do Google AI Ultra (sem entrada no arquivo).
+    const ultra = (id) => `google-ai-ultra/${id}`;
+    const ultraRegistry = { getAll: () => ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen'].map((id) => ({ provider: 'google-ai-ultra', id, name: id })), hasConfiguredAuth: () => true };
+    for (const opts of [defaults, { model: 'test/principal' }]) {
+      const gem = jobs.resolveJobTaskModels([{ agent: 'gemini', task: 'g' }], opts, [{ name: 'gemini' }], ultraRegistry);
+      assert.equal(gem.ok, true, gem.error);
+      assert.deepEqual(gem.tasks[0], { agent: 'gemini', task: 'g', model: ultra('gemini-4-neon'), thinking: 'high' }, 'gemini usa google-ai-ultra/gemini-4-neon high');
+    }
+    const carbon = jobs.resolveJobTaskModels([{ agent: 'gemini', task: 'g', model: ultra('gemini-4-carbon') }], defaults, [{ name: 'gemini' }], ultraRegistry);
+    assert.deepEqual([carbon.tasks?.[0].model, carbon.tasks?.[0].thinking], [ultra('gemini-4-carbon'), 'high'], 'override dentro da allowlist do gemini');
+    const outside = jobs.resolveJobTaskModels([{ agent: 'gemini', task: 'g', model: 'test/principal' }], defaults, [{ name: 'gemini' }], ultraRegistry);
+    assert.equal(outside.ok, false, 'gemini recusa modelo fora da allowlist');
+    const googleApi = jobs.resolveJobTaskModels([{ agent: 'worker', task: 'w', model: 'google/gemini-4-neon' }], { model: 'test/principal' }, roleFiles);
+    assert.match(googleApi.error ?? '', /only through the Google AI Ultra plan \(google-ai-ultra\), not the pay-per-use Google API/);
+    assert.deepEqual(jobs.nextRoleModel('gemini', ultra('gemini-4-neon'), defaults, [{ name: 'gemini' }], ultraRegistry), { model: ultra('gemini-4-carbon'), thinking: 'high' }, 'cota do gemini cai para o próximo da allowlist');
+    checks++; console.log('ok gemini: google-ai-ultra/gemini-4-neon high por padrão, allowlist neon/carbon/hydrogen, Google API bloqueada');
   }
 
   // Classificação de cota: só o erro do provedor/runner, nunca o texto do modelo.
@@ -99,6 +116,7 @@ try {
       'Codex error: The usage limit has been reached',
       '529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
       '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}',
+      'Google AI Ultra allowance used up (429); resets at 2026-12-01T00:00:00Z',
       'You exceeded your current quota, please check your plan',
       'Model is at capacity, try again later',
     ]) assert.equal(runner.classifyProviderError(text), 'quota', text);
@@ -450,9 +468,8 @@ try {
     const agentsMod = await jiti.import(join(repo, 'agent/extensions/brain-live/subagent/agents.ts'));
     const bundled = agentsMod.discoverAgents(root, 'user').agents;
     const skillsOf = (list, name) => list.find((a) => a.name === name)?.skills;
-    assert.deepEqual(skillsOf(bundled, 'worker'), ['debug', 'tdd']);
+    for (const name of ['worker', 'gemini']) assert.deepEqual(skillsOf(bundled, name), ['debug', 'tdd'], `${name}: skills [debug, tdd]`);
     for (const name of ['scout', 'reviewer', 'visual', 'planner']) assert.deepEqual(skillsOf(bundled, name), [], `${name}: skills []`);
-    assert.equal(skillsOf(bundled, 'gemini'), undefined, 'gemini (agy): no field');
     const userRoles = join(process.env.PI_CODING_AGENT_DIR, 'agents');
     mkdirSync(userRoles, { recursive: true });
     writeFileSync(join(userRoles, 'worker.md'), '---\nname: worker\ndescription: personal\ntools: read\n---\nx');

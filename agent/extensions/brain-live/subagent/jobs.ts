@@ -18,7 +18,7 @@ import * as path from "node:path";
 import { type ModelRegistry, type ModelRuntime, resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { commitWip, gateSummary, gcWorktrees, isolateWriters, manageWorktrees, plannedIsolation, worktreeSkillError, worktreeSummary } from "./worktrees.ts";
 import { hasOtherActiveWriter, registerWorkspace, unregisterWorkspace } from "./workspace.ts";
-import { getRoleModelChoices, isGoogleApiModel, resolveGeminiPreference, resolveModelRef, resolveRoleModel, type RoleModelChoice } from "../lib/tiers.ts";
+import { getRoleModelChoices, GOOGLE_API_BLOCKED, isGoogleApiModel, resolveModelRef, resolveRoleModel, type RoleModelChoice } from "../lib/tiers.ts";
 import type { AgentConfig, AgentScope } from "./agents.ts";
 import type { ChildSkills } from "./skills.ts";
 import { releaseAll } from "./lockfile.ts";
@@ -148,8 +148,6 @@ export interface JobTaskSpec {
 	slot?: "apoio" | "principal";
 	/** Populated internally from the authorized model-role pair; never caller-controlled. */
 	thinking?: string;
-	/** Internal: model/thinking already came from the agy role preference (/models), not from the caller. */
-	agyResolved?: boolean;
 	/** Audit, written by the manager: per-task lifecycle, child session and usage. */
 	state?: TaskState;
 	sessionFile?: string;
@@ -212,7 +210,7 @@ export const QUOTA_FALLBACK_MESSAGE =
 export type TaskState = "running" | "completed" | "failed" | "not_run" | "interrupted";
 
 /** Config do papel no próprio arquivo .md do usuário (`model:`/`tier:`/`thinking:`). */
-export type RoleFileConfig = Pick<AgentConfig, "name" | "runner" | "model" | "thinking">;
+export type RoleFileConfig = Pick<AgentConfig, "name" | "model" | "thinking">;
 type DispatchModelRegistry = Pick<ModelRegistry, "getAll" | "hasConfiguredAuth">;
 
 function piModelFilter(registry?: DispatchModelRegistry): typeof isGoogleApiModel {
@@ -251,21 +249,8 @@ export function resolveJobTaskModels(
 	swarmPresets?: readonly (RoleModelChoice | undefined)[],
 ): { ok: true; tasks: JobTaskSpec[] } | { ok: false; error: string } {
 	const isBlocked = piModelFilter(registry);
-	const externalTask = (task: JobTaskSpec): JobTaskSpec | undefined => {
-		const role = roleFiles?.find((file) => file.name === task.agent);
-		if (role?.runner !== "agy") return undefined;
-		// Dispatch resolves once before approval and launch() resolves again: the
-		// model filled by the first pass is the role preference, not a caller override.
-		if (task.agyResolved) return task;
-		if (task.model !== undefined) {
-			const source = role.name === "gemini" ? "choose its model in /models" : "set a native model ID in the role file";
-			throw new Error(`Agent: ${task.agent} uses agy; ${source} instead of passing a Pi model override.`);
-		}
-		const choice = role.name === "gemini" ? resolveGeminiPreference(role) : undefined;
-		return { ...task, ...choice, agyResolved: true };
-	};
 	const checkPiModel = (model: string | undefined) => {
-		if (isBlocked(model)) throw new Error("Agent: Google API models are not available for Pi subagents. Choose another model in /models or use the gemini role via agy.");
+		if (isBlocked(model)) throw new Error(`Agent: ${GOOGLE_API_BLOCKED} Choose another model in /models.`);
 	};
 	const withSwarmPreset = (task: JobTaskSpec, i: number): JobTaskSpec | undefined => {
 		// Only user-configured presets may bypass role/slot allowlists, never a tool override.
@@ -287,7 +272,7 @@ export function resolveJobTaskModels(
 			const configuredSupport = defaults.resources.supportModel;
 			const support = () => configuredSupport && !isBlocked(configuredSupport) ? configuredSupport : primary;
 			return { ok: true, tasks: tasks.map((task, i) => {
-				const configured = externalTask(task) ?? withSwarmPreset(task, i);
+				const configured = withSwarmPreset(task, i);
 				if (configured) return configured;
 				checkPiModel(task.model);
 				if (!primary) throw new Error("Agent: parent model unavailable.");
@@ -317,7 +302,7 @@ export function resolveJobTaskModels(
 		return {
 			ok: true,
 			tasks: tasks.map((task, i) => {
-				const configured = externalTask(task) ?? withSwarmPreset(task, i);
+				const configured = withSwarmPreset(task, i);
 				if (configured) return configured;
 				checkPiModel(task.model);
 				const selected = resolveRoleModel(task.agent, task.model, { isBlocked });
@@ -344,7 +329,7 @@ export function nextRoleModel(agent: string, current: string | undefined, defaul
 		if (own !== undefined) list = own.map((choice) => choice.model);
 		else {
 			const file = roleFiles.find((role) => role.name === agent);
-			if (!defaults?.resources || !defaults.model || file?.runner === "agy" || file?.model || file?.thinking) return undefined;
+			if (!defaults?.resources || !defaults.model || file?.model || file?.thinking) return undefined;
 			list = [defaults.model, defaults.resources.supportModel || defaults.model];
 		}
 	} catch {
@@ -923,7 +908,6 @@ export class SubagentJobManager {
 
 	/** Aquecimento fire-and-forget do prefixo de `task.agent` (ver prefetchPolicy). */
 	private prefetchRole(job: ActiveJob, spec: LaunchSpec, task: JobTaskSpec, signal: AbortSignal): void {
-		if (spec.agents.find((role) => role.name === task.agent)?.runner === "agy") return;
 		const key = prefixKey(task, spec.cwd);
 		if (!prefetchAllowed(spec, key, Date.now()) || signal.aborted) return;
 		const ttlMs = cacheTtlSeconds() * 1000;
@@ -1141,7 +1125,7 @@ export class SubagentJobManager {
 					entry.closedReason = undefined;
 				} else {
 					entry.lifecycle = "closed";
-					entry.closedReason = task.invocation?.runner === "agy" ? "agy runner keeps no Pi session" : "the task never started a child session";
+					entry.closedReason = task.invocation && task.invocation.runner !== "pi" ? `legacy ${task.invocation.runner} runner keeps no Pi session` : "the task never started a child session";
 				}
 			});
 		});
@@ -1468,17 +1452,17 @@ export class SubagentJobManager {
 
 	/**
 	 * Refusals for `continue`, checked before anything is anchored or locked:
-	 * unknown handle, agy runner, still running, closed, worktree gone, no session.
+	 * unknown handle, legacy non-Pi runner, still running, closed, worktree gone, no session.
 	 */
-	continueBlocker(sessionId: string, handle: string, agents: AgentConfig[], model?: string): { ok: true; entry: HandleEntry & { sessionFile: string }; invocation: ChildInvocation } | { ok: false; error: string } {
+	continueBlocker(sessionId: string, handle: string, model?: string): { ok: true; entry: HandleEntry & { sessionFile: string }; invocation: ChildInvocation } | { ok: false; error: string } {
 		if (!isSafeId(sessionId)) return { ok: false, error: "Unsafe session id; refusing to continue." };
 		const registry = readRegistry(this.deps.baseDir, sessionId);
 		const entry = registry.handles[handle];
 		if (!entry) return { ok: false, error: `Unknown handle ${handle} in this session. Use action "list" to see handles.` };
 		const invocation = entry.invocation;
-		const roleRunner = agents.find((a) => a.name === entry.agent)?.runner;
-		if (invocation?.runner === "agy" || (!invocation && roleRunner === "agy"))
-			return { ok: false, error: `Handle ${entry.handle} ran on the agy runner (${entry.agent}), which keeps no Pi session to resume. Use action "launch" with a fresh brief.` };
+		// Records from the removed agy runner still load; they have no Pi JSONL to resume.
+		if (invocation && invocation.runner !== "pi")
+			return { ok: false, error: `Handle ${entry.handle} ran on the legacy ${invocation.runner} runner (${entry.agent}), which keeps no Pi session to resume. Use action "launch" with a fresh brief.` };
 		if (entry.lifecycle === "running") {
 			const last = this.active.get(entry.lastJobId)?.record ?? readRecord(this.deps.baseDir, sessionId, entry.lastJobId);
 			if (this.active.has(entry.lastJobId) || (last?.status === "running" && ownedByLiveForeignParent(last)))
@@ -1508,7 +1492,7 @@ export class SubagentJobManager {
 		if (this.active.size >= MAX_ACTIVE_JOBS)
 			return { ok: false, error: `Too many subagent jobs running (${this.active.size}/${MAX_ACTIVE_JOBS}). Wait or cancel one (action: "list" / "cancel").` };
 		if (!isSafeId(spec.jobId)) return { ok: false, error: "Unsafe job id; refusing to continue." };
-		const checked = this.continueBlocker(spec.sessionId, spec.handle, spec.agents, spec.model);
+		const checked = this.continueBlocker(spec.sessionId, spec.handle, spec.model);
 		if (!checked.ok) return checked;
 		const { entry } = checked;
 		let invocation = checked.invocation;
