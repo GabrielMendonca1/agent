@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+// Gate for the LTS harness (lts/): the meter, the boundary rules, the skills line and the installer.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "../lts/lib/boundary.mjs";
+import { addUsage, meterLine } from "../lts/lib/meter-line.mjs";
+import { skillsLine } from "../lts/lib/skills-line.mjs";
+
+const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
+const home = realpathSync(homedir());
+const temp = realpathSync(mkdtempSync(join(tmpdir(), "lts-gate-")));
+const outside = join(home, ".lts-gate-probe-" + process.pid);
+try {
+	// Meter: one line of facts; the budget appears only when one is set.
+	const total = addUsage({ input: 0, cached: 0, output: 0, cost: 0 }, { input: 1200, cacheRead: 48000, cacheWrite: 800, output: 950, cost: { total: 1.416 } });
+	assert.deepEqual(total, { input: 50000, cached: 48000, output: 950, cost: 1.416 });
+	assert.equal(meterLine({ turn: 3, context: 48200, ...total, minutes: 6.6 }), "[harness] turn 3 | context 48.2k tokens | total in 50.0k (cached 48.0k) out 950 | $1.42 | 7 min elapsed");
+	assert.match(meterLine({ turn: 3, context: null, ...total, minutes: 0, budget: 5 }), /context \? tokens.*\| budget \$3\.58 left$/);
+
+	// Grants and environment.
+	assert.deepEqual(parseGrants("credentials, write:/srv/out"), { credentials: true, write: ["/srv/out"] });
+	assert.deepEqual(parseGrants(undefined), { credentials: false, write: [] });
+	assert.throws(() => parseGrants("push"), /Unknown grant/);
+	assert.deepEqual(Object.keys(scrubEnv({ PATH: "/bin", GH_TOKEN: "x", AWS_SECRET_ACCESS_KEY: "x", SSH_AUTH_SOCK: "/s", EDITOR: "vi" }, false)), ["PATH", "EDITOR"]);
+	assert.equal(Object.keys(scrubEnv({ GH_TOKEN: "x" }, true)).length, 1);
+
+	// File tools follow the same rules as the shell.
+	const agentDirs = [join(home, ".agent-lts")];
+	const writable = writableRoots({ home, project: [temp], worktrees: join(temp, "wt") });
+	const deny = (tool, path, credentials = false) => fileDenial({ tool, path, cwd: temp, home, agentDirs, writable, credentials });
+	assert.equal(deny("write", "src/a.ts"), undefined);
+	assert.equal(deny("read", "/etc/hosts"), undefined);
+	assert.match(deny("write", "~/.zshrc"), /outside the writable roots/);
+	assert.match(deny("edit", join(home, "escape.txt")), /outside the writable roots/);
+	assert.match(deny("read", "~/.ssh/id_ed25519"), /holds credentials/);
+	assert.equal(deny("read", "~/.ssh/id_ed25519", true), undefined);
+	assert.match(deny("read", "~/.agent-lts/auth.json", true), /holds credentials/);
+
+	// Seatbelt profile: credentials are closed until granted; the agent's own tokens always are.
+	const closed = seatbeltProfile({ home, agentDirs, writable, credentials: false, sshSock: "/tmp/agent.sock" });
+	const open = seatbeltProfile({ home, agentDirs, writable, credentials: true });
+	assert.match(closed, /com\.apple\.securityd/);
+	assert.match(closed, /Library\/Keychains/);
+	assert.doesNotMatch(open, /securityd|Library\/Keychains|\.ssh/);
+	assert.match(open, /\.agent-lts\/auth\.json/);
+	if (process.platform === "darwin") {
+		const run = (command) => spawnSync("/usr/bin/sandbox-exec", ["-p", closed, "/bin/bash", "-c", command], { cwd: temp, encoding: "utf8" });
+		assert.equal(run("echo ok > inside.txt && cat inside.txt").stdout.trim(), "ok");
+		assert.notEqual(run("echo no > " + outside).status, 0);
+		assert.equal(existsSync(outside), false);
+		assert.notEqual(run("ls " + join(home, ".ssh")).status, 0);
+	}
+
+	// Skills: names and place only.
+	const prompt = "head\n<skills>\nintro\n<available_skills>\n  <skill>\n    <name>agenda</name>\n    <description>Long text.</description>\n    <location>/s/agenda/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>pr</name>\n    <description>More.</description>\n    <location>/s/pr/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>\ntail";
+	assert.equal(skillsLine(prompt), "head\nSkills in /s (each a directory with a SKILL.md): agenda, pr.\ntail");
+	assert.equal(skillsLine("no skills here"), "no skills here");
+
+	// Installer: copies the harness, keeps the user's settings, leaves the approved prompt untouched.
+	const profile = join(temp, "profile");
+	execFileSync(process.execPath, [join(repo, "lts", "install.mjs"), "--dir", profile, "--from", join(temp, "empty")], { stdio: "ignore" });
+	const settings = JSON.parse(readFileSync(join(profile, "settings.json"), "utf8"));
+	assert.deepEqual(settings.defaultTools, ["read", "write", "edit", "bash", "codemode"]);
+	assert.deepEqual(settings.codemode, { mode: "on", inlineBudget: 0 });
+	assert.equal(readFileSync(join(profile, "SYSTEM.md"), "utf8"), readFileSync(join(repo, "lts", "SYSTEM.md"), "utf8"));
+	for (const file of ["extensions/meter.ts", "extensions/boundary.ts", "extensions/skills.ts", "lib/boundary.mjs", "skills/debug/SKILL.md"]) assert.ok(existsSync(join(profile, file)), file);
+	assert.equal(existsSync(join(profile, "skills", "handoff")), false);
+	assert.equal(existsSync(join(profile, "auth.json")), false);
+	const system = readFileSync(join(repo, "lts", "SYSTEM.md"), "utf8");
+	assert.ok(system.length < 800 && system.trim().split("\n").length === 10, "the harness prompt is the ten approved lines");
+	console.log("lts: ok");
+} finally {
+	rmSync(temp, { recursive: true, force: true });
+	rmSync(outside, { force: true });
+}
