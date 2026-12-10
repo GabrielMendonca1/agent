@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Abre o Pi numa HOME temporária com o setup do Agent instalado e confere que ele sobe limpo:
- * nenhuma extensão falha ao carregar e as tools das extensões aparecem no system prompt.
+ * nenhuma extensão falha ao carregar e o modelo recebe só read, write, edit, bash e codemode.
  *
  * Usa o Pi já instalado no store (`<store>/current`), porque é esse o binário que o sócio vai
  * abrir; sem store instalado o teste pula. Nada é escrito fora do diretório temporário: HOME,
@@ -17,7 +17,6 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { syncAgentSetup } from "./lib/agent-setup.mjs";
-import { syncAgentExtensions } from "./lib/extensions.mjs";
 import { syncAgentSkills } from "./lib/skills.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,7 +52,6 @@ function run(command, args, { timeout, ...options }) {
 
 try {
 	syncAgentSkills({ sourceRoot: repo, store: agentStore, agentDir, homeDir: home, log: () => {}, warn: () => {} });
-	syncAgentExtensions({ sourceRoot: repo, store: agentStore, agentDir, log: () => {}, warn: () => {} });
 	const setup = syncAgentSetup({ sourceRoot: repo, store: agentStore, agentDir, homeDir: home, log: () => {}, warn: () => {} });
 	assert.equal(setup.installed, true);
 
@@ -117,7 +115,7 @@ try {
 		}
 	}),
 
-	test("pi -p sobe na HOME limpa com as tools das extensões", async () => {
+	test("pi -p sobe na HOME limpa só com read, write, edit, bash e codemode", async () => {
 		const result = await run(pi, ["--mode", "json", "-p", "oi"], {
 			cwd: root,
 			timeout: 180_000,
@@ -128,16 +126,9 @@ try {
 		assert.ok(!/Failed to load extension|does not export a valid factory|Extension error|ENOENT|User agents: unknown|Invalid theme/.test(output), output.slice(0, 2000));
 		const system = output.split("\n").find((line) => line.includes('"role":"system"'));
 		assert.ok(system, `sem mensagem de sistema na saída:\n${output.slice(0, 2000)}`);
-		for (const tool of ["subagent", "ask_user", "checks", "plan"]) {
-			assert.ok(system.includes(`"name":"${tool}"`), `tool ausente no startup: ${tool}`);
-		}
-		// Deferred: registradas (o loader acima carrega as extensões), mas fora da 1ª requisição.
-		for (const tool of ["project_overview", "megamind_local"]) {
-			assert.ok(!system.includes(`"name":"${tool}"`), `tool deferred declarada no startup: ${tool}`);
-		}
-		assert.ok(!system.includes('"name":"todo"'), "todo must be merged into plan, not registered separately");
-		// Papéis de subagente achados em <agent-dir>/agents.
-		for (const role of ["planner", "reviewer", "scout", "visual", "worker"]) assert.ok(system.includes(`${role} —`), `papel ausente: ${role}`);
+		// O kernel da LTS: as quatro nativas e o codemode, nenhuma outra tool declarada.
+		const tools = JSON.parse(system).message.toolsAdded.map((tool) => tool.name).sort();
+		assert.deepEqual(tools, ["bash", "codemode", "edit", "read", "write"], `tools no startup: ${tools}`);
 	})];
 	const failed = (await Promise.allSettled(probes)).find((outcome) => outcome.status === "rejected");
 	if (failed) throw failed.reason;

@@ -40,7 +40,7 @@ import {
 	selectLayers,
 	writeStoreLayers,
 } from "./lib/layers.mjs";
-import { extensionFiles, syncAgentExtensions } from "./lib/extensions.mjs";
+import { removeLegacyMegamind, standardExtensionFiles } from "./lib/extensions.mjs";
 import { agentSetupFiles, syncAgentSetup } from "./lib/agent-setup.mjs";
 import { checkoutInfo, commitsAhead } from "./lib/overlay-stale.mjs";
 import { skillFiles, syncAgentSkills } from "./lib/skills.mjs";
@@ -916,8 +916,8 @@ function installOverlayBundle(store) {
 		"scripts/lib/agent-deps.mjs",
 		// Skills padrão do Agent: o bundle instalado precisa delas para reinstalar sem checkout.
 		...skillFiles(repoRoot),
-		// Idem a extensão Megamind.
-		...extensionFiles(repoRoot),
+		// Idem as integrações padrão de `extensions/`, que o artefato copia para agent/extensions/standard.
+		...standardExtensionFiles(repoRoot),
 		// Idem o setup do Gabriel (extensões, temas, papéis de subagente) vendorizado em `agent/`.
 		...agentSetupFiles(repoRoot),
 		// Os dois launchers viajam sempre: o bundle é o mesmo conteúdo em qualquer plataforma, e um
@@ -2227,18 +2227,20 @@ async function activateRelease(store, releaseDir, activationOptions) {
 						`managed by the Agent resource receipt` +
 						`${agent.config.resourceReceipt ? ` ${agent.config.resourceReceipt}` : ""} and switch with the pair.`,
 				);
-				// Os registros que o usuário já tinha (settings/symlinks) ainda apontam para <store>/skills e
-				// <store>/extensions/megamind: sem atualizar os arquivos, o Megamind e as skills padrão ficam
-				// congelados na última ativação legada. Só o conteúdo de cópias existentes muda; settings não.
+				// Os registros que o usuário já tinha (settings/symlinks) ainda apontam para <store>/skills:
+				// sem atualizar os arquivos, as skills padrão ficam congeladas na última ativação legada. Só o
+				// conteúdo de cópias existentes muda; settings não.
 				if (!(agent.artifact.manifest?.version >= 3)) {
 					syncAgentSkills({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir, register: false });
-					syncAgentExtensions({ sourceRoot: launcher.overlayRepo, store, agentDir, register: false });
 				}
 			} else {
 				syncAgentSkills({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir });
-				syncAgentExtensions({ sourceRoot: launcher.overlayRepo, store, agentDir });
 				syncAgentSetup({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir });
 			}
+			// A extensão Megamind antiga (<store>/extensions/megamind, registrada fora do recibo) saiu na
+			// LTS: o registro e a cópia saem antes da troca de recibos, nos dois caminhos. Um bundle que
+			// ainda traz a extensão (release antiga) não é migrado.
+			if (!existsSync(join(launcher.overlayRepo, "extensions", "megamind"))) removeLegacyMegamind({ store, agentDir });
 		} catch (error) {
 			syncFailure = error;
 		}
