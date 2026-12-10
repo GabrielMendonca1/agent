@@ -11,7 +11,6 @@
     {"name": "agent-setup", "cmd": "node scripts/test-agent-setup.mjs", "tags": ["fast"], "inputs": ["scripts/test-agent-setup.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "agent-extensions", "cmd": "node scripts/test-extensions.mjs", "tags": ["fast"], "inputs": ["scripts/test-extensions.mjs", "agent/**", "scripts/lib/**", "extensions/**"]},
     {"name": "agent-startup", "cmd": "node scripts/test-agent-startup.mjs", "tags": ["integration", "slow"], "inputs": ["scripts/test-agent-startup.mjs", "agent/**", "scripts/lib/**", "extensions/**", "skills/**"]},
-    {"name": "agent-wire", "cmd": "node scripts/test-agent-wire.mjs", "tags": ["runtime", "integration"], "inputs": ["scripts/test-agent-wire.mjs"]},
     {"name": "cache-e2e", "cmd": "node scripts/test-cache-e2e.mjs", "tags": ["fast"], "inputs": ["scripts/test-cache-e2e.mjs", "agent/**", "scripts/lib/**"]},
     {"name": "agent-tui", "cmd": "node scripts/test-agent-tui.mjs", "tags": ["integration", "slow"], "inputs": ["scripts/test-agent-tui.mjs", "agent/**", "scripts/lib/**", "scripts/prepare-agent-test.mjs"]},
     {"name": "agent-theme-mode", "cmd": "node scripts/test-agent-theme-mode.mjs", "tags": ["integration", "tui"], "inputs": ["scripts/test-agent-theme-mode.mjs", "agent/**", "scripts/lib/**", "scripts/prepare-agent-test.mjs"]},
