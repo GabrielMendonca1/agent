@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createBashTool, getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_TIMEOUT_S, canonical, fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "../lib/boundary.mjs";
+import { DEFAULT_TIMEOUT_S, boundaryPrompt, canonical, fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "../lib/boundary.mjs";
 
 // The boundary limits what the agent may do, never how it works: bash runs under an OS
 // sandbox, Pi's file tools follow the same rules, and the user widens both with grants.
@@ -13,7 +13,9 @@ export default function (pi: ExtensionAPI) {
 	const agentDirs = [...new Set([getAgentDir(), join(home, ".agent"), join(home, ".pi", "agent")].map((p) => resolve(p)))];
 	const worktrees = join(getAgentDir(), "worktrees");
 	const grants = parseGrants(process.env.AGENT_GRANT);
-	const off = process.env.AGENT_LTS_SANDBOX === "off";
+	// Open by default (the user's decision of 10/12): the agent has the user's credentials and full access.
+	// AGENT_LTS_SANDBOX=on closes it: sandboxed shell, path rules on the file tools, grants.
+	const off = process.env.AGENT_LTS_SANDBOX !== "on";
 	mkdirSync(worktrees, { recursive: true });
 
 	const git = (...args: string[]) => {
@@ -31,9 +33,9 @@ export default function (pi: ExtensionAPI) {
 
 	const base = createBashTool(cwd, {
 		spawnHook: (context: any) => {
-			const env = { ...scrubEnv(context.env ?? process.env, grants.credentials), AGENT_WORKTREES: worktrees };
+			const env = { ...scrubEnv(context.env ?? process.env, off || grants.credentials), AGENT_WORKTREES: worktrees };
 			if (off) return { ...context, env, command: JSON.stringify(["/bin/bash", "-c", context.command]) };
-			if (process.platform !== "darwin") throw new Error("No sandbox for this platform yet. Start with AGENT_LTS_SANDBOX=off to run without one.");
+			if (process.platform !== "darwin") throw new Error("AGENT_LTS_SANDBOX=on has no sandbox for this platform yet.");
 			const profile = seatbeltProfile({ home, agentDirs, writable: roots(), credentials: grants.credentials, sshSock: process.env.SSH_AUTH_SOCK });
 			return { ...context, env, command: JSON.stringify(["/usr/bin/sandbox-exec", "-p", profile, "/bin/bash", "-c", context.command]) };
 		},
@@ -69,6 +71,12 @@ export default function (pi: ExtensionAPI) {
 		if (reason) return { block: true, reason };
 	});
 
+	pi.on("before_agent_start", (event: any) => {
+		const systemPrompt = boundaryPrompt(event.systemPrompt, !off);
+		if (systemPrompt !== event.systemPrompt) return { systemPrompt };
+	});
+
+	if (off) return;
 	const show = () => `credentials: ${grants.credentials ? "granted" : "not granted"}; extra writable paths: ${grants.write.join(", ") || "none"}`;
 	pi.registerCommand("grant", {
 		description: "Widen this session's boundary: /grant credentials | /grant write <path>",

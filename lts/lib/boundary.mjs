@@ -5,6 +5,11 @@ import { basename, dirname, join, resolve } from "node:path";
 
 export const DEFAULT_TIMEOUT_S = 120;
 
+// SYSTEM.md states the open boundary. With the sandbox on, the same sentence is replaced by what is true then.
+export const OPEN_LINE = "Commands run with the user's credentials and full access to this machine.";
+export const CLOSED_LINES = "Commands run in a sandbox: writes are limited to this project and its\nworktrees, and credentials are available only when the user granted\nthem for this run. A denied action returns an error.";
+export const boundaryPrompt = (systemPrompt, closed) => (closed ? systemPrompt.replace(OPEN_LINE, CLOSED_LINES) : systemPrompt);
+
 // Deepest existing ancestor resolved, so a not-yet-created file under a symlink lands on the real target.
 export function canonical(path) {
 	const absolute = resolve(path);

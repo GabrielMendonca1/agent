@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "nod
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "../lts/lib/boundary.mjs";
+import { CLOSED_LINES, OPEN_LINE, boundaryPrompt, fileDenial, parseGrants, scrubEnv, seatbeltProfile, writableRoots } from "../lts/lib/boundary.mjs";
 import { addUsage, meterLine } from "../lts/lib/meter-line.mjs";
 import { skillsLine } from "../lts/lib/skills-line.mjs";
 
@@ -73,7 +73,11 @@ try {
 	assert.equal(existsSync(join(profile, "skills", "handoff")), false);
 	assert.equal(existsSync(join(profile, "auth.json")), false);
 	const system = readFileSync(join(repo, "lts", "SYSTEM.md"), "utf8");
-	assert.ok(system.length < 800 && system.trim().split("\n").length === 10, "the harness prompt is the ten approved lines");
+	assert.ok(system.length < 700 && system.trim().split("\n").length === 8, "the harness prompt is the eight approved lines");
+	// The prompt says what is true: open by default, and the sandbox text only when the sandbox is on.
+	assert.ok(system.includes(OPEN_LINE));
+	assert.equal(boundaryPrompt(system, false), system);
+	assert.ok(boundaryPrompt(system, true).includes(CLOSED_LINES) && !boundaryPrompt(system, true).includes(OPEN_LINE));
 	console.log("lts: ok");
 } finally {
 	rmSync(temp, { recursive: true, force: true });
