@@ -1,6 +1,6 @@
 ---
 name: gemini
-description: "Gemini via the Google AI Ultra plan (if not logged in: /login google-ai-ultra): reads, runs and edits."
+description: "Gemini on the Google AI Ultra plan (login: /login google-ai-ultra): reads, runs and edits."
 tools: [read, grep, find, ls, bash, edit, write]
 skills: [debug, tdd]
 brief_required: [objective, context, scope, done_when, stop_if]
