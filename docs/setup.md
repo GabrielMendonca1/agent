@@ -375,7 +375,7 @@ Nenhum patch é necessário para as extensões carregarem; eles dão funcionalid
 | `cc-hidden-tool-names` | No OAuth Anthropic, `Bash`/`Read` de tool escondida voltam em minúsculas. | +22/−2 | Baixa: poucas linhas, mas no mesmo arquivo de `pi-black`. |
 | `auth-guidance-short` | Avisos de falta de login/modelo/chave e diálogo de login do Bedrock sem "See:" e sem os caminhos de `providers.md`/`models.md`. | +47/−12 | Baixa: uma função em `auth-guidance.ts` e três linhas em `interactive-mode.ts`. |
 | `mcp-structured-content` | Chamada direta de tool MCP mostra ao modelo o `structuredContent` que o texto do servidor não traz. | +103/−6 | Baixa: uma função em `extensions/mcp/tools.ts`. |
-| `chat-model-visibility` | `/model` e a busca exata do chat escondem provedores Google e variantes Gemini; `google-ai-ultra` (`/login google-ai-ultra`) continua visível. | +39/−17 | Média: `model-selector.ts` e `interactive-mode.ts`. |
+| `chat-model-visibility` | `/model` e a busca exata do chat escondem o provider `openrouter`; Google e Gemini aparecem. | +37/−17 | Média: `model-selector.ts` e `interactive-mode.ts`. |
 
 ## Avisos da TUI e como desligar
 

@@ -111,17 +111,15 @@ diff --git a/packages/coding-agent/src/modes/interactive/model-search.ts b/packa
 index dcaea5c281030b358829cda9281a88442e1d5918..054c248c1ee878452d2a9f12ac7d5cb7652ecf8d 100644
 --- a/packages/coding-agent/src/modes/interactive/model-search.ts
 +++ b/packages/coding-agent/src/modes/interactive/model-search.ts
-@@ -5,6 +5,15 @@ export interface ModelSearchItem {
+@@ -5,6 +5,13 @@ export interface ModelSearchItem {
  	label?: string;
  }
  
-+/** Providers the chat picker keeps although they serve Gemini: the Google AI Ultra plan sign-in. */
-+const VISIBLE_GOOGLE_PROVIDERS = new Set(["google-ai-ultra"]);
++/** Providers the chat picker hides; the catalog and credentials stay available to other consumers. */
++const HIDDEN_PROVIDERS = new Set(["openrouter"]);
 +
-+/** Agent's chat picker policy; leave the catalog and credentials available to other consumers. */
-+export function isChatModelVisible({ provider, id, name }: ModelSearchItem): boolean {
-+	if (VISIBLE_GOOGLE_PROVIDERS.has(provider)) return true;
-+	return !/^google(?:-|$)/i.test(provider) && !/gemini/i.test(id) && !/gemini/i.test(name ?? "");
++export function isChatModelVisible({ provider }: ModelSearchItem): boolean {
++	return !HIDDEN_PROVIDERS.has(provider);
 +}
 +
  export function getModelSearchText(item: ModelSearchItem): string {

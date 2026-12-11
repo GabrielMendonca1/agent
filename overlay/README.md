@@ -14,7 +14,7 @@ O entrypoint é o main oficial do Pi, com patches pequenos na ordem do manifesto
 10. `cc-hidden-tool-names` — no OAuth Anthropic, `Bash`/`Read` de uma tool escondida pelo codemode `only` voltam em minúsculas.
 11. `auth-guidance-short` — avisos de falta de login, modelo ou chave indicam `agent auth login <provider>` no shell ou `/login` na sessão interativa, sem "See:" e sem os caminhos de `docs/providers.md` e `docs/models.md`; o diálogo de `/login` do Amazon Bedrock também não mostra mais o caminho de `docs/providers.md`.
 12. `mcp-structured-content` — em chamada direta de tool MCP, resultado com blocos de conteúdo e `structuredContent` ganha o bloco `structuredContent: <JSON compacto>` para o modelo, salvo quando um bloco de texto já é esse JSON; codemode recebe o `CallToolResult` como antes.
-13. `chat-model-visibility` — o seletor `/model`, o autocomplete de `/model` e a busca exata do chat escondem provedores Google e variantes Gemini; catálogo e credenciais ficam intactos. O provider `google-ai-ultra` (`/login google-ai-ultra`, plano Google AI Ultra) é a exceção e continua visível.
+13. `chat-model-visibility` — o seletor `/model`, o autocomplete de `/model` e a busca exata do chat escondem o provider `openrouter`; catálogo e credenciais ficam intactos. Modelos Google e Gemini aparecem.
 
 Total: 13 patches, além das extensões do Agent.
 

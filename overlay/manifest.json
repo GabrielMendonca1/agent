@@ -137,8 +137,8 @@
 		{
 			"name": "chat-model-visibility",
 			"path": "overlay/chat-model-visibility.patch",
-			"description": "Oculta provedores Google e variantes Gemini no seletor /model e na busca exata do chat, sem alterar catálogo ou credenciais. Exceção: o provider google-ai-ultra (login do plano Google AI Ultra) continua visível.",
-			"sha256": "838ebaef83cebbf4d0593b8f791de56e46d1e6e6f1446d1c3550d28efe8c63b5",
+			"description": "Oculta o provider openrouter no seletor /model e na busca exata do chat, sem alterar catálogo ou credenciais. Modelos Google e Gemini aparecem.",
+			"sha256": "05b6c89bfa9b146c6be337a4c4ae75aff48f5baeddcac5b60289d8dfe183ab84",
 			"tests": [
 				"packages/coding-agent/test/model-selector.test.ts",
 				"packages/coding-agent/test/suite/regressions/7443-model-command-cached-match.test.ts"
