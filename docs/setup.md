@@ -9,13 +9,47 @@ O Agent é o Pi com um harness pequeno. O modelo recebe, nesta ordem: as oito li
 | `agent/prompt.ts` | Troca o prompt padrão do Pi pelo do harness, reduz o bloco de skills aos nomes e liga o `codemode`. |
 | `agent/meter.ts` | Depois de cada turno, uma linha com tamanho do contexto, tokens, custo, tempo e o saldo do orçamento. Orçamento opcional: `--budget <usd>`, `AGENT_BUDGET_USD` ou `/budget <usd>`. |
 | `agent/boundary.ts` | Aberta por padrão: os comandos rodam com as credenciais do usuário e acesso total à máquina. `AGENT_LTS_SANDBOX=on` fecha: `bash` sob sandbox do SO, escrita limitada ao projeto e seus worktrees, credenciais só com `/grant credentials` (ou `AGENT_GRANT`), `/revoke` desfaz. Timeout padrão do `bash`: 120 s. |
+| `agent/child.ts` | `tools.agent` no `codemode`: inicia outra instância do Agent para uma tarefa, sem contexto do projeto ou histórico. |
 | `agent/mm.ts` | Com o binário `mm` no PATH, registra `mm mcp --harness pi` como servidor MCP `megamind`; as tools dele ficam no `codemode`. Sem `mm`, nada. |
 | `agent/accounts.ts` | `/accounts`: contas por provider no perfil local. |
 | `agent/tui/` | TUI: editor e rodapé nativos, seletor `/skill`, cards de tools, temas claro/escuro. |
 | `agent/whimsical.ts` | Frases enquanto o modelo pensa; `"-whimsical"` em `extensions[]` desliga. |
 | `brain-live/cache-keeper.ts` | Mantém o cache Anthropic quente com a sessão ociosa e mostra `/cache` (ver [Custo](#custo-o-que-roda-sem-prompt)). |
 
-Não há subagentes, plano, todo, jobs, `ask_user`, loop guard, limpeza de resultados, checkpoints, `/handoff`, `web_*`, `skim` nem a extensão Megamind antiga.
+Não há o orquestrador antigo de subagentes, plano, todo, jobs, `ask_user`, loop guard, limpeza de resultados, checkpoints, `/handoff`, `web_*`, `skim` nem a extensão Megamind antiga.
+
+### Iniciar outra instância do Agent
+
+No `codemode`, `tools.agent` executa uma tarefa em outro processo do Agent:
+
+```js
+return await tools.agent({
+  prompt: "Compare os ícones da imagem quanto à legibilidade a 16 px. Não edite arquivos.",
+  model: "opus-5.5",
+  reasoning: "medium",
+  images: ["icones.png"]
+})
+```
+
+Só `prompt` é obrigatório. `model` aceita `provider/model`, ID ou apelidos como `opus-5.5`, `sonnet` e `gpt`. O padrão é o modelo do pai. `reasoning` corresponde a `--thinking` no Pi e **não** herda o nível do pai: começa em `low` (`off` se o modelo não tiver raciocínio). A escolha é explícita, sem roteador.
+
+Cada chamada começa do zero, sem sessão salva. O filho recebe o harness seguido do `SYSTEM.md` do perfil, se existir, a tarefa e os anexos explícitos. Não recebe a conversa do pai, `AGENTS.md`, `CLAUDE.md`, `.pi/SYSTEM.md` do projeto, `APPEND_SYSTEM.md`, instruções de checks, skills, templates, MCP ou extensões pessoais e do projeto. As ferramentas são as do núcleo (`read`, `write`, `edit`, `bash` e `codemode`), limitadas às ativas no pai. O filho não registra `tools.agent`.
+
+`files` (até dez textos) e `images` (até dez imagens) usam a ferramenta `read` do pai em paralelo, antes de iniciar o filho. Os textos entram na mensagem da tarefa como dados JSON, nunca no system prompt. Se `read` truncar um arquivo (2.000 linhas ou 50 KiB), a chamada falha antes de enviar a tarefa. Para arquivos maiores, peça ao filho que leia só o trecho relevante.
+
+**O diretório é compartilhado.** Não carregar contexto não isola arquivos. O filho pode ler e editar o projeto com as permissões recebidas. Para dividir tarefas independentes, sem edições concorrentes nos mesmos arquivos:
+
+```js
+// @options: {"background":true}
+return await Promise.all(["segurança", "desempenho"].map(async foco => {
+  const { text } = await tools.agent({ prompt: `Revise ${foco}, sem editar.`, files: ["src/auth.ts"] })
+  return { foco, text }
+}))
+```
+
+Com a primeira linha, o `codemode` devolve um ID e o pai pode continuar trabalhando. Quando o script termina, só a saída escolhida pelo script chega como mensagem de acompanhamento. Ela não interrompe uma chamada em curso. Encerrar a sessão cancela o trabalho pendente sem desfazer ações concluídas. Para esperar o resultado no próprio script (recomendado em `-p`), omita a primeira linha.
+
+O retorno é `{ model, text, truncated, metrics }`. Retorne apenas `text` se o pai não precisar das métricas. Cada execução registra `agent-run` no histórico do pai, sem copiar a tarefa nem os anexos nesse registro. `totalMs` inclui os anexos e o encerramento; `startupMs` vai da criação do processo até o início da tarefa; `firstTokenMs` vai do começo da chamada ao primeiro delta de saída. `toolsMs` mede o tempo com ferramentas em execução sem duplicar intervalos paralelos. `tokensPerSecond` usa os tokens de saída e a duração das respostas do modelo. `cacheHitPct` é a porcentagem dos tokens de entrada lidos de cache; `costUsd` é o custo informado pelo Pi. O meter do pai contabiliza os tokens e o custo. Cada filho recebe o saldo disponível ao iniciar; chamadas paralelas não reservam saldo entre si.
 
 ## Instalação por artefato
 
@@ -436,6 +470,7 @@ O código de `agent/` não depende de caminhos fixos no diretório pessoal nem d
 | Extensão | Sem infraestrutura pessoal |
 |---|---|
 | prompt, meter, boundary | Locais; nada a configurar. |
+| child | Usa a instalação do Agent que iniciou o pai. Não depende de `mm`. |
 | mm | Sem o binário `mm` no PATH, não registra nada. |
 | accounts | Preserva autenticação e contas locais do usuário; nenhuma credencial é copiada de outro perfil. Mirror só opera com dados locais existentes. |
 | tui, whimsical | Código local, não depende de serviço Garime. Recursos interativos guardados por modo/UI. |

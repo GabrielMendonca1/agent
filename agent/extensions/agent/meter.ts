@@ -17,10 +17,24 @@ export default function (pi: ExtensionAPI) {
 		const flag = Number(pi.getFlag("budget"));
 		if (flag > 0) budget = flag;
 		try {
+			const finished = new Set<string>();
 			for (const entry of ctx.sessionManager.getBranch() as any[]) {
-				if (entry?.type === "message" && entry.message?.role === "assistant") { addUsage(total, entry.message.usage); turn++; }
+				// A detached script may finish *after* Pi saved its toolResult. Earlier
+				// child runs are already included there. Nested IDs are <parent>/<n>.
+				if (entry.type === "custom" && entry.customType === "agent-run") {
+					const parent = entry.data?.toolCallId?.replace(/\/\d+$/, "");
+					if (finished.has(parent)) addUsage(total, entry.data.usage);
+				}
+				if (entry.type !== "message") continue;
+				if (entry.message?.role === "toolResult" && entry.message.toolName === "codemode") finished.add(entry.message.toolCallId);
+				if (entry.message?.role === "assistant") turn++;
+				if (["assistant", "toolResult"].includes(entry.message?.role)) addUsage(total, entry.message.usage);
 			}
 		} catch { /* a new session has no history to count */ }
+	});
+
+	pi.events.on("agent:child-env", (env: any) => {
+		if (budget !== undefined) env.AGENT_BUDGET_USD = String(Math.max(Number.EPSILON, budget - total.cost));
 	});
 
 	pi.on("before_agent_start", () => { startedAt = Date.now(); });
@@ -44,6 +58,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_result", (event: any, ctx) => {
+		// Pi folds nested usage into the outer result on persistence, after this hook.
+		addUsage(total, event.usage);
 		if (!pending || event.parentToolCallId) return;
 		pending = false;
 		const line = meterLine({ turn, context: ctx.getContextUsage()?.tokens, ...total, minutes: (Date.now() - startedAt) / 60_000, budget });

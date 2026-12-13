@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { boundaryPrompt } from "./lib/boundary.mjs";
 import { harnessPrompt } from "./lib/harness-prompt.mjs";
 import { skillsLine } from "./lib/skills-line.mjs";
 
@@ -10,6 +11,15 @@ const HARNESS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "lib"
 // What the model is told: the harness's eight lines, the user's own SYSTEM.md, and skill names.
 // Code mode is switched on beside the four native tools; nothing else is declared.
 export default function (pi: ExtensionAPI) {
+	if (process.env.AGENT_CHILD === "1") {
+		// Pi's normal discovery prefers the project's .pi/SYSTEM.md over the profile.
+		const file = join(getAgentDir(), "SYSTEM.md");
+		const personal = existsSync(file) ? readFileSync(file, "utf8").replace(/^\uFEFF/, "") : "";
+		const harness = boundaryPrompt(HARNESS, process.env.AGENT_LTS_SANDBOX === "on");
+		const systemPrompt = personal ? `${harness}\n\n${personal}` : harness;
+		pi.on("before_agent_start", () => ({ systemPrompt }));
+		return;
+	}
 	pi.on("session_start", () => {
 		const active = pi.getActiveTools();
 		const known = pi.getAllTools().some((tool: any) => (tool?.name ?? tool) === "codemode");

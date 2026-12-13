@@ -91,7 +91,7 @@ try {
 	test("as extensões descobertas são exatamente as da LTS; lib/ não conta", () => {
 		const tree = join(repo, AGENT_DIR, EXTENSIONS_SUBDIR);
 		assert.deepEqual(extensionsIn(join(tree, BRAIN_LIVE_TREE)).map((e) => e.name), ["cache-keeper"]);
-		assert.deepEqual(extensionsIn(join(tree, AGENT_TREE)).map((e) => e.name), ["accounts", "boundary", "meter", "mm", "prompt", "tui", "whimsical"]);
+		assert.deepEqual(extensionsIn(join(tree, AGENT_TREE)).map((e) => e.name), ["accounts", "boundary", "child", "meter", "mm", "prompt", "tui", "whimsical"]);
 	});
 
 	const clean = machine("clean");
@@ -183,7 +183,7 @@ try {
 		writeSettings(gabriel.agentDir, original);
 		const result = gabriel.sync();
 		// Só as extensões da LTS que a ARCA dele não tem entram, uma vez cada, depois das dele.
-		const fresh = ["boundary", "meter", "mm", "prompt"];
+		const fresh = ["boundary", "child", "meter", "mm", "prompt"];
 		assert.deepEqual(result.extensions, fresh);
 		assert.deepEqual(result.themes, []);
 		assert.deepEqual(result.agents, []);
@@ -378,7 +378,7 @@ try {
 		symlinkSync(personal, join(m.agentDir, "agents"), "dir");
 		symlinkSync(join(repo, "agent/extensions/brain-live"), join(m.agentDir, "extensions"), "dir");
 		symlinkSync(join(repo, "agent/themes"), join(m.agentDir, "themes"), "dir");
-		const settings = { ...AGENT_SETTINGS_DEFAULTS, extensions: ["accounts.ts", "boundary.ts", "meter.ts", "mm.ts", "prompt.ts", "whimsical.ts", "garime-tui"] };
+		const settings = { ...AGENT_SETTINGS_DEFAULTS, extensions: ["accounts.ts", "boundary.ts", "child.ts", "meter.ts", "mm.ts", "prompt.ts", "whimsical.ts", "garime-tui"] };
 		writeSettings(m.agentDir, settings);
 		const before = readFileSync(join(m.agentDir, "settings.json"), "utf8");
 		assert.equal(m.sync().settingsUpdated, false);

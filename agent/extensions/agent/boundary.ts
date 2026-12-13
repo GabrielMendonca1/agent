@@ -84,6 +84,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	if (off) return;
+	pi.events.on("agent:child-env", (env: any) => {
+		// Only forward live grants expressible in AGENT_GRANT, never a revoked startup grant.
+		env.AGENT_GRANT = [grants.credentials ? "credentials" : "", ...grants.write.filter((p: string) => !p.includes(",")).map((p: string) => `write:${p}`)].filter(Boolean).join(",");
+	});
 	const show = () => `credentials: ${grants.credentials ? "granted" : "not granted"}; extra writable paths: ${grants.write.join(", ") || "none"}`;
 	pi.registerCommand("grant", {
 		description: "Widen this session's boundary: /grant credentials | /grant write <path>",

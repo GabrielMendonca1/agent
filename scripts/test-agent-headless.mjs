@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Perfil Agent headless (scripts/lib/agent-headless.mjs): `pi -p --mode json` com provider falso numa HOME
- * temporária. Prova que só prompt, meter, boundary e mm entram (sem TUI nem cache keeper), que o modelo recebe
+ * temporária. Prova que só prompt, meter, boundary, child e mm entram (sem TUI nem cache keeper), que o modelo recebe
  * o prompt do harness e as cinco tools do kernel de forma estável entre processos, sem ledger, e que o prompt
  * de sistema é menor que o do perfil completo (bytes impressos).
  *
@@ -101,14 +101,14 @@ try {
 	}
 	const names = (s) => s.extensions.map((e) => e.split('/').slice(-2).join('/').replace(/\.ts$/, ''));
 
-	assert.deepEqual(names(headless.settings).sort(), ['agent/boundary', 'agent/meter', 'agent/mm', 'agent/prompt']);
+	assert.deepEqual(names(headless.settings).sort(), ['agent/boundary', 'agent/child', 'agent/meter', 'agent/mm', 'agent/prompt']);
 	for (const entry of ['agent/tui', 'brain-live/cache-keeper.ts']) {
 		assert.ok(full.settings.extensions.some((e) => e.endsWith(entry)), `perfil completo sem ${entry}`);
 		assert.ok(!headless.settings.extensions.some((e) => e.includes(entry)), `headless carrega ${entry}`);
 	}
 	assert.equal(headless.settings.tuiMode, undefined);
 	assert.equal(headless.settings.theme, undefined);
-	ok('settings headless: prompt, meter, boundary e mm; tui e cache keeper fora');
+	ok('settings headless: prompt, meter, boundary, child e mm; tui e cache keeper fora');
 
 	const fullRun = await run(full, 'full-default');
 	const enabled = await run(headless, 'headless-default');
