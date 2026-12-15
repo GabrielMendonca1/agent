@@ -90,5 +90,3 @@ const soloTasks = [
 export const tasks = [...soloTasks, ...orchestrationTasks];
 // `--tasks` accepts ids and set names; `all` is every set.
 export const sets = { solo: soloTasks.map(t => t.id), orchestration: orchestrationTasks.map(t => t.id), all: tasks.map(t => t.id) };
-// Orchestration has high variance: 3 trials by default, reported by median.
-export const defaultTrials = task => task.set === 'orchestration' ? 3 : 1;

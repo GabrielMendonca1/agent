@@ -9,11 +9,11 @@
  * A seleção precisa ser estável entre invocações: quem instalou com uma camada extra
  * não pode perdê-la no próximo `pi overlay-update` só porque não repetiu a flag. Por isso
  * ela é persistida em `<store>/layers.json` e as flags `--with`/`--without` operam sobre
- * esse arquivo. Nada aqui escreve no store: o updater só grava depois de uma instalação
- * real bem-sucedida, nunca em `--check`.
+ * esse arquivo. O updater grava a seleção durante a ativação, nunca em `--check`.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { replaceFile } from "./store-lock.mjs";
 
 export const LAYERS_FILE = "layers.json";
 
@@ -45,7 +45,7 @@ export function readStoreLayers(store) {
 
 export function writeStoreLayers(store, optional) {
 	mkdirSync(store, { recursive: true });
-	writeFileSync(layersFilePath(store), `${JSON.stringify({ optional: [...optional] }, null, 2)}\n`);
+	replaceFile(layersFilePath(store), `${JSON.stringify({ optional: [...optional] }, null, 2)}\n`);
 }
 
 export function isOptionalPatch(patch) {

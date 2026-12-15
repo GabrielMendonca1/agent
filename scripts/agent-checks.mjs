@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import { localWork } from '../agent/core/local-work.mjs';
 
 const USAGE = `usage: agent checks [list] [--cwd dir]
        agent checks run  [--only a,b] [--tags t1,t2] [--cwd dir]
@@ -12,8 +13,9 @@ const USAGE = `usage: agent checks [list] [--cwd dir]
 
 list  lists the checks in .pi/checks.json (searched upward from --cwd or the current directory)
 run   runs them; exit 1 if any fails
-gate  runs them, reruns failures in a temporary worktree at the base commit (default: merge-base
-      of HEAD with the remote default branch, else main/master); exit 1 only for new failures`;
+gate  reruns failed checks with the same name, command and timeout at the base commit
+      (default: merge-base of HEAD and the remote default branch, else main/master).
+      Exit 1 for new or incomparable failures.`;
 const TAIL = 30;
 const windows = process.platform === 'win32';
 
@@ -41,20 +43,24 @@ function loadManifest(from) {
     if (dirname(dir) === dir) fail(`no .pi/checks.json found from ${resolve(from)}`);
     dir = dirname(dir);
   }
-  const file = join(dir, '.pi', 'checks.json');
-  let data;
-  try { data = JSON.parse(readFileSync(file, 'utf8')); } catch (error) { fail(`${file}: ${error.message}`); }
+  try { return readManifest(dir); } catch (error) { fail(`${dir}/.pi/checks.json: ${error.message}`); }
+}
+
+function readManifest(dir) {
+  const data = JSON.parse(readFileSync(join(dir, '.pi', 'checks.json'), 'utf8'));
+  const timeout = Number(data.defaultTimeoutMs) > 0 ? Number(data.defaultTimeoutMs) : 300_000;
   const checks = Array.isArray(data?.checks) ? data.checks : [];
   const seen = new Set();
   for (const check of checks) {
-    if (typeof check?.name !== 'string' || !check.name || typeof check.cmd !== 'string' || !check.cmd) fail(`${file}: every check needs name and cmd`);
-    if (seen.has(check.name)) fail(`${file}: duplicate check "${check.name}"`);
+    if (typeof check?.name !== 'string' || !check.name || typeof check.cmd !== 'string' || !check.cmd) throw new Error('every check needs name and cmd');
+    if (seen.has(check.name)) throw new Error(`duplicate check "${check.name}"`);
+    if (check.resource !== undefined && !['heavy', 'exclusive'].includes(check.resource)) throw new Error(`invalid resource for ${check.name}`);
     seen.add(check.name);
+    check.timeoutMs = Number(check.timeoutMs) > 0 ? Number(check.timeoutMs) : timeout;
   }
   return {
     root: realpathSync(dir),
     checks,
-    timeoutMs: Number(data.defaultTimeoutMs) > 0 ? Number(data.defaultTimeoutMs) : 300_000,
     parallel: Number(data.parallel) > 0 ? Number(data.parallel) : availableParallelism(),
     link: Array.isArray(data.link) ? data.link.filter((entry) => typeof entry === 'string' && entry) : [],
   };
@@ -76,29 +82,36 @@ function select(manifest, opts) {
   return checks;
 }
 
-const running = new Set();
+const running = new Map();
+function stopChecks() {
+  // mm must receive TERM to forward the cancellation to its workload group.
+  for (const [child, managed] of running) killTree(child, managed ? 'SIGTERM' : 'SIGKILL');
+}
 function killTree(child, signal) {
   if (!child.pid) return;
   if (windows) { spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); return; }
   try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} }
 }
 
-function runOne(check, cwd, defaultTimeoutMs) {
-  const timeoutMs = Number(check.timeoutMs) > 0 ? Number(check.timeoutMs) : defaultTimeoutMs;
+function runOne(check, cwd, work) {
+  const { timeoutMs } = check;
   const started = Date.now();
   return new Promise((done) => {
-    const child = spawn(check.cmd, { cwd, shell: true, detached: !windows, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    running.add(child);
+    const child = spawn(work ? 'mm' : check.cmd, work?.args ?? [], { cwd, shell: !work, detached: !windows, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    running.set(child, Boolean(work));
     let output = '';
     let timedOut = false;
     const capture = (chunk) => { output = (output + chunk).slice(-200_000); };
     child.stdout.on('data', capture);
     child.stderr.on('data', capture);
+    if (work) child.stderr.on('data', chunk => {
+      if (/^mm: queued/m.test(chunk.toString())) console.error(`queued: ${check.name} (mm top)`);
+    });
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(child, 'SIGTERM');
       setTimeout(() => killTree(child, 'SIGKILL'), 5000).unref();
-    }, timeoutMs);
+    }, work?.watchdogMs ?? timeoutMs);
     let settled = false;
     const finish = (code, error) => {
       if (settled) return;
@@ -110,7 +123,9 @@ function runOne(check, cwd, defaultTimeoutMs) {
       let tail = output.replace(/\s+$/, '').split('\n').slice(-TAIL).join('\n');
       if (error) tail = `failed to start: ${error.message}`;
       if (timedOut) tail = `${tail ? `${tail}\n` : ''}[timeout after ${timeoutMs / 1000}s]`;
-      done({ name: check.name, ok: !error && !timedOut && code === 0, seconds: (Date.now() - started) / 1000, tail });
+      // A wait expiry or launcher failure is not a failed test on either revision.
+      const blocked = Boolean(work && (error || timedOut || code === null || (code !== 0 && /^mm: (?!queued|timed out)/m.test(output))));
+      done({ name: check.name, ok: !error && !timedOut && code === 0, blocked, seconds: (Date.now() - started) / 1000, tail });
     };
     child.on('error', (error) => finish(null, error));
     child.on('close', (code) => finish(code));
@@ -118,11 +133,16 @@ function runOne(check, cwd, defaultTimeoutMs) {
 }
 
 async function runAll(checks, cwd, manifest, label = '') {
-  const queue = [...checks];
+  const queue = checks.map(check => ({ check, work: localWork(check.cmd, check.resource, check.timeoutMs) }));
+  // At most one worker waits for the shared slot. Others can run light checks.
+  const heavy = manifest.parallel > 1 ? queue.filter(item => item.work) : [];
+  const light = heavy.length ? queue.filter(item => !item.work) : queue;
   const results = new Map();
-  const worker = async () => {
-    for (let check; (check = queue.shift());) {
-      const result = await runOne(check, cwd, manifest.timeoutMs);
+  const worker = async (_, index) => {
+    const next = () => (index === 0 && heavy.shift()) || light.shift();
+    for (let item; (item = next());) {
+      const { check, work } = item;
+      const result = await runOne(check, cwd, work);
       results.set(check.name, result);
       console.log(`${result.ok ? '✓' : '✗'} ${label}${check.name} ${result.seconds.toFixed(1)}s`);
     }
@@ -144,17 +164,14 @@ function resolveBase(root, ref) {
   if (ref) return git(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   const remotes = (git(root, ['remote']) ?? '').split('\n').filter(Boolean);
   const defaults = remotes.map((r) => git(root, ['symbolic-ref', '--quiet', '--short', `refs/remotes/${r}/HEAD`])).filter(Boolean);
-  for (const trunk of [...defaults, 'main', 'master', 'origin/main', 'origin/master']) {
+  for (const trunk of [...defaults, 'origin/main', 'origin/master', 'main', 'master']) {
     const base = git(root, ['merge-base', 'HEAD', trunk]);
     if (base) return base;
   }
   return null;
 }
 
-async function gate(manifest, checks, opts) {
-  const results = await runAll(checks, manifest.root, manifest);
-  const failed = results.filter((r) => !r.ok);
-  if (!failed.length) { console.log(`\n${results.length} passed`); return 0; }
+async function gate(manifest, checks, failed, opts) {
   const top = git(manifest.root, ['rev-parse', '--show-toplevel']);
   const base = top && resolveBase(manifest.root, opts.base);
   if (!base) {
@@ -170,34 +187,44 @@ async function gate(manifest, checks, opts) {
     linked.length = 0;
     git(manifest.root, ['worktree', 'remove', '--force', worktree]);
     rmSync(temp, { recursive: true, force: true });
-    git(manifest.root, ['worktree', 'prune']);
   };
   const onSignal = (signal) => {
-    for (const child of running) killTree(child, 'SIGKILL');
+    stopChecks();
     cleanup();
     process.exit(signal === 'SIGINT' ? 130 : 143);
   };
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
   try {
-    console.log(`\nbase ${base.slice(0, 12)}: rerunning ${failed.length} failure(s)`);
     if (git(manifest.root, ['worktree', 'add', '--detach', worktree, base]) === null) {
       console.log('could not create the base worktree; treating every failure as new');
       printTails(failed);
       return 1;
     }
     const baseRoot = join(worktree, relative(realpathSync(top), manifest.root));
+    // A script missing on the base can fail just as surely as a real regression.
+    // Compare only checks that existed with the same execution contract.
+    let previous;
+    try { previous = readManifest(baseRoot); } catch (error) {
+      console.log(`cannot read base .pi/checks.json: ${error.message}; treating every failure as new`);
+      printTails(failed);
+      return 1;
+    }
+    const names = new Set(failed.map(r => r.name));
+    const comparable = checks.filter(c => names.has(c.name) && previous.checks.some(old =>
+      old.name === c.name && old.cmd === c.cmd && old.timeoutMs === c.timeoutMs && old.resource === c.resource));
+    console.log(`\nbase ${base.slice(0, 12)}: rerunning ${comparable.length} failure(s)`);
     for (const entry of manifest.link) {
       const source = join(manifest.root, entry);
       const target = join(baseRoot, entry);
       if (!existsSync(source) || existsSync(target)) continue;
       try { mkdirSync(dirname(target), { recursive: true }); symlinkSync(source, target, windows ? 'junction' : undefined); linked.push(target); } catch {}
     }
-    const names = new Set(failed.map((r) => r.name));
-    const atBase = await runAll(checks.filter((c) => names.has(c.name)), baseRoot, manifest, 'base ');
+    const atBase = await runAll(comparable, baseRoot, manifest, 'base ');
+    if (atBase.some(r => r.blocked)) { printTails(atBase.filter(r => r.blocked)); return 1; }
     const inherited = new Set(atBase.filter((r) => !r.ok).map((r) => r.name));
     const fresh = failed.filter((r) => !inherited.has(r.name));
-    console.log(`\npassed: ${results.length - failed.length}  new: ${fresh.length}  inherited: ${inherited.size}`);
+    console.log(`\npassed: ${checks.length - failed.length}  new: ${fresh.length}  inherited: ${inherited.size}`);
     if (inherited.size) console.log(`inherited: ${[...inherited].join(', ')}`);
     if (fresh.length) { console.log(`new: ${fresh.map((r) => r.name).join(', ')}`); printTails(fresh); }
     return fresh.length ? 1 : 0;
@@ -215,11 +242,17 @@ if (opts.mode === 'list') {
   process.exit(0);
 }
 const checks = select(manifest, opts);
-if (opts.mode === 'run') {
-  const results = await runAll(checks, manifest.root, manifest);
-  const failed = results.filter((r) => !r.ok);
-  console.log(`\n${results.length - failed.length} passed, ${failed.length} failed`);
-  printTails(failed);
-  process.exit(failed.length ? 1 : 0);
-}
-process.exit(await gate(manifest, checks, opts));
+const cancel = signal => {
+  stopChecks();
+  process.exit(signal === 'SIGINT' ? 130 : 143);
+};
+process.once('SIGINT', cancel);
+process.once('SIGTERM', cancel);
+const results = await runAll(checks, manifest.root, manifest);
+process.off('SIGINT', cancel);
+process.off('SIGTERM', cancel);
+const failed = results.filter(r => !r.ok);
+if (opts.mode === 'gate' && failed.length && !failed.some(r => r.blocked)) process.exit(await gate(manifest, checks, failed, opts));
+console.log(`\n${results.length - failed.length} passed${opts.mode === 'run' ? `, ${failed.length} failed` : ''}`);
+printTails(failed);
+process.exitCode = failed.length ? 1 : 0;

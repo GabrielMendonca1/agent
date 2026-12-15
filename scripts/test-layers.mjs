@@ -8,6 +8,7 @@
  * como um runtime diferente do esperado — então são checados aqui, em milissegundos.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -175,15 +176,19 @@ teste("rollback deriva as camadas opcionais da metadata da release de destino", 
 	assert.deepEqual(optionalLayersFromRecord(undefined, patches), []);
 });
 
-teste("o manifesto real declara a base clássica e nenhuma camada opcional (context-windows foi removida)", () => {
+teste("o manifesto real fixa a ordem e o conteúdo dos patches da base clássica", () => {
 	const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 	const manifest = JSON.parse(readFileSync(join(repoRoot, "overlay", "manifest.json"), "utf8"));
 	assert.equal(manifest.name, "agent");
 	assert.deepEqual(
 		selectLayers(manifest.patches, {}).selected.map((patch) => patch.name),
-		["pi-black", "garime-frame", "pi-account-env", "transcript-feedback", "stream-markdown", "agent-skill-curation", "codemode-typed-results", "codemode-background", "tool-load-append", "cc-hidden-tool-names", "auth-guidance-short", "mcp-structured-content", "chat-model-visibility"],
+		["pi-black", "garime-frame", "pi-account-env", "stream-markdown", "codemode-typed-results", "codemode-background", "tool-load-append", "cc-hidden-tool-names", "auth-guidance-short", "mcp-structured-content", "chat-model-visibility"],
 	);
 	assert.deepEqual(selectLayers(manifest.patches, {}).available, []);
+	for (const patch of manifest.patches) {
+		const bytes = readFileSync(join(repoRoot, patch.path));
+		assert.equal(createHash("sha256").update(bytes).digest("hex"), patch.sha256, patch.name);
+	}
 	for (const marker of manifest.compatibility.bundleMarkers) {
 		assert.ok(marker.patch, `marker "${marker.name}" não declara o patch a que pertence`);
 		assert.ok(

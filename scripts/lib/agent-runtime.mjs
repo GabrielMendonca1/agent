@@ -517,7 +517,8 @@ export function writeAgentConfig({ store, config } = {}) {
 		undoSkills?.();
 		throw error;
 	}
-	return { path, config: normalized };
+	// The updater may still need to undo a first install if publishing active.json fails.
+	return { path, config: normalized, undoSkills };
 }
 
 // ---------------------------------------------------------------------------- lançamento
@@ -571,9 +572,7 @@ export function buildAgentLaunch({ store, env = process.env, args = [] } = {}) {
 	const legacy = (reason) => {
 		const cleaned = { ...passthrough };
 		const warnings = [];
-		// O preload lembra o valor nativo antes da curadoria. O caminho legado não
-		// carrega o preload, portanto restaura aqui antes de limpar as chaves Agent. Este caminho é o
-		// escape do launcher: um snapshot ilegível vira aviso, nunca erro.
+		// Só preloads antigos gravavam o snapshot. Preserve o opt-out de sessões ainda abertas.
 		const snapshotKey = Object.hasOwn(cleaned, "AGENT_SKILLS_BEFORE") ? "AGENT_SKILLS_BEFORE" : "AGENT_JUICE_SKILLS_BEFORE";
 		if (Object.hasOwn(cleaned, snapshotKey)) {
 			let previous;

@@ -76,28 +76,24 @@ export function pinSettings(settings, pin) {
   return settings;
 }
 
-/**
- * True when a skill collision is only this artifact's skill against another artifact's copy of it:
- * same path below `runtime/releases/<id>/`, different id. It happens when a live session pinned to
- * an older artifact also auto-discovers app links (`~/.agents/skills/<name>` -> `<store>/skills`)
- * that a deploy moved to the new artifact. Pi dedupes by realpath, so this only arises across ids.
- */
-export function isArtifactTwinCollision(diagnostic, pin) {
+// App links under ~/.agents/skills follow <store>/skills across upgrades and rollbacks.
+// Unlike settings paths, auto-discovered paths are only known after Pi loads the catalog.
+function artifactFile(path, pin) {
+  const rest = under(real(path), pin.releasesDir);
+  if (!rest) return;
+  const [id, ...tail] = rest.slice(1).split(sep);
+  if (ARTIFACT_ID.test(id) && tail.length) return { id, tail: tail.join(sep) };
+}
+
+function isArtifactTwinCollision(diagnostic, pin) {
   const collision = diagnostic?.type === 'collision' ? diagnostic.collision : null;
-  if (!pin || collision?.resourceType !== 'skill' || !collision.winnerPath || !collision.loserPath) return false;
-  const releases = real(pin.releasesDir);
-  const split = (path) => {
-    const rest = under(real(path), releases);
-    if (!rest) return null;
-    const [id, ...tail] = rest.slice(1).split(sep);
-    return ARTIFACT_ID.test(id) && tail.length ? { id, tail: tail.join(sep) } : null;
-  };
-  const winner = split(collision.winnerPath), loser = split(collision.loserPath);
+  if (collision?.resourceType !== 'skill' || !collision.winnerPath || !collision.loserPath) return false;
+  const winner = artifactFile(collision.winnerPath, pin), loser = artifactFile(collision.loserPath, pin);
   return !!winner && !!loser && winner.id !== loser.id && winner.tail === loser.tail;
 }
 
 const twinFilter = Symbol.for('agent.artifact-pin.skill-twins.v1');
-/** Wrap `DefaultResourceLoader.prototype.getSkills` to drop cross-artifact twin collisions. */
+/** Ignore other artifacts reached by auto-discovery, not independent personal skills. */
 export function installSkillTwinFilter(DefaultResourceLoader, pin) {
   const proto = DefaultResourceLoader?.prototype;
   if (!pin || typeof proto?.getSkills !== 'function') return false;
@@ -105,9 +101,14 @@ export function installSkillTwinFilter(DefaultResourceLoader, pin) {
   const original = proto.getSkills;
   proto.getSkills = function (...args) {
     const result = original.apply(this, args);
-    if (!Array.isArray(result?.diagnostics)) return result;
-    const diagnostics = result.diagnostics.filter((d) => !isArtifactTwinCollision(d, pin));
-    return diagnostics.length === result.diagnostics.length ? result : { ...result, diagnostics };
+    const skills = result.skills.filter(skill => {
+      if (skill.sourceInfo?.source !== 'auto') return true;
+      const file = artifactFile(skill.filePath, pin);
+      return !file || file.id === pin.artifactId;
+    });
+    const diagnostics = result.diagnostics.filter(d => !isArtifactTwinCollision(d, pin));
+    return skills.length === result.skills.length && diagnostics.length === result.diagnostics.length
+      ? result : { ...result, skills, diagnostics };
   };
   Object.defineProperty(proto, twinFilter, { value: true });
   return true;

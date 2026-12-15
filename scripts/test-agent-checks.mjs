@@ -72,6 +72,15 @@ try {
   const explicit = checks('gate', '--only', 'new-failure', '--base', 'HEAD', '--cwd', project);
   assert.equal(explicit.code, 0, explicit.out);
 
+  // The new script fails here, but does not even exist at the base.
+  write('added.js', 'console.error("added broke"); process.exit(1);');
+  write('.pi/checks.json', JSON.stringify({ checks: [{ name: 'added', cmd: 'node added.js' }] }));
+  const added = checks('gate', '--cwd', project);
+  assert.equal(added.code, 1, added.out);
+  assert.match(added.out, /new: 1 {2}inherited: 0/);
+  assert.match(added.out, /added broke/);
+  git('restore', '.pi/checks.json');
+
   assert.equal(git('worktree', 'list').split('\n').length, 1, 'temp worktree left behind');
   assert.equal(sh('test', ['-f', join(project, 'deps/flag')]).status, 0, 'linked dir was damaged');
 

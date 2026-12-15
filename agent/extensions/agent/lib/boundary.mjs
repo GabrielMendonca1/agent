@@ -64,6 +64,7 @@ export function scrubEnv(env, credentials) {
 	return Object.fromEntries(Object.entries(env).filter(([name]) => !TOKEN_ENV.test(name)));
 }
 
+/** @param {{home: string, project: string[], worktrees: string, extra?: string[]}} roots */
 export function writableRoots({ home, project, worktrees, extra = [] }) {
 	const caches = ["Library/Caches", ".cache", ".npm", ".pnpm-store", "Library/pnpm", ".bun/install/cache", ".cargo/registry", ".cargo/git", "go/pkg"].map((p) => join(home, p));
 	return [...new Set([...project, worktrees, "/private/tmp", "/private/var/folders", "/dev", ...caches, ...extra].map(canonical))];
@@ -102,6 +103,7 @@ export function fileDenial({ tool, path, cwd, home, agentDirs, writable, credent
 	return undefined;
 }
 
+/** @returns {{credentials: boolean, write: string[]}} */
 export function parseGrants(text) {
 	const grants = { credentials: false, write: [] };
 	for (const item of (text ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {

@@ -1,37 +1,27 @@
-# Overlay do Agent — Pi oficial v1.9.0 clássico
+# Overlay do Agent — Pi oficial v1.10.0 clássico
 
-O entrypoint é o main oficial do Pi, com patches pequenos na ordem do manifesto:
+A [ordem e os hashes](manifest.json) definem o que aplicar. A [tabela de patches](../docs/setup.md#atualizar-o-pi) explica o motivo de cada alteração. Para conferir os arquivos locais, rode `node scripts/test-layers.mjs`.
 
-1. `pi-black` — lane OAuth Anthropic (identidade Claude Code 2.1.322, sem message threads).
-2. `garime-frame` — margens, respiro e cores inline na TUI clássica.
-3. `pi-account-env` — conta por projeto e `--arca-capabilities` (`{"accountEnv":1}`).
-4. `transcript-feedback` — observador e widgets após o transcript clássico; até 3 tentativas de aviso por execução, a cada 3 resultados novos e 45 s por padrão.
-5. `stream-markdown` — agrupamento de deltas e PI_TUI_HZ; cache Markdown upstream.
-6. `agent-skill-curation` — curadoria opt-in do anúncio de skills.
-7. `codemode-typed-results` — resultados estruturados de read/grep/find em scripts, sem mudar o texto das chamadas diretas.
-8. `codemode-background` — espera padrão de 5 minutos, saída parcial, conclusão e cancelamento de jobs.
-9. `tool-load-append` — tool carregada no meio da sessão não reescreve o system prompt; as instruções dela vão no fim da conversa, pelo mesmo caminho da seção MCP.
-10. `cc-hidden-tool-names` — no OAuth Anthropic, `Bash`/`Read` de uma tool escondida pelo codemode `only` voltam em minúsculas.
-11. `auth-guidance-short` — avisos de falta de login, modelo ou chave indicam `agent auth login <provider>` no shell ou `/login` na sessão interativa, sem "See:" e sem os caminhos de `docs/providers.md` e `docs/models.md`; o diálogo de `/login` do Amazon Bedrock também não mostra mais o caminho de `docs/providers.md`.
-12. `mcp-structured-content` — em chamada direta de tool MCP, resultado com blocos de conteúdo e `structuredContent` ganha o bloco `structuredContent: <JSON compacto>` para o modelo, salvo quando um bloco de texto já é esse JSON; codemode recebe o `CallToolResult` como antes.
-13. `chat-model-visibility` — o seletor `/model`, o autocomplete de `/model` e a busca exata do chat escondem o provider `openrouter`; catálogo e credenciais ficam intactos. Modelos Google e Gemini aparecem.
+O `garime-frame` permite que widgets rolem com a conversa (`afterTranscript`). O [resumo de fim de execução](../agent/extensions/agent/tui/recap.ts) é um desses widgets, não um patch do Pi. Não há observador de ferramentas, `/heads-up` nem teclas de avaliação.
 
-Total: 13 patches, além das extensões do Agent.
+## Port 1.10.0
 
-## Port 1.9.0
+Base `23b38e60d3506a7fefc2b31db65e680f4d7a8350`. O port mantém a opção upstream `claudeCodeToolNames` e a política de threads do `pi-black`. O Astra já está no upstream; saem o backport e a duplicação de código, não os testes. O catálogo fixado preserva os shards de OpenAI e Codex e acrescenta o Astra 6.3 ao Azure com o gerador do Pi. O próprio Pi informa o modelo da sessão no bloco `model`.
 
-Base `1a6ac0bd5f435e21e35f1f9314ac24765664820d`. Os 13 patches seguem. Conflitos resolvidos:
+## Port 1.9.0 (histórico)
+
+Base `1a6ac0bd5f435e21e35f1f9314ac24765664820d`. Conflitos resolvidos:
 
 - `pi-black`: o teste upstream de threads para qualquer provider em `api.anthropic.com` (#11987) ficou ao lado do teste OAuth do patch; `CLAUDE_CODE_VERSION` continua 2.1.322, igual ao upstream.
-- `garime-frame`, `pi-account-env`, `transcript-feedback`, `auth-guidance-short`: só imports. `HangingIndent` e `CompactionSummaryMessageComponent` passaram a devolver `readonly string[]` em `render()` (quebra da 1.6.0); nenhum patch altera a saída de `render()` no lugar.
+- `garime-frame`, `pi-account-env`, `auth-guidance-short`: só imports. `HangingIndent` e `CompactionSummaryMessageComponent` passaram a devolver `readonly string[]` em `render()` (quebra da 1.6.0); nenhum patch altera a saída de `render()` no lugar.
 - `codemode-typed-results`: só `docs/codemode.md`.
-- `codemode-background`: o corpo de `executeCodemode` continua dentro de `run`, agora com `createDiscoveryGlobals(callable, options)` e o `sessionId` em `createModelGlobals`, como no upstream; `index.ts` mantém a seção `codemode` do system prompt (1.9.0) junto dos jobs.
+- `codemode-background`: a espera pelo resultado fica em `executeCodemode`. A execução em `runScript` continua dona do worker até a conclusão, mesmo depois que a chamada retorna em segundo plano. O patch também se aplica com `git apply --3way` ao Pi 1.10.0 sem substituir o suporte a namespaces pendentes.
 - `mcp-structured-content`: a conversão do upstream foi para `toMcpModelContent` (`@earendil-works/pi-mcp`); o patch só acrescenta `structuredContentBlock` antes do limite de saída.
 - `chat-model-visibility`: o autocomplete de `/model` foi reescrito no upstream (rótulo e rank, #12926); o filtro entra em `models.filter(isChatModelVisible)`. A 1.9.0 traz o provider `google-ai-ultra` (#12614, API `google-interactions`, registrado pelo `ModelRuntime` do coding-agent com o cliente OAuth do Pi, fora de `builtinProviders()`); `isChatModelVisible` o deixa visível.
 
 `tool-search.test.ts` saiu do upstream (o ranker foi para `@earendil-works/pi-codemode`); em `tool-load-append` ele foi trocado por `test/suite/agent-session-tool-orchestration.test.ts`, que cobre `tool_search` inativo até ser nomeado.
 
-Snapshot `overlay/model-data/1.9.0`: 44 JSON de provedores + `.manifest.json`, inclusive `google-ai-ultra.json`. O snapshot 1.5.2 saiu: só o fixado é versionado.
+Snapshot `overlay/model-data/1.10.0`: 44 JSON de provedores + `.manifest.json`, inclusive `google-ai-ultra.json`. O snapshot 1.5.2 saiu: só o fixado é versionado.
 
 ## Port 1.5.2
 
@@ -65,13 +55,9 @@ agent overlay-update                     # repete a última seleção instalada
 
 `--with`/`--without` são repetíveis e aceitam lista separada por vírgula. Um nome que não existe, ou um `--with` de patch base, aborta com erro antes de qualquer clone.
 
-A seleção vive em `<store>/layers.json` (`{"optional":["<camada>"]}`) e só é gravada **depois de uma instalação real bem-sucedida** — nunca em `--check`, nunca num gate vermelho. Sem flags e sem arquivo, a seleção é só a base.
+A seleção fica em `<store>/layers.json` (`{"optional":["<camada>"]}`). É gravada na ativação, nunca em `--check` ou num gate vermelho. Se a gravação de `active.json` falhar, o updater restaura a seleção anterior. Sem flags e sem arquivo, a seleção é só a base.
 
-A tool nativa `codemode` do Pi é ativada em toda sessão do Agent quando registrada, por `activeToolsFor` em `agent/extensions/brain-live/project-prompt.ts`. Ela executa JavaScript isolado e chama as tools do Pi; substitui ipython, sem kernel adicional para compilar.
-
-`agent/core/` guarda o preload, as preferências, a política de subagentes e a de cache, sem binário. Ledger, contabilidade e aprendizado automático foram removidos no runtime atual; contrato em `agent/core/PROTOCOL.md`.
-
-Subagentes são processos `pi -p`; `parentSession` liga o JSONL do filho ao do pai. Não há execução de subagente em host durável nem retomada automática de run interrompida.
+A [extensão de prompt](../agent/extensions/agent/prompt.ts) ativa `codemode` quando disponível e seleciona as skills anunciadas usando `systemPromptOptions` do Pi. Não é preciso alterar o formatter do Pi. `tools.agent` abre um processo RPC sem histórico, skills ou instruções do projeto. [Contrato e exemplos](../docs/setup.md).
 
 Cache de abertura: depois de ativar uma release (instalação, `--promote`, `--agent-enable`) no store padrão, o updater roda `agent --offline --list-models` pelo launcher instalado para transpilar as extensões e preencher o cache de compilação do Node. Sem isso a primeira sessão da release nova abre em ~1,5 s em vez de ~0,5 s. Melhor esforço; `AGENT_WARM_START=0` desliga.
 
@@ -87,7 +73,7 @@ Verificação e rollback usam o que **a release registrou**, não a seleção at
 
 ### Garime fullscreen frame
 
-Em fullscreen, `insetLayoutRoot` mantém o transcript afastado das bordas. `PI_TUI_MARGIN_X` (default 2) e `PI_TUI_MARGIN_Y` (default 0, sem margem externa no topo e no fundo) são limitados e viram no-op em zero. Um `Spacer` de `PI_TUI_TRANSCRIPT_TAIL` fecha o container do documento (default 2 no frame base, elevado a 3 no host clássico pela camada `transcript-feedback`; override 0..8 preservado). A camada `transcript-feedback` move `Working…` para o fim do documento rolável, após as mensagens/tools, com duas linhas em branco e intervalo padrão de 60 ms (no pi-tui, só `frames` próprios são renderizados verbatim; um intervalo isolado mantém a cor do tema). Retry/compaction mantêm a posição upstream.
+Em fullscreen, `insetLayoutRoot` mantém o transcript afastado das bordas. `PI_TUI_MARGIN_X` (default 2) e `PI_TUI_MARGIN_Y` (default 0, sem margem externa no topo e no fundo) são limitados e viram no-op em zero. Um `Spacer` de `PI_TUI_TRANSCRIPT_TAIL` fecha o container do documento (padrão 3, faixa 0..8). O `garime-frame` move `Working…` para o fim do documento rolável, após as mensagens/tools, com duas linhas em branco e intervalo padrão de 60 ms (no pi-tui, só `frames` próprios são renderizados verbatim; um intervalo isolado mantém a cor do tema). Retry/compaction mantêm a posição upstream.
 
 `readTuiBlockGap` (mesmo helper, mesma semântica de leitura) governa a separação **entre blocos** do transcript: mensagem do usuário, mensagem/pensamento do assistente, card de tool, execução de bash, mensagem e entry de extensão, e os resumos de compaction/branch. `PI_TUI_BLOCK_GAP` aceita 0..4 e vale 2 por padrão — upstream usava 1 linha; valor acima do teto é limitado a 4, e valor vazio, negativo ou não numérico volta ao default. Zero cola os blocos, como no Pi antes do overlay. Espaçamentos internos de cards, editor, footer e seletores continuam sendo os do upstream.
 
@@ -110,7 +96,7 @@ O bullet `⏺` e o cabeçalho `✻ Thinking…` continuam sendo texto da extens�
 
 ### Retomar uma sessão — `/resume` e `--session`
 
-São os comandos oficiais do Pi 1.9.0, com sessões JSONL oficiais. Não há dispatcher durável, `PI_DURABLE_HOST`, `durableSessions` nem resolução customizada de sessões SQLite.
+São os comandos oficiais do Pi 1.10.0, com sessões JSONL oficiais. Não há dispatcher durável, `PI_DURABLE_HOST`, `durableSessions` nem resolução customizada de sessões SQLite.
 
 ### Taxa de quadros — `PI_TUI_HZ`
 
@@ -138,7 +124,7 @@ O agrupamento de deltas usa `modes/interactive/streaming-batch.ts`: vários delt
 
 `skills/` deste repositório são as skills que todo Agent leva (contrato em `prometheus/docs/reference/skills-distribution.md`). Elas viajam no bundle; a cada ativação no store padrão o updater copia para `<store>/skills` e acrescenta esse caminho a `skills[]` de `~/.pi/agent/settings.json` (ou `$PI_CODING_AGENT_DIR`). É a única entrada que o Agent escreve. Como o Pi carrega os caminhos do settings antes de `~/.pi/agent/skills` e `~/.agents/skills` e fica com o primeiro nome, uma skill padrão com o mesmo nome de uma do usuário não é copiada (aviso no update). A skill `megamind` mora aqui (vale para ARCA e Omni, como a extensão). As demais skills de empresa (`arca-ops`, `omni-ops`) não moram aqui: o app Megamind as coloca depois da conexão com o Megamind.
 
-As skills padrão são `goal`, `grill`, `megamind`, `repitch`, `review`, `skills` e `ui-ux`. Não duplicam nomes de `agent/skills/**`: `debug` fica apenas em `agent/skills/dev/debug`, sob demanda (assim como `tdd`), não automática.
+As skills padrão são `humanizer`, `megamind`, `repeat` e `teach`. As demais ficam em `agent/skills/`: `creative-ui` e `impeccable` em `design/`, `computer-use` e `plan` em `system/`. [Fontes e adaptações](../agent/skills/CREDITS.md).
 
 O sync substitui integralmente a cópia gerenciada em `<store>/skills` pelo conteúdo do bundle: diretórios que saíram do repo desaparecem na próxima ativação. Com o Agent ativo (`--agent-enable`), atualiza essa cópia somente se ela já existir, sem alterar settings (`register: false`). Não apaga skills em `~/.pi/agent/skills`, `~/.agents/skills` ou `~/.claude/skills`.
 
@@ -168,15 +154,15 @@ O terceiro é `packages/codemode`. O launcher do Agent roda o CLI clássico (`di
 
 `npm -w packages/ai run hydrate-model-data` busca o catálogo ao vivo (models.dev, openrouter, nvidia, vercel). Como esse catálogo muda sob uma tag congelada — provedores renomeados, ids de modelo trocados —, uma release que construía ontem passa a falhar hoje na hidratação ou nos testes upstream fixados naquela tag. O install deixa de ser reproduzível justamente quando um parceiro tenta instalar de uma máquina limpa.
 
-`overlay/model-data/<officialVersion>/` versiona um dataset já hidratado e aprovado no gate completo (44 JSON de provedores + `.manifest.json` no Pi 1.9.0). `manifest.json:modelData` declara `officialVersion`, `path` e o `manifestSha256` do `.manifest.json` — que por sua vez fixa o sha256 de cada arquivo de provedor, então um único checksum no manifesto trava todos os bytes do snapshot.
+`overlay/model-data/<officialVersion>/` versiona um dataset já hidratado e aprovado no gate completo (44 JSON de provedores + `.manifest.json` no Pi 1.10.0). `manifest.json:modelData` declara `officialVersion`, `path` e o `manifestSha256` do `.manifest.json` — que por sua vez fixa o sha256 de cada arquivo de provedor, então um único checksum no manifesto trava todos os bytes do snapshot.
 
-Depois de `npm ci --ignore-scripts`, quando existe entrada para a versão oficial resolvida e `--hydrate` não foi passado, o updater verifica os checksums, copia o snapshot para `packages/ai/src/providers/data/` e roda `npm -w packages/ai run check:model-data` (validação upstream: schemaVersion 6 no Pi 1.9.0 (manifest v2), structureHash contra `src/models.generated.ts` e sha256 por arquivo). O build usa então `npm run build:offline`, porque o `build` padrão regenera o catálogo pela rede e sobrescreveria tanto o snapshot quanto os shards de provedor fixados pela tag. Sem entrada correspondente, ou com `--hydrate`, o caminho continua sendo hidratação ao vivo + `npm run build`.
+Depois de `npm ci --ignore-scripts`, quando existe entrada para a versão oficial resolvida e `--hydrate` não foi passado, o updater verifica os checksums, copia o snapshot para `packages/ai/src/providers/data/` e roda `npm -w packages/ai run check:model-data` (validação upstream: schemaVersion 6 no Pi 1.10.0 (manifest v2), structureHash contra `src/models.generated.ts` e sha256 por arquivo). O build usa então `npm run build:offline`, porque o `build` padrão regenera o catálogo pela rede e sobrescreveria tanto o snapshot quanto os shards de provedor fixados pela tag. Sem entrada correspondente, ou com `--hydrate`, o caminho continua sendo hidratação ao vivo + `npm run build`.
 
 Para renovar o snapshot, use `--vendor-model-data` (só válido com `--check --hydrate`): depois de o gate passar, o updater copia o dataset recém-hidratado — os mesmos arquivos, inclusive o dotfile `.manifest.json` — para `overlay/model-data/<version>/` e cria ou substitui a entrada em `modelData` com o `manifestSha256` correto.
 
 ```sh
-node scripts/agent-update.mjs --check --hydrate --ref v1.9.0 --vendor-model-data
-node scripts/agent-update.mjs --check --ref v1.9.0   # agora offline, contra o snapshot
+node scripts/agent-update.mjs --check --hydrate --ref v1.10.0 --vendor-model-data
+node scripts/agent-update.mjs --check --ref v1.10.0   # agora offline, contra o snapshot
 ```
 
 Como o passo grava `overlay/manifest.json`, o fingerprint impresso naquele check é o de antes da gravação; o check offline seguinte é quem valida o snapshot já declarado. O caminho manual equivalente (copiar `…/releases/<releaseId>/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/providers/data/` e recalcular o sha à mão) continua possível, mas não é mais necessário.
@@ -191,7 +177,6 @@ Identidade: `overlayFingerprint` cobre os bytes do manifesto e dos patches; o sn
 - Pi Black executa `anthropic-claude-code.test.ts` e `anthropic-auth-token.test.ts`.
 - Garime frame executa `garime-frame.test.ts` e `interactive-tui.test.ts`.
 - Conta por sessão executa `account-selection.test.ts` e `auth-storage.test.ts`.
-- Transcript feedback e stream markdown executam as suítes clássicas declaradas no manifesto; nenhum teste durável é selecionado. `PI_TUI_FEEDBACK_MAX_NOTICES` limita tentativas de aviso por execução (default 3, faixa 0..10; 0 desliga só avisos). `PI_TUI_FEEDBACK_TOOL_RESULTS` (default 3) exige resultados novos desde a última observação e `PI_TUI_FEEDBACK_MIN_MS` (default 45000) o intervalo desde ela e desde o início. Sem avisos concorrentes; summary diferente substitui o visível, summary visto continua deduplicado, e 1/2/0 avalia só o visível. Recap inalterado.
 - A ativação ocorre somente após dependency install, model data (snapshot verificado ou hidratação), repository checks, build, focused tests, package inspection, installation e CLI smoke.
 - Conflito, checksum incorreto, gate falho ou pacote inválido deixa a instalação ativa intacta.
 - Releases são diretórios imutáveis; a ativação troca `current` atomicamente e preserva `previous` para rollback.
@@ -202,17 +187,18 @@ Identidade: `overlayFingerprint` cobre os bytes do manifesto e dos patches; o sn
 
 O algoritmo 3 ignora `.DS_Store` e normaliza apenas `generatedAt` em `dist/providers/data/.manifest.json`; todo o resto é hashed. Releases antigas são verificadas com o algoritmo que registraram quando ele ainda é suportado. Uma cópia existente só é reutilizada quando metadata, fingerprint, checksums, digest, markers e `bin/pi --version` conferem. Uma cópia divergente permanece no lugar para inspeção, e o build novo recebe um diretório irmão `+2`, `+3`, etc.
 
-Cada release grava a metadata em `agent-release.json`; `active.json` é derivado desse arquivo para não divergir. `active.json` também registra `updaterGeneration: 4`. Este updater opera somente no store `~/.local/share/agent` (ou no indicado por `--store`) e não tem como alvo stores de gerações anteriores.
+Cada release grava a metadata em `agent-release.json`; `active.json` é derivado desse arquivo para não divergir. `active.json` também registra `updaterGeneration: 5`. Este updater opera somente no store `~/.local/share/agent` (ou no indicado por `--store`) e não tem como alvo stores de gerações anteriores.
 
 ### Falha durante a ativação
 
-A ativação tem três trechos, e cada um relata o que de fato aconteceu:
+Instalação, update, promoção e rollback gravam `active.json` por último. Antes de trocar os ponteiros, o updater valida a release e prepara o par Pi+Agent. O rollback usa o launcher instalado e pode recuperar um par histórico.
 
-1. **Antes de qualquer mutação** a metadata da release (`officialVersion`, `overlayFingerprint`, `treeDigest`) e o tipo de `active.json` são validados. Falha aqui não move ponteiro nenhum: `active pi was not changed` é verdade.
-2. **Ponteiros e wrapper** (`previous`, `current`, wrapper do store, launcher): se falharem, `current`/`previous` voltam ao valor anterior e `active.json` não é tocado. O wrapper, o launcher de `~/.local/bin` e o bundle instalado **não** voltam — eles podem já referenciar o bundle novo, e a mensagem de erro diz isso.
-3. **Sync de recursos** (skills, Megamind, setup do Agent) e gravação de `active.json`: se o sync falhar, o runtime **já está ativo**. Não existe transação de settings/temas/pasta de papéis, então `active.json` é gravado apontando para a release nova com `partialActivation: true` e `partialActivationReason`, e o erro diz **partial activation**, nunca "unchanged". `current` e a metadata registrada nunca divergem em silêncio. Se a própria gravação de `active.json` falhar, os ponteiros voltam para manter ponteiro e metadata de acordo (recursos já sincronizados permanecem).
+Se uma escrita falhar, o updater tenta desfazer as mudanças em ordem inversa: seleção de camadas, identidade da release, configuração, link de skills, registros de recursos, launcher e ponteiros. Preserva o texto original dos links para a próxima comparação de `current`. Se uma restauração falhar, relata o erro e tenta as demais. Inspecione o store antes de usar o Agent nesse caso.
 
-`active.json` é gravado em temporário e renomeado, então um leitor vê o registro antigo ou o novo, nunca metade. Limites que permanecem: **crash abrupto** (queda de energia, `SIGKILL`) entre a troca de `current` e a gravação de `active.json` ainda deixa os dois divergentes — nada é reconstruído no próximo arranque; rode o updater de novo ou `agent overlay-rollback`. E **recursos parcialmente sincronizados** (um tema copiado, uma entrada de `extensions[]` ainda não escrita) não são revertidos em nenhum caso; a correção é repetir a ativação depois de resolver a causa.
+Dois limites:
+
+- A sincronização legada do perfil não tem recibo. Se só ela falhar, a nova release fica ativa e `active.json` registra `partialActivation` e o motivo. Corrija a causa e repita o update ou use `agent overlay-rollback`.
+- A troca de `active.json` é atômica, não a sequência toda. Uma queda de energia ou `SIGKILL` pode deixar `current` e `active.json` divergentes. O próximo arranque não reconstrói o estado.
 
 O staging dentro do store (`releases/.staging-<pid>`) é removido quando a tentativa falha — somente o caminho que aquele processo criou, sob o lock do store, nunca varrendo `.staging-*` por prefixo (o staging vivo de outro updater fica onde está). Já o `stageRoot` em `$TMPDIR` continua preservado para diagnóstico.
 
@@ -231,7 +217,7 @@ No Windows, o binário de smoke é `releases\<releaseId>\pi.cmd`. Execute o smok
 
 O recibo separado `prepared/<releaseId>.json` tem schema 1, geração 4, store canônico, plataforma, arquitetura, versão **exata** do Node, instante do preparo, `currentAtPrepare`, proveniência do build (repositório/ref solicitado/layout/entrypoint), metadata completa, seleção opcional, hash do manifesto e da metadata e hash adicional dos bytes/modos da árvore. Este último não normaliza `generatedAt`, mas mantém a exceção de `.DS_Store` já adotada pelo store, para que abrir a pasta no Finder não invalide o payload; `agent-release.json` é coberto pelo hash separado. A validade exige esses mesmos dados/ambiente, sem expiração por tempo. Mudança de manifesto, Node ou árvore exige novo preparo. Recibo é registro local de integridade, **não assinatura criptográfica contra o dono que pode editar todos os arquivos**. Imutabilidade é contrato do updater, não proteção por permissões do sistema operacional.
 
-`--promote` aceita somente um ID no mesmo store, nunca caminho ou separadores. Recibos/releases redirecionados por symlink/junction e links internos que escapem da release são recusados. Valida novamente metadata integral, proveniência, seleção, patches/fingerprint, hashes, markers e identidade/entrypoint instalado antes do smoke. Não executa git/npm, clone, hidratação, build, pack ou install. Ativa a mesma pasta, preserva `previous`/rollback e só depois sincroniza `layers.json` pela seleção do recibo, ignorando a seleção atual do store.
+`--promote` aceita somente um ID no mesmo store, nunca caminho ou separadores. Recibos/releases redirecionados por symlink/junction e links internos que escapem da release são recusados. Valida novamente metadata integral, proveniência, seleção, patches/fingerprint, hashes, markers e identidade/entrypoint instalado antes do smoke. Não executa git/npm, clone, hidratação, build, pack ou install. Ativa a mesma pasta, preserva `previous` para rollback e grava em `layers.json` a seleção do recibo, ignorando a seleção atual do store.
 
 Preparo e promoção usam o lock existente. O CAS da promoção compara `current` com o capturado **no preparo**. Uma promoção repetida normalmente falha nesse CAS; não é um no-op implícito. Após falha de validação/lock, corrigir a causa permite repetir com o mesmo recibo. `--force` permite ignorar somente o CAS (e a regra existente de downgrade de geração), nunca recibo inválido/corrupção. Repetir com `--force` na mesma release não troca `previous`, mas regrava os registros de ativação. Não há nova transação geral para falhas de I/O durante a ativação.
 
@@ -298,16 +284,16 @@ No checkout:
 node scripts/agent-update.mjs --check
 node scripts/agent-update.mjs --check --ref vX.Y.Z
 
-# Só o snapshot fixado (1.9.0) é versionado; outro ref hidrata o catálogo ao vivo
+# Só o snapshot fixado (1.10.0) é versionado; outro ref hidrata o catálogo ao vivo
 # (--vendor-model-data grava o snapshot no checkout)
 # Ignorar o snapshot versionado e hidratar o catálogo ao vivo
 node scripts/agent-update.mjs --check --ref vX.Y.Z --hydrate
 
 # Hidratar e vendorar o snapshot novo no checkout
-node scripts/agent-update.mjs --check --hydrate --ref v1.9.0 --vendor-model-data
+node scripts/agent-update.mjs --check --hydrate --ref v1.10.0 --vendor-model-data
 
 # Camadas opcionais
-node scripts/agent-update.mjs --check --ref v1.9.0 --with <camada>
+node scripts/agent-update.mjs --check --ref v1.10.0 --with <camada>
 
 # Construir, instalar e ativar
 node scripts/agent-update.mjs

@@ -43,11 +43,6 @@ const VERBOS: Record<string, string> = {
 	find: "Procurando",
 	ls: "Listando",
 	codemode: "Executando",
-	subagent: "Delegando",
-	ask_user: "Perguntando",
-	checks: "Verificando",
-	plan: "Planejando",
-	todo: "Anotando",
 };
 
 /** O verbo da ferramenta em uso; ferramenta desconhecida usa o próprio nome. */
@@ -282,9 +277,10 @@ function instalar(pi: ExtensionAPI): void {
 	function instalarWidget(ctx: ExtensionContext): void {
 		ctx.ui.setWidget(
 			WIDGET,
-			(tuiRef: any, themeRef?: any) => {
+			(tuiRef, themeRef) => {
 				tui = tuiRef;
 				return {
+					invalidate() {}, // render reads live state; no cached lines.
 					render(width: number): string[] {
 						if (!estado.trabalhando) return [];
 						if (claudeStyleEnabled()) {

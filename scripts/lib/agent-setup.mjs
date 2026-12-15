@@ -74,7 +74,7 @@ export const AGENT_SETTINGS_DEFAULTS = {
 	defaultThinkingLevel: "medium",
 	theme: "grayscale-baimin-claude-cc-agent-light/grayscale-baimin-claude-cc-agent",
 	tuiMode: "fullscreen",
-	quietStartup: false,
+	quietStartup: "header",
 	hideThinkingBlock: false,
 };
 

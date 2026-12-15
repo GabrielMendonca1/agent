@@ -1,31 +1,7 @@
-/**
- * Cards de tool no estilo Claude Code (Proposta A — "respiro")
- *
- *   ⏺ Read(src/router.ts)
- *     ⎿  Read 23 lines
- *          1  import type { IncomingMessage } from "node:http";
- *          …
- *        … +18 lines (ctrl+o to expand)
- *
- * Gramática: `⏺ Nome(args)` com bullet verde no sucesso, vermelho no erro e
- * cinza enquanto roda; resultado em `⎿`. Colapsado mostra só o resumo;
- * expandido (ctrl+o/clique) mostra o corpo completo. ask_user mantém a
- * pergunta e as opções visíveis nos dois estados.
- *
- * Como isto alcança TODA tool, inclusive as nativas: `pi.registerToolRenderer`
- * (API 1.0.4) intercepta a resolução de renderer por nome, antes da definição
- * registrada. `renderShell: "self"` tira a caixa de fundo do
- * `ToolExecutionComponent`, então o card desenha a própria moldura.
- *
- * Tool sem caso próprio cai no genérico `⏺ Nome(args)` + primeira linha do
- * resultado — nenhuma tool fica sem card.
- *
- * `GARIME_CLAUDE_STYLE=0` devolve o desenho anterior (resolver não registra).
- */
-
+/** Tool cards show one summary when collapsed and the complete result on expansion. */
 import { relative, isAbsolute } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, wrapTextWithAnsi, truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import { layoutFor } from "./claude-layout";
 import {
 	BULLET,
@@ -65,44 +41,18 @@ class Lines implements Renderable {
 	}
 }
 
-const empty = (): Renderable => new Lines(() => []);
-
 export type CardStatus = "run" | "ok" | "error";
 
 /** Nomes à moda Claude Code. O que não está aqui é PascalCase do nome da tool. */
 const LABELS: Record<string, string> = {
-	read: "Read",
-	bash: "Bash",
 	powershell: "PowerShell",
 	edit: "Update",
-	write: "Write",
-	grep: "Grep",
-	find: "Find",
-	ls: "Ls",
-	subagent: "Task",
-	ask_user: "AskUser",
-	plan: "Plan",
-	todo: "Todo",
-	checks: "Checks",
-	codemode: "Codemode",
-	tool_search: "ToolSearch",
-	project_overview: "ProjectOverview",
-};
-
-/**
- * Nomes como o Claude Code CLI mostra (estilo cc-agent): a busca é
- * `Search`, o glob é `Glob` e o checklist aparece como `Update Todos`.
- */
-const CC_LABELS: Record<string, string> = {
 	grep: "Search",
 	find: "Glob",
 	ls: "List",
-	plan: "Update Todos",
-	todo: "Update Todos",
 };
 
-export function toolLabel(name: string, env: NodeJS.ProcessEnv = process.env): string {
-	if (CC_LABELS[name]) return CC_LABELS[name];
+export function toolLabel(name: string): string {
 	if (LABELS[name]) return LABELS[name];
 	return name
 		.split(/[_\-.:]+/)
@@ -156,21 +106,6 @@ export function callArgs(toolName: string, args: any, cwd?: string): string {
 			return oneLine(str(a.pattern) || path, 50);
 		case "codemode":
 			return oneLine(firstLine(str(a.code)), 60);
-		case "plan": {
-			const steps = Array.isArray(a.steps) ? a.steps.length : 0;
-			return steps ? `${steps} ${steps === 1 ? "passo" : "passos"}` : "";
-		}
-		case "ask_user":
-			return oneLine(str(a.title) || str(a.question), 60);
-		case "subagent": {
-			if (Array.isArray(a.tasks)) {
-				const agents = a.tasks.map((t: any) => str(t?.agent)).filter(Boolean);
-				return agents.length ? `${agents.join(", ")} — ${agents.length} tarefas` : `${a.tasks.length} tarefas`;
-			}
-			const agent = str(a.agent);
-			const task = oneLine(str(a.brief?.objective) || str(a.task), 48);
-			return [agent, task].filter(Boolean).join(" — ");
-		}
 		case "tool_search":
 			return `"${oneLine(str(a.query), 50)}"`;
 		default:
@@ -212,15 +147,9 @@ export function headerLines(
 
 export interface ResultBody {
 	summary: string;
-	context?: string;
 	/** Linhas de preview: texto (com marcação) ou tokens já classificados. */
 	preview?: Array<string | Token[]>;
-	/** Linhas escondidas além do preview (contadas no `… +N lines`). */
-	more?: number;
 	diff?: DiffLine[];
-	steps?: Array<{ text: string; status: string }>;
-	options?: { options: string[]; selected?: number };
-	sub?: Array<{ text: string; status: CardStatus }>;
 }
 
 export interface DiffLine {
@@ -250,115 +179,34 @@ export function resultLines(
 		});
 	}
 
-	// ask_user exige atenção mesmo com as demais ferramentas colapsadas.
-	if (!options.expanded && !body.options) return lines;
-	if (body.context) {
-		wrapTokens([T(st.muted, body.context)], inner - 5).forEach((line) => lines.push(PREVIEW_INDENT + emit(line)));
-	}
-	const preview = body.preview ?? [];
-	const shown = preview;
-	for (const item of shown) {
+	if (!options.expanded) return lines;
+	for (const item of body.preview ?? []) {
 		const tokens = typeof item === "string" ? markup(st, item, options.isError ? "muted" : "dim") : item;
 		wrapTokens(tokens, inner - 5, 2).forEach((line, i) => {
 			lines.push(PREVIEW_INDENT + (i ? "  " : "") + emit(line));
 		});
 	}
 
-	const hidden = (options.expanded ? 0 : body.more ?? 0) + Math.max(0, preview.length - shown.length);
-	if (hidden > 0) {
-		lines.push(
-			PREVIEW_INDENT +
-				paint(`… +${hidden} ${hidden === 1 ? "line" : "lines"} `, st.faint) +
-				paint("(ctrl+o to expand)", { fg: st.p.faint, italic: true }),
-		);
-	}
-
-	if (body.diff) lines.push(...diffLines(inner, st, body.diff, options.expanded));
-	if (body.steps) lines.push(...stepLines(inner, st, body.steps));
-	if (body.options) lines.push("", ...optionLines(inner, st, body.options));
-	if (body.sub) lines.push(...subLines(inner, st, body.sub));
+	if (body.diff) lines.push(...diffLines(inner, st, body.diff));
 	return lines;
 }
 
 /** Diff com número de linha apagado e fundo vermelho/verde suave. */
-export function diffLines(width: number, st: Styles, diff: DiffLine[], expanded: boolean): string[] {
+function diffLines(width: number, st: Styles, diff: DiffLine[]): string[] {
 	const gutter = 7;
-	const limit = expanded ? diff.length : 14;
 	const lines: string[] = [];
-	for (const entry of diff.slice(0, limit)) {
+	for (const entry of diff) {
 		const bg = entry.kind === "+" ? st.p.addBg : entry.kind === "-" ? st.p.delBg : undefined;
 		const fg = entry.kind === "+" ? st.p.addFg : entry.kind === "-" ? st.p.delFg : st.p.muted;
 		const num = String(entry.n ?? "").padStart(4);
 		const sign = entry.kind === " " ? " " : entry.kind;
 		const room = Math.max(4, width - 5 - gutter);
-		const text = visibleWidth(entry.text) > room ? `${[...entry.text].slice(0, room - 1).join("")}…` : entry.text;
+		const text = truncateToWidth(entry.text, room);
 		const painted = paint(num, { fg: st.p.faint, bg }) + paint(` ${sign} ${text}`, { fg, bg });
 		lines.push(PREVIEW_INDENT + padBg(painted, width - 5, bg));
 	}
-	const hidden = diff.length - Math.min(diff.length, limit);
-	if (hidden > 0) {
-		lines.push(
-			PREVIEW_INDENT +
-				paint(`… +${hidden} lines `, st.faint) +
-				paint("(ctrl+o to expand)", { fg: st.p.faint, italic: true }),
-		);
-	}
 	return lines;
 }
-
-/** Checklist de plan/todo: ☒ riscado nos concluídos, ☐ nos pendentes. */
-export function stepLines(width: number, st: Styles, steps: Array<{ text: string; status: string }>): string[] {
-	const lines: string[] = [];
-	for (const step of steps) {
-		const done = step.status === "done" || step.status === "completed";
-		const doing = step.status === "in_progress" || step.status === "doing";
-		const box = done ? "☒" : "☐";
-		const style = done ? st.done : doing ? st.bold : st.muted;
-		const boxStyle = done ? st.success : doing ? st.accent : st.dim;
-		wrapTokens([T(boxStyle, `${box} `), T(style, step.text)], width - 5, 2).forEach((line, i) => {
-			lines.push(PREVIEW_INDENT + (i ? "  " : "") + emit(line));
-		});
-	}
-	return lines;
-}
-
-/** Opções de `ask_user`: ●/○ e a escolhida em arc. */
-export function optionLines(width: number, st: Styles, data: { options: string[]; selected?: number }): string[] {
-	const lines: string[] = [];
-	data.options.forEach((option, i) => {
-		const picked = i === data.selected;
-		const tokens: Token[] = [
-			T(picked ? st.accent : st.dim, `${picked ? "●" : "○"} ${i + 1}. `),
-			T(picked ? st.text : st.muted, option),
-		];
-		if (picked) tokens.push(T(st.faint, "  ← escolhido"));
-		const room = Math.max(1, width - PREVIEW_INDENT.length);
-		const hanging = Math.min(visibleWidth(`${picked ? "●" : "○"} ${i + 1}. `), room - 1);
-		wrapTokens(tokens, room, hanging).forEach((line, j) => {
-			// Revalida a palavra após a quebra, agora com o recuo pendente.
-			wrapTextWithAnsi(emit(line), room - (j ? hanging : 0)).forEach((part, k) => {
-				lines.push(truncateToWidth(PREVIEW_INDENT + (j || k ? " ".repeat(hanging) : "") + part, width, ""));
-			});
-		});
-	});
-	return lines;
-}
-
-/** Sub-itens de um card de subagente (`⎿` de segundo nível). */
-export function subLines(width: number, st: Styles, sub: Array<{ text: string; status: CardStatus }>): string[] {
-	const lines: string[] = [];
-	for (const item of sub) {
-		const dot = item.status === "error" ? st.error : item.status === "run" ? st.dim : st.success;
-		wrapTokens([T(dot, `${ELBOW} `), ...markup(st, item.text, "dim")], width - 7, 2).forEach((line, i) => {
-			lines.push("       " + (i ? "  " : "") + emit(line));
-		});
-	}
-	return lines;
-}
-
-// ---------------------------------------------------------------------------
-// Do resultado da tool para o corpo do card
-// ---------------------------------------------------------------------------
 
 interface ResultLike {
 	content?: Array<{ type: string; text?: string; mimeType?: string }>;
@@ -421,23 +269,26 @@ export function describeResult(
 	st: Styles,
 	context: { isError: boolean; cwd?: string },
 ): ResultBody {
-	const text = resultText(result);
+	// Pi returns file contents in the first block. The meter appends a separate block,
+	// which is neither a source line nor part of the file preview.
+	const text = toolName === "read" && !context.isError ? result?.content?.[0]?.text ?? "" : resultText(result);
 	const lines = textLines(text);
 	const details = result?.details;
 	const hasImage = (result?.content ?? []).some((block) => block.type === "image");
 
 	if (context.isError) {
-		return { summary: firstLine(text) || "falhou", preview: lines.slice(1), more: 0 };
+		return { summary: firstLine(text) || "falhou", preview: lines.slice(1) };
 	}
 
 	const generic = (): ResultBody => ({ summary: firstLine(text) || (hasImage ? "imagem" : ""), preview: lines.slice(1) });
 
 	switch (toolName) {
 		case "read": {
-			if (hasImage && lines.length === 0) return { summary: "Leu imagem" };
+			if (hasImage) return { summary: "Leu imagem", preview: lines };
+			const count = Math.min(lines.length, details?.truncation?.outputLines ?? lines.length, args?.limit ?? lines.length);
 			const offset = Number.parseInt(String(args?.offset ?? 1), 10) || 1;
 			return {
-				summary: `Leu ${plural(lines.length, "linha", "linhas")}`,
+				summary: `Leu ${plural(count, "linha", "linhas")}`,
 				preview: lines.map((line, i) => codeLine(st, offset + i, line)),
 			};
 		}
@@ -458,30 +309,6 @@ export function describeResult(
 			return { summary: `Found ${plural(lines.length, "file", "files")}`, preview: lines.map((line) => markup(st, `\`${line}\``)) };
 		case "ls":
 			return { summary: `Listed ${plural(lines.length, "path", "paths")}`, preview: lines.map((line) => markup(st, `\`${line}\``)) };
-		case "plan":
-		case "todo": {
-			const steps = Array.isArray(details?.steps) ? details.steps : Array.isArray(args?.steps) ? args.steps : undefined;
-			if (!steps) return generic();
-			const done = steps.filter((s: any) => s?.status === "done" || s?.status === "completed").length;
-			return { summary: `${done}/${steps.length} passos`, steps: steps.map((s: any) => ({ text: str(s?.text), status: str(s?.status) })) };
-		}
-		case "ask_user": {
-			const list = Array.isArray(details?.options) ? details.options.map((o: any) => String(o)) : undefined;
-			if (!list) return generic();
-			return {
-				summary: str(args?.question) || str(details?.answer),
-				context: str(args?.context),
-				options: { options: list, selected: typeof details?.answer === "string" ? list.indexOf(details.answer) : typeof details?.selected === "number" ? details.selected : undefined },
-			};
-		}
-		case "subagent": {
-			const job = details?.job;
-			const sub = Array.isArray(details?.results)
-				? details.results.map((r: any) => ({ text: oneLine(str(r?.task) || str(r?.agent), 80), status: "ok" as CardStatus }))
-				: [];
-			const jobLine = job ? `${str(job.mode)} · \`${str(job.jobId)}\` · ${(job.agents ?? []).join(", ")}` : "";
-			return { summary: jobLine || firstLine(text), preview: sub.length ? undefined : lines.slice(1), sub: sub.length ? sub : undefined };
-		}
 		default:
 			return generic();
 	}
@@ -518,7 +345,7 @@ export function claudeRenderers(): {
 				const st = stylesFor(theme);
 				const { cardPad, gapTool } = layoutFor();
 				const lines = headerLines(width - cardPad, st, {
-					label: toolLabel(name || context?.state?.claudeToolName || ""),
+					label: toolLabel(name),
 					args: callArgs(name, args, context?.cwd),
 					status: statusOf(context),
 					argStyle: COMMAND_TOOLS.has(name) ? "cmd" : "muted",
@@ -527,7 +354,7 @@ export function claudeRenderers(): {
 				// ToolExecutionComponent põe uma linha em branco fixa, fora do
 				// PI_TUI_BLOCK_GAP (ver claude-layout.ts).
 				return [...Array.from({ length: gapTool }, () => ""), ...indent(lines, cardPad)];
-			}) as never;
+			});
 		},
 		renderResult(result: any, options: any, theme: ThemeLike, context: any) {
 			const name = String(context?.toolName ?? context?.state?.claudeToolName ?? "");
@@ -538,7 +365,7 @@ export function claudeRenderers(): {
 					isError: Boolean(context?.isError),
 					cwd: context?.cwd,
 				});
-				if (!body.summary && !body.preview?.length && !body.diff && !body.steps && !body.options && !body.sub) return [];
+				if (!body.summary && !body.preview?.length && !body.diff) return [];
 				return indent(
 					resultLines(width - cardPad, st, body, {
 						expanded: Boolean(options?.expanded ?? context?.expanded),
@@ -546,7 +373,7 @@ export function claudeRenderers(): {
 					}),
 					cardPad,
 				);
-			}) as never;
+			});
 		},
 	};
 }
@@ -569,5 +396,3 @@ export default function agentClaudeCards(pi: ExtensionAPI) {
 		};
 	});
 }
-
-export { empty as emptyCard };

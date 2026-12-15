@@ -2,7 +2,7 @@
 // Every subprocess has a fixture HOME and explicit profile; never inherit the user's profile.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -67,10 +67,14 @@ try {
   symlinkSync(join(home, '.local/share/pi-overlay/skills/prometheus'), join(links, 'prometheus'));
   symlinkSync('/unrelated', join(links, 'custom'));
   const durable = join(source, 'durable-sessions/12345678-1234-4234-8234-123456789abc');
-  mkdirSync(durable, { recursive: true });
-  db = new DatabaseSync(join(durable, 'session.sqlite'));
+  // SQLite can flush the mapped -shm file after the first snapshot. Keep the WAL
+  // and shared-memory bytes, but don't let the writer touch either fixture profile.
+  const writer = join(root, 'sqlite-writer');
+  mkdirSync(writer);
+  db = new DatabaseSync(join(writer, 'session.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE entries (id INTEGER, record TEXT)');
   db.prepare('INSERT INTO entries VALUES (?, ?)').run(1, JSON.stringify({ id: 1, conversationId: 1, kind: 'pi.user', model: [{ role: 'user', content: 'hello', timestamp: 1704067200000 }] }));
+  cpSync(writer, durable, { recursive: true });
   json(join(durable, 'meta.json'), { cwd: '/fixture/repo', created: 1704067200000 });
   const archive = join(dest, 'mark-archive/durable-sessions', durable.split('/').pop());
   put(join(archive, 'session.sqlite-wal'), 'existing WAL');

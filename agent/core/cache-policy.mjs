@@ -1,7 +1,7 @@
 // Política de prompt cache do Agent (backend, sem UI). Funções puras, testadas em
 // scripts/test-cache-keeper.mjs; quem liga ao caminho real é cache-keeper.ts (aquecimento,
-// compactação, troca de modelo, chave OpenAI) e o runner de subagentes (leque escalonado).
-// Nada aqui guarda texto de payload: só números e enums.
+// compactação, troca de modelo, chave OpenAI).
+import { hash } from "node:crypto";
 
 /** Option-symbol que o runtime Agent lê como `kind` da chamada (ex.: 'cache-warm'). Símbolo não serializa no provider. */
 export const CALL_KIND = Symbol.for('agent.runtime.kind');
@@ -59,7 +59,11 @@ export function modelSwitchEstimate({ from, to, tokens, ttlSeconds = 300, warm =
  *   couber no teto: ≤ `capShare` da perda evitada e ≤ `maxPingUsd`. Senão pula ('thinking-budget'
  *   ou 'cost-cap').
  * - O custo de leitura + saída máxima também deve caber no saldo estimado da sessão.
- * Devolve { action:'replay', maxTokens, worstCaseUsd } | { action:'skip', reason }.
+ * @param {{thinking?: {type?: string, budget_tokens?: number}} | null} payload
+ * @param {{model?: {api: string, cost: object}, promptTokens?: number, ttlSeconds?: number,
+ *   capShare?: number, maxPingUsd?: number, sessionSpentUsd?: number, maxSessionUsd?: number}} [options]
+ * @returns {{action: 'replay', maxTokens: number, worstCaseUsd: number} |
+ *   {action: 'skip', reason: 'no-payload' | 'session-cost-cap' | 'cost-cap' | 'thinking-budget'}}
  */
 export function warmPlan(payload, { model, promptTokens = 0, ttlSeconds = 300, capShare = 0.25, maxPingUsd = 0.5, sessionSpentUsd = 0, maxSessionUsd = 5 } = {}) {
   if (!payload || typeof payload !== 'object') return { action: 'skip', reason: 'no-payload' };
@@ -167,11 +171,6 @@ export function sessionCachePolicy(ctx) {
   return ctx?.sessionManager ? sessionPolicies.get(ctx.sessionManager) : undefined;
 }
 
-/** Um objeto de evento por tentativa automática. ctx.compact() depois chega como manual. */
-export function allowAutoCompaction(ctx) {
-  return sessionCachePolicy(ctx)?.deferCompaction({ reason: 'threshold', source: 'agent.auto' }, ctx) !== true;
-}
-
 /**
  * E — prefetch do próximo papel: o runner lança o filho do papel seguinte com
  * AGENT_CACHE_PREFETCH=1 e tarefa ".". O 1º request desse filho vira um aquecimento: corpo do
@@ -201,7 +200,7 @@ function fnv64(text) {
  * (2) subagentes do mesmo papel compartilham instructions+tools mas cada um tem sessionId
  * próprio, então caem em máquinas diferentes. Nesses casos a chave vira o hash do prefixo
  * estável (instructions + tools): `agent-<16 hex>`, ≤ 64 chars. Devolve undefined para manter.
- * Não promete hit: o roteamento da OpenAI usa chave + prefixo; a medição fica no ledger.
+ * Não promete hit: o roteamento da OpenAI usa chave + prefixo.
  */
 export function openaiCacheKey(payload, { child = false } = {}) {
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.input)) return undefined;
@@ -223,16 +222,19 @@ function childInstructions(text) {
 
 /**
  * Classifica a causa de uma quebra de cache entre dois requests consecutivos da mesma sessão,
- * sem guardar conteúdo: compara hashes de system/tools/thinking/modelo e o tempo decorrido.
+ * sem guardar conteúdo: compara hashes de system/tools/thinking/modelo e das mensagens.
  */
 export function fingerprint(payload) {
   if (!payload || typeof payload !== 'object') return undefined;
+  // Local comparisons only. Keep the provider's existing FNV routing key stable.
+  const digest = value => hash('sha256', JSON.stringify(value)).slice(0, 16);
+  const messages = payload.messages ?? payload.input;
   return {
-    model: fnv64(String(payload.model ?? '')),
-    system: fnv64(JSON.stringify(payload.system ?? payload.instructions ?? '')),
-    tools: fnv64(JSON.stringify(payload.tools ?? [])),
-    thinking: fnv64(JSON.stringify(payload.thinking ?? payload.reasoning ?? null)),
-    messages: (payload.messages ?? payload.input ?? []).map((m) => fnv64(JSON.stringify(m))),
+    model: digest(payload.model ?? ''),
+    system: digest(payload.system ?? payload.instructions ?? ''),
+    tools: digest(payload.tools ?? []),
+    thinking: digest(payload.thinking ?? payload.reasoning ?? null),
+    messages: Array.isArray(messages) ? messages.map(digest) : [],
   };
 }
 /** First changed segment; message indices are zero-based. Appends do not change the prefix. */
@@ -248,56 +250,4 @@ export function firstChangedSegment(prev, next) {
     if (a[index] !== b[index]) return { segment: 'message', index };
   }
   return { segment: 'none' };
-}
-export function breakCause(prev, next, { elapsedS = 0, ttlSeconds = 300 } = {}) {
-  if (!prev || !next) return 'unknown';
-  if (prev.model !== next.model) return 'model-changed';
-  if (prev.system !== next.system) return 'prompt-changed';
-  if (prev.tools !== next.tools) return 'tools-changed';
-  if (prev.thinking !== next.thinking) return 'thinking-changed';
-  if (elapsedS > ttlSeconds) return 'ttl-expired';
-  return 'unknown';
-}
-
-/**
- * E — leque escalonado: N filhos com o mesmo prefixo. Dispara o 1º; quando ele produz o 1º
- * token efetivo (o provider já processou e escreveu o prefixo), libera os demais, que leem o
- * cache em vez de escrever N vezes. Falha/cancelamento/timeout do 1º libera os outros mesmo
- * assim (nunca trava o leque). `maxConcurrent` limita a capacidade.
- * `start(task, i)` → { firstToken: Promise, done: Promise }.
- */
-export async function staggeredFanout(tasks, start, { firstTokenTimeoutMs = 30_000, maxConcurrent = Infinity, signal } = {}) {
-  if (!tasks.length) return { gate: 'empty', results: [] };
-  if (signal?.aborted) return { gate: 'aborted', results: [] };
-  const results = new Array(tasks.length);
-  const run = (i) => {
-    const handle = start(tasks[i], i);
-    results[i] = Promise.resolve(handle.done).then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }));
-    return handle;
-  };
-  const leader = run(0);
-  let timer;
-  const gate = await Promise.race([
-    Promise.resolve(leader.firstToken).then(() => 'first-token', () => 'leader-failed'),
-    Promise.resolve(leader.done).then(() => 'leader-done', () => 'leader-failed'),
-    new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), firstTokenTimeoutMs); timer.unref?.(); }),
-    new Promise((resolve) => signal?.addEventListener('abort', () => resolve('aborted'), { once: true })), // em voo: não dispara o resto
-  ]);
-  clearTimeout(timer);
-  if (gate === 'aborted') return { gate, results: await Promise.all(results.filter(Boolean)) };
-  // Capacidade: no máximo maxConcurrent em voo, contando o líder.
-  let next = 1;
-  const inflight = new Set([results[0]]);
-  while (next < tasks.length) {
-    if (signal?.aborted) break;
-    if (inflight.size >= maxConcurrent) { await Promise.race(inflight); for (const p of [...inflight]) if (await isSettled(p)) inflight.delete(p); continue; }
-    run(next);
-    inflight.add(results[next]);
-    next += 1;
-  }
-  return { gate, results: await Promise.all(results.filter(Boolean)) };
-}
-async function isSettled(p) {
-  const marker = Symbol('pending');
-  return (await Promise.race([p, Promise.resolve(marker)])) !== marker;
 }

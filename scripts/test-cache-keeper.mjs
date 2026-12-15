@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// cache-keeper: janela de aquecimento pela curva de retorno e troca do payload no refresh.
+// cache-keeper: limite de pings por pausa e troca do payload no refresh.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -19,25 +19,6 @@ process.on('exit', () => removeTemp(isolated, { recursive: true, force: true }))
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const mod = await import(pathToFileURL(join(repo, 'agent/extensions/brain-live/cache-keeper.ts')).href);
-const { warmWindow } = mod;
-
-// Poucas pausas registradas → janela padrão de 3 h.
-assert.equal(warmWindow([{ s: 600 }], 3600), 3 * 3600);
-// Sempre volta em 10 min → o TTL de 1 h já cobre; nenhum refresh.
-assert.equal(warmWindow(Array.from({ length: 40 }, () => ({ s: 600 })), 3600), 0);
-// Sempre volta em 2 h → aquece até cobrir (2 refreshes: 54 e 108 min).
-assert.equal(warmWindow(Array.from({ length: 40 }, () => ({ s: 7200 })), 3600), 2 * 3240);
-// Nunca volta (todas censuradas) → não vale aquecer.
-assert.equal(warmWindow(Array.from({ length: 40 }, () => ({ s: 20 * 3600, c: 1 })), 3600), 0);
-// Metade volta em ~3 h, metade some: aquece enquanto a chance por intervalo passa do limiar.
-const mixed = [...Array.from({ length: 30 }, (_, i) => ({ s: 3 * 3600 + i * 60 })), ...Array.from({ length: 30 }, () => ({ s: 30 * 3600, c: 1 }))];
-const w = warmWindow(mixed, 3600);
-assert.ok(w >= 3 * 3240 && w <= 5 * 3240, `janela ${w}`);
-// Peso por contexto: quem volta tarde tem contexto grande → compensa esperar mais.
-const weighted = [...Array.from({ length: 20 }, () => ({ s: 3 * 3600, k: 300_000 })), ...Array.from({ length: 20 }, () => ({ s: 40 * 3600, c: 1, k: 10_000 }))];
-assert.ok(warmWindow(weighted, 3600) >= 3 * 3240);
-// TTL de 5 min: volta em 12 min → 2 refreshes (270 s e 540 s).
-assert.equal(warmWindow(Array.from({ length: 40 }, () => ({ s: 720 })), 300), 540);
 
 // Registro: guarda o último payload real e não altera requests sem cache_control.
 const handlers = {};
@@ -118,10 +99,6 @@ assert.notEqual(policy.openaiCacheKey({ ...codexChild('/w/a'), instructions: cod
 assert.equal(policy.openaiCacheKey(payload), undefined, 'Anthropic não muda');
 // J: causa da quebra, sem conteúdo.
 const fp = policy.fingerprint(payload);
-assert.equal(policy.breakCause(fp, policy.fingerprint({ ...payload, system: [{ type: 'text', text: 'y' }] })), 'prompt-changed');
-assert.equal(policy.breakCause(fp, policy.fingerprint({ ...payload, tools: [{ name: 't' }] })), 'tools-changed');
-assert.equal(policy.breakCause(fp, policy.fingerprint({ ...payload, thinking: { type: 'adaptive' } })), 'thinking-changed');
-assert.equal(policy.breakCause(fp, fp, { elapsedS: 4000, ttlSeconds: 3600 }), 'ttl-expired');
 assert.ok(!JSON.stringify(fp).includes('oi'), 'fingerprint não guarda texto');
 // First changed segment: append-only prefixes remain intact, including Responses input.
 const history = { ...payload, messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'second' }, { role: 'user', content: 'third' }] };
@@ -138,32 +115,6 @@ assert.deepEqual(inputFp.messages, historyFp.messages);
 assert.deepEqual(policy.firstChangedSegment(inputFp, policy.fingerprint({ ...resp, input: [...history.messages, { role: 'user', content: 'new' }] })), { segment: 'none' });
 assert.deepEqual(policy.firstChangedSegment(inputFp, policy.fingerprint({ ...resp, input: history.messages.map((m, i) => i === 1 ? { ...m, content: 'edit' } : m) })), { segment: 'message', index: 1 });
 assert.ok(historyFp.messages.every(hash => /^[0-9a-f]{16}$/.test(hash)), 'only message hashes');
-
-// E: leque escalonado libera os demais no 1º token, em falha do líder e no timeout; respeita capacidade.
-{
-  const order = [];
-  let release;
-  const first = new Promise(r => { release = r; });
-  const start = (t, i) => { order.push(`start${i}`); return { firstToken: i === 0 ? first : Promise.resolve(), done: (i === 0 ? first : Promise.resolve()).then(() => new Promise(r => setTimeout(() => r(t), 5))) }; };
-  const pending = policy.staggeredFanout(['a', 'b', 'c'], start);
-  await new Promise(r => setTimeout(r, 20));
-  assert.deepEqual(order, ['start0'], 'segura os demais até o 1º token');
-  release();
-  const out = await pending;
-  assert.equal(out.gate, 'first-token'); assert.deepEqual(out.results.map(r => r.value), ['a', 'b', 'c']);
-  const failed = await policy.staggeredFanout(['a', 'b'], (t, i) => ({ firstToken: i === 0 ? Promise.reject(new Error('x')) : Promise.resolve(), done: i === 0 ? Promise.reject(new Error('x')) : Promise.resolve(t) }));
-  assert.equal(failed.gate, 'leader-failed'); assert.equal(failed.results[1].value, 'b');
-  const slow = await policy.staggeredFanout(['a', 'b'], (t) => ({ firstToken: new Promise(() => {}), done: new Promise(r => setTimeout(() => r(t), 40)) }), { firstTokenTimeoutMs: 10 });
-  assert.equal(slow.gate, 'timeout'); assert.equal(slow.results.length, 2);
-  let live = 0, peak = 0;
-  await policy.staggeredFanout([1, 2, 3, 4, 5], () => { live++; peak = Math.max(peak, live); return { firstToken: Promise.resolve(), done: new Promise(r => setTimeout(() => { live--; r(); }, 5)) }; }, { maxConcurrent: 2 });
-  assert.ok(peak <= 2, `capacidade ${peak}`);
-  const pre = new AbortController(); pre.abort();
-  assert.deepEqual(await policy.staggeredFanout(['a'], () => { throw new Error('não deveria iniciar'); }, { signal: pre.signal }), { gate: 'aborted', results: [] });
-  const ac = new AbortController(); setTimeout(() => ac.abort(), 10);
-  const aborted = await policy.staggeredFanout(['a', 'b'], (t) => ({ firstToken: new Promise(() => {}), done: new Promise(r => setTimeout(() => r(t), 30)) }), { signal: ac.signal, firstTokenTimeoutMs: 1000 });
-  assert.equal(aborted.gate, 'aborted'); assert.equal(aborted.results.length, 1, 'cancelado em voo: não dispara o resto');
-}
 
 // Hooks reais da extensão: D cancela só o limiar com cache quente; F emite estimativa; H em filho.
 {
@@ -470,39 +421,55 @@ assert.ok(historyFp.messages.every(hash => /^[0-9a-f]{16}$/.test(hash)), 'only m
   for (const k of ['AGENT_RUNTIME_ENABLED', 'AGENT_JUICE_BIN', 'AGENT_JUICE_STATE']) delete process.env[k];
 }
 
-// Pausas persistem no perfil Agent, com censura e limite real de 400 amostras.
-{
+// O relógio anda até cada disparo real do keeper, sem esperar nem chamar um provider.
+for (const ttl of [300, 3600]) {
   const h = {};
   mod.default({ on: (n, f) => { (h[n] ??= []).push(f); }, registerCommand() {} });
-  const ctx = { sessionManager: {}, cwd: join(isolated, 'pause-project'), model: opus,
-    getContextUsage: () => ({ tokens: 8000, contextWindow: 1000000 }) };
-  const clock = Date.now;
-  let now = clock();
+  const clock = Date.now, schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout;
+  let now = clock(), pings = 0;
+  const timers = new Map();
   Date.now = () => now;
+  globalThis.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+  globalThis.clearTimeout = fn => timers.delete(fn);
+  const ctx = { sessionManager: {}, cwd: isolated, model: opus, getContextUsage: () => ({ tokens: 8000 }),
+    modelRegistry: { streamSimple: () => { pings++; return { result: async () => ({ usage: { cacheRead: 8000 } }) }; } } };
+  const settle = async () => {
+    h.agent_start.forEach(f => f({}, ctx));
+    const body = structuredClone(payload);
+    if (ttl === 300) delete body.system[0].cache_control.ttl;
+    h.before_provider_request.forEach(f => f({ payload: body }, ctx));
+    await h.agent_settled[0]({}, ctx);
+  };
+  async function fire(late = 0) {
+    assert.equal(timers.size, 1);
+    const [[fn, ms]] = timers;
+    assert.equal(ms, ttl * 900);
+    timers.delete(fn);
+    now += ms + late;
+    await fn();
+  }
   try {
     h.session_start.forEach(f => f({}, ctx));
-    h.before_provider_request.forEach(f => f({ payload }, ctx));
-    for (let i = 0; i < 401; i++) {
-      for (const f of h.agent_settled) await f({}, ctx);
-      now += 2000;
-      h.agent_start.forEach(f => f({}, ctx));
-    }
-    for (const f of h.agent_settled) await f({}, ctx);
-    now += 3000;
-    h.session_shutdown.forEach(f => f({}, ctx));
-    const dir = join(process.env.PI_CODING_AGENT_DIR, 'cache-keeper');
-    const saved = listDir(dir).map(name => JSON.parse(fs.readFileSync(join(dir, name), 'utf8'))).find(x => x.cwd === ctx.cwd);
-    assert.equal(saved.gaps.length, 400);
-    assert.deepEqual(saved.gaps.at(-1), { s: 3, c: 1, k: 8000 });
-    assert.ok(saved.gaps.slice(0, -1).every(x => x.s === 2 && x.k === 8000 && x.c === undefined));
+    await settle();
+    for (let i = 0; i < 3; i++) await fire();
+    assert.equal(pings, 3);
+    assert.equal(timers.size, 0, 'no fourth refresh');
+    await settle();
+    await fire(ttl * 1000);
+    assert.equal(pings, 3, 'never replay after sleep past expiry');
+    await settle();
+    h.agent_start.forEach(f => f({}, ctx));
+    assert.equal(timers.size, 0, 'input cancels refresh');
   } finally {
-    Date.now = clock;
     h.session_shutdown.forEach(f => f({}, ctx));
+    Date.now = clock;
+    globalThis.setTimeout = schedule;
+    globalThis.clearTimeout = cancel;
   }
 }
 
-// Refresh em voo de um ciclo encerrado não pode aquecer nem contabilizar no novo ciclo.
-{
+// A late ping cannot warm a new turn or a new session.
+for (const stop of ['agent_start', 'session_shutdown']) {
   const saved = process.env.AGENT_CACHE_KEEPER_TEST;
   process.env.AGENT_CACHE_KEEPER_TEST = '1';
   const h = {}; const commands = {};
@@ -522,12 +489,12 @@ assert.ok(historyFp.messages.every(hash => /^[0-9a-f]{16}$/.test(hash)), 'only m
   for (const f of h.before_provider_request) f({ payload }, ctx);
   const pending = h.agent_settled[0]({}, ctx);
   assert.ok(finish, 'refresh começou');
-  for (const f of h.session_shutdown) f({}, ctx);
-  assert.equal(signal.aborted, true, 'shutdown cancela refresh antigo');
-  for (const f of h.session_start) f({}, ctx);
+  for (const f of h[stop]) f({}, ctx);
+  assert.equal(signal.aborted, true, `${stop} cancela refresh antigo`);
+  if (stop === 'session_shutdown') for (const f of h.session_start) f({}, ctx);
   finish({ usage: { cacheRead: 460000, input: 0, cost: { total: 1 } } });
   await pending;
-  assert.equal(policy.sessionCachePolicy(ctx).cacheState().warm, undefined);
+  assert.equal(policy.sessionCachePolicy(ctx).cacheState().warm, stop === 'session_shutdown' ? undefined : true);
   await commands.cache.handler('', ctx);
   assert.match(notes.at(-1), /pings nesta sessão: 0/);
   for (const f of h.session_shutdown) f({}, ctx);

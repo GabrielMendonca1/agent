@@ -12,8 +12,7 @@
  */
 import assert from 'node:assert/strict';
 
-import { AUTOMATIC_GLOBAL_SKILLS, isAutomaticSkill } from '../agent/core/skill-policy.mjs';
-import { loadSkillCategories } from '../agent/core/skill-categories.mjs';
+import { AUTOMATIC_GLOBAL_SKILLS, isAutomaticSkill, loadSkillCategories } from '../agent/core/skill-categories.mjs';
 const COMMON_SKILLS = [...AUTOMATIC_GLOBAL_SKILLS, 'personal'];
 import {
   AUTOMATIC_MARK,
@@ -30,11 +29,12 @@ import {
 } from '../agent/extensions/agent/tui/skill-picker.ts';
 
 const categories = loadSkillCategories();
-assert.deepEqual(categories.map(c => c.name), ['design', 'dev', 'system']);
+assert.deepEqual(categories.map(c => c.name), ['design', 'system']);
 
 /** Comandos como `pi.getCommands()` entrega: só skills REALMENTE carregadas. */
 const declared = [...new Set(categories.flatMap((t) => [...(t.skills ?? [])]))];
-const INSTALLED = [...declared.filter((n) => n !== 'prototype'), ...COMMON_SKILLS];
+const INSTALLED = [...declared, ...COMMON_SKILLS];
+categories.find(c => c.name === 'design').skills.push('uninstalled');
 const commands = [
   { name: '/compact', description: 'Compacta a conversa', source: 'extension' },
   ...INSTALLED.map((name) => ({
@@ -53,8 +53,8 @@ const catalog = buildCatalog({ commands, categories, isAutomaticSkill });
 // ---- catálogo real, sem nomes fantasmas -----------------------------------
 assert.deepEqual(catalog.categories, categories.map((t) => t.name), 'ordem das categorias é a do loadSkillCategories');
 const designNames = catalog.byCategory.get('design').map((e) => e.name);
-assert.ok(designNames.includes('ui-review') && designNames.includes('microcopy'), `design lista suas skills: ${designNames}`);
-assert.ok(!designNames.includes('prototype'), 'skill declarada mas NÃO instalada fica fora do catálogo');
+assert.ok(designNames.includes('creative-ui') && designNames.includes('impeccable'), `design lista suas skills: ${designNames}`);
+assert.ok(!designNames.includes('uninstalled'), 'skill declarada mas NÃO instalada fica fora do catálogo');
 assert.deepEqual(catalog.common.map((e) => e.name), [...[...AUTOMATIC_GLOBAL_SKILLS].sort(), 'personal'], 'comuns instaladas entram no catálogo, automáticas primeiro');
 
 // ---- automáticas vêm da curadoria, não da UI ------------------------------
@@ -62,7 +62,7 @@ const systemEntries = visibleEntries(catalog, openPicker(catalog, 'system'), isA
 const auto = systemEntries.filter((e) => e.automatic).map((e) => e.name).sort();
 const esperado = [...categories.find(t => t.name === 'system').skills, ...AUTOMATIC_GLOBAL_SKILLS].sort();
 assert.deepEqual(auto, esperado, `automáticas de system vêm da curadoria (${auto}) e batem com o registro (${esperado})`);
-assert.ok(auto.includes('html-plan'), 'html-plan é automática em system segundo a curadoria');
+assert.ok(auto.includes('plan'), 'plan é automática em system segundo a curadoria');
 const semCuradoria = buildCatalog({ commands, categories });
 assert.equal(
   visibleEntries(semCuradoria, openPicker(semCuradoria, 'system')).some((e) => e.automatic),
@@ -94,15 +94,15 @@ assert.equal(pickerQuery('/skill:a\nb'), undefined, 'texto multilinha (paste) n�
 // ---- filtro ---------------------------------------------------------------
 let state = openPicker(catalog, 'design');
 assert.equal(state.category, 'design', 'abre na categoria da sessão');
-state = withQuery(state, 'a11');
+state = withQuery(state, 'impec');
 const filtered = visibleEntries(catalog, state, isAutomaticSkill).map((e) => e.name);
-assert.deepEqual(filtered, ['a11y'], `filtro por nome: ${filtered}`);
+assert.deepEqual(filtered, ['impeccable'], `filtro por nome: ${filtered}`);
 assert.deepEqual(
   visibleEntries(catalog, withQuery(state, 'ZZZZ'), isAutomaticSkill),
   [],
   'filtro sem resultado devolve lista vazia (sem explodir)',
 );
-assert.equal(withQuery(state, 'a11').index, 0, 'filtro novo volta a seleção ao topo');
+assert.equal(withQuery(state, 'impec').index, 0, 'filtro novo volta a seleção ao topo');
 assert.equal(openPicker(catalog, 'inexistente').category, catalog.categories[0], 'categoria desconhecida cai no primeiro');
 
 // ---- navegação ------------------------------------------------------------
@@ -138,13 +138,13 @@ const plain = (lines) => lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ''));
 const wide = plain(renderPicker(catalog, openPicker(catalog, 'system'), 80, {}, isAutomaticSkill));
 assert.ok(wide[0].includes('system'), `cabeçalho nomeia a categoria visitado: ${wide[0]}`);
 assert.ok(wide.some((l) => l.includes('▸')), 'linha selecionada marcada');
-assert.ok(wide.some((l) => l.includes('html-plan') && l.includes(AUTOMATIC_MARK)), 'automática marcada com losango');
-assert.ok(wide.some((l) => l.includes('Faz html-plan')), 'descrição curta aparece ao lado do nome');
+assert.ok(wide.some((l) => l.includes('plan') && l.includes(AUTOMATIC_MARK)), 'automática marcada com losango');
+assert.ok(wide.some((l) => l.includes('Faz plan')), 'descrição curta aparece ao lado do nome');
 assert.ok(wide.some((l) => l.includes('enter inserir')), 'rodapé explica as teclas');
 assert.ok(wide.every((l) => l.length <= 80), 'nada estoura a largura');
 const narrow = plain(renderPicker(catalog, openPicker(catalog, 'system'), 28, {}, isAutomaticSkill));
 assert.ok(narrow.every((l) => l.length <= 28), `largura curta respeitada:\n${narrow.join('\n')}`);
-assert.ok(narrow.some((l) => l.includes('html-plan')), 'em largura curta o nome continua visível');
+assert.ok(narrow.some((l) => l.includes('plan')), 'em largura curta o nome continua visível');
 assert.deepEqual(renderPicker(catalog, openPicker(catalog, 'system'), 4, {}, isAutomaticSkill), [], 'largura mínima não desenha nada');
 const vazio = plain(renderPicker(catalog, withQuery(openPicker(catalog, 'system'), 'ZZZZ'), 80, {}, isAutomaticSkill));
 assert.ok(vazio.some((l) => l.includes('nenhuma skill')), 'filtro sem resultado é dito na tela');

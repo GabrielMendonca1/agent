@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSyn
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLOSED_LINES, OPEN_LINE, boundaryPrompt, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
+import { CLOSED_LINES, OPEN_LINE, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
 import { addUsage, meterLine } from "../agent/extensions/agent/lib/meter-line.mjs";
 import { harnessPrompt } from "../agent/extensions/agent/lib/harness-prompt.mjs";
 import { hasDeliveries, hubMessage, localMessage, transcriptText, transcriptTurns } from "../agent/extensions/agent/lib/mm-items.mjs";
@@ -59,23 +59,17 @@ try {
 		assert.doesNotMatch(closed, /sudo|crontab/);
 	}
 
-	// Skills: names and place only.
-	const prompt = "head\n<skills>\nintro\n<available_skills>\n  <skill>\n    <name>agenda</name>\n    <description>Long text.</description>\n    <location>/s/agenda/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>pr</name>\n    <description>More.</description>\n    <location>/s/pr/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>\ntail";
-	assert.equal(skillsLine(prompt), "head\nSkills in /s (each a directory with a SKILL.md): agenda, pr.\ntail");
-	assert.equal(skillsLine("no skills here"), "no skills here");
+	// Skills without descriptions still use the compact name list.
+	const skills = ["agenda", "pr"].map(name => ({ name, filePath: join("s", name, "SKILL.md") }));
+	assert.equal(skillsLine(skills), "Skills in s (each a directory with a SKILL.md): agenda, pr.");
+	assert.equal(skillsLine([]), "");
 
-	const system = readFileSync(join(repo, "agent", "extensions", "agent", "lib", "harness-prompt.md"), "utf8");
-	assert.ok(system.length < 700 && system.trim().split("\n").length === 8, "the harness prompt is the eight approved lines");
-	// The prompt says what is true: open by default, and the sandbox text only when the sandbox is on.
-	assert.ok(system.includes(OPEN_LINE));
-	assert.equal(boundaryPrompt(system, false), system);
-	assert.ok(boundaryPrompt(system, true).includes(CLOSED_LINES) && !boundaryPrompt(system, true).includes(OPEN_LINE));
-	// The harness text replaces Pi's default prompt; a SYSTEM.md the user wrote follows it untouched.
-	const harness = system.trim();
-	const piDefault = "You are a coding assistant running inside pi, a coding agent harness.\n\n<tools>\n- read\n</tools>\n\n<rules>\n- Be concise\n</rules>\n\n<docs>\nPi documentation\n</docs>\n\n<cwd>\n/w\n</cwd>";
-	assert.equal(harnessPrompt(piDefault, harness, undefined), harness + "\n\n<cwd>\n/w\n</cwd>");
-	assert.equal(harnessPrompt("My rules.\n\n<cwd>\n/w\n</cwd>", harness, "My rules."), harness + "\n\nMy rules.\n\n<cwd>\n/w\n</cwd>");
-	assert.equal(harnessPrompt(harness + "\n\n<cwd>\n/w\n</cwd>", harness, harness), harness + "\n\n<cwd>\n/w\n</cwd>");
+	const harness = readFileSync(join(repo, "agent", "extensions", "agent", "lib", "harness-prompt.md"), "utf8").trim();
+	assert.ok(harness.length < 700 && harness.split("\n").length === 8 && harness.includes(OPEN_LINE));
+	assert.equal(harnessPrompt("", false), harness);
+	assert.equal(harnessPrompt("", true), harness.replace(OPEN_LINE, CLOSED_LINES));
+	const personal = `<skills>My own rules.</skills> ${OPEN_LINE}`;
+	assert.equal(harnessPrompt(personal, true), harnessPrompt("", true) + "\n\n" + personal);
 	// What ships is what the two extension trees contain.
 	const tree = (dir) => readdirSync(join(repo, "agent", "extensions", dir)).sort();
 	assert.deepEqual(tree("agent"), ["accounts.ts", "boundary.ts", "child.ts", "lib", "meter.ts", "mm.ts", "prompt.ts", "tui", "whimsical.ts"]);

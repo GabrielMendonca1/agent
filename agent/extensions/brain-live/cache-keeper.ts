@@ -1,57 +1,20 @@
-/**
- * cache-keeper — mantém o prompt cache da Anthropic quente enquanto você está parado.
- *
- * Por que não o aquecedor do Pi (`cacheWarming: idle`): ele para aos 30 min ociosos e usa uma
- * chance fixa de 15%; com TTL de 1 h (PI_CACHE_RETENTION=long) o 1º refresh cairia aos 54 min,
- * ou seja, nunca aquece. Medido nas sessões do Gabriel (cache-plan.md): TTL 1 h + aquecer
- * enquanto vale = −22% no lado da entrada; o ótimo teórico é −23,1%.
- *
- * Como funciona:
- * - Guarda o último request real do agente principal (before_provider_request).
- * - Quando a sessão fica ociosa (agent_settled), agenda um refresh aos 90% do TTL: reenvia o
- *   MESMO payload com max_tokens 1 (lê o prefixo a 0,1× e renova o TTL).
- * - Aquece por uma janela T escolhida pelas pausas registradas do projeto: o T que minimiza
- *   refresh pago (0,1× o contexto) + perda esperada ((w−0,1)×; w = 2,0 em 1 h, 1,25 em 5 min).
- *   Cada pausa pesa pelo tamanho do contexto. Com menos de 30 pausas registradas, janela de 3 h
- *   (ótimo medido nas sessões do Gabriel; a curva é plana entre 2,7 h e 9 h).
- * - Para no primeiro refresh que não acerta o cache, em qualquer entrada sua e no fim da sessão.
- * - Thinking: o replay segue `warmPlan` (cache-policy.mjs). Sem thinking/adaptive → max_tokens 1;
- *   thinking com budget B → max_tokens B+1 só se o pior caso couber no teto de custo, senão pula.
- * - Message threads (chave de API Anthropic, beta `message-threads-*` no payload): não aquece e
- *   mostra `cache ❄ (message-threads)` (ver `usesMessageThreads`).
- * - Contabilidade (ledger J): o ping vai pelo ModelRuntime com kind `cache-warm` (runtime.mjs);
- *   pausas, quebras de cache (com causa) e pulos vão ao ledger como números/enums, sem payload.
- * - D: compactação por limiar com o cache quente é adiada (`compactionDecision`); manual,
- *   overflow e o limite duro passam sempre.
- * - F: prévia ANTES da escolha para a TUI (`estimateSwitch` em globalThis); depois da troca,
- *   aviso + evento `agent:cache-estimate` em pi.events (pós-fato, não é prévia).
- * - H: OpenAI/Codex sem `prompt_cache_key` (ou em subagente) ganham chave do prefixo estável.
- * - I: compactação ociosa (como no Claude Code). Quando o aquecimento acaba (janela fechada,
- *   refresh pulado ou sem acerto) e o contexto tem ≥ AGENT_IDLE_COMPACT_MIN_TOKENS (padrão 200K,
- *   piso 100K), compacta antes do cache esfriar, nunca antes de 54 min parado. Só com o agente
- *   ocioso, sem fila e com o editor vazio. Desliga: AGENT_IDLE_COMPACT=0.
- *
- * O aquecedor nativo do Pi fica parado sempre (handler `cache_warming_decision` → stop).
- *
- * Desliga: AGENT_CACHE_KEEPER=0. Teste: AGENT_CACHE_KEEPER_TEST=1 faz um refresh já no agent_settled.
- */
+// Anthropic: renew the last real request at 90% of its TTL, at most three times
+// per pause. No project history. Keep the session budget across restarts.
+// The other hooks report cache changes and defer optional compaction while warm.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { bindSessionCachePolicy, breakCause, compactionDecision, idleCompactionAt, idleCompactionDecision, idleCompactMinTokens, fingerprint, firstChangedSegment, CALL_KIND, modelSwitchEstimate, openaiCacheKey, prefetchPayload, warmPlan } from "../../core/cache-policy.mjs";
+import { bindSessionCachePolicy, compactionDecision, idleCompactionAt, idleCompactionDecision, idleCompactMinTokens, fingerprint, firstChangedSegment, CALL_KIND, modelSwitchEstimate, openaiCacheKey, prefetchPayload, warmPlan } from "../../core/cache-policy.mjs";
 import { isChild } from "../../core/client.mjs";
 import { CompactionEpoch, branchOf } from "./lib/compaction-epoch.ts";
 
-const DEFAULT_WINDOW_S = 3 * 3600; // ótimo nas pausas do Gabriel pesadas por contexto (curva plana de 2,7 h a 9 h)
-const MAX_WINDOW_S = 24 * 3600;
-const MIN_SAMPLES = 30;
-const MAX_SAMPLES = 400;
+const MAX_IDLE_PINGS = 3;
 const SPEND_RETENTION_MS = 30 * 24 * 3600 * 1000;
 
-type Gap = { s: number; c?: 1; k?: number }; // pausa (s); c=1: censurada (fechou sem voltar); k: tokens do contexto (peso)
 type Payload = Record<string, any>;
+const isPayload = (value: unknown): value is Payload => !!value && typeof value === "object" && !Array.isArray(value);
 
 const ttlOf = (p: Payload): number => {
   const all = [
@@ -62,30 +25,6 @@ const ttlOf = (p: Payload): number => {
   if (!all.length) return 0;
   return all.some((c: any) => c.ttl === "1h") ? 3600 : 300;
 };
-
-/**
- * Janela de aquecimento (s): o T que minimiza o custo esperado nas pausas registradas do projeto
- * (aluguel de esquis com distribuição empírica; "histogram policy" de keep-alive). Para cada T
- * candidato (múltiplos do intervalo de refresh), soma em unidades de contexto: 0,1 por refresh
- * enquanto a pausa dura e (w − 0,1) quando você volta depois do cache expirar. Pausas censuradas
- * (sessão fechou sem voltar) só pagam refresh. Empate → menor T.
- */
-export function warmWindow(gaps: Gap[], ttl: number): number {
-  if (gaps.length < MIN_SAMPLES) return DEFAULT_WINDOW_S;
-  const step = Math.floor(ttl * 0.9);
-  const w = ttl >= 3600 ? 2.0 : 1.25;
-  let best = 0, bestCost = Infinity;
-  for (let T = 0; T <= MAX_WINDOW_S; T += step) {
-    let cost = 0;
-    for (const g of gaps) {
-      let refreshes = 0, alive = ttl;
-      for (let r = step; r <= T && r < g.s; r += step) { refreshes += 1; alive = r + ttl; }
-      cost += (g.k ?? 1) * (0.1 * refreshes + (!g.c && g.s > alive ? w - 0.1 : 0));
-    }
-    if (cost < bestCost - 1e-9) { best = T; bestCost = cost; }
-  }
-  return best;
-}
 
 const MAX_PING_USD = Number(process.env.AGENT_CACHE_KEEPER_MAX_PING_USD ?? 0.5);
 
@@ -112,9 +51,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   const maxSessionUsd = Number.isFinite(configuredSessionUsd) && configuredSessionUsd >= 0 ? configuredSessionUsd : 5;
 
   // H — vale também em subagentes: chave do prefixo estável quando falta ou é por sessão de filho.
-  pi.on("before_provider_request", (event: { payload: Payload }) => {
-    const key = openaiCacheKey(event.payload, { child });
-    if (key) return { ...event.payload, prompt_cache_key: key };
+  pi.on("before_provider_request", ({ payload }) => {
+    if (!isPayload(payload)) return;
+    const key = openaiCacheKey(payload, { child });
+    if (key) return { ...payload, prompt_cache_key: key };
   });
   // E — filho de prefetch (AGENT_CACHE_PREFETCH=1, lançado pelo runner com tarefa "."): o 1º
   // request só escreve tools+system no cache (max_tokens 1, sem thinking) e o processo sai logo
@@ -128,7 +68,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
       if ((ctx.model as any)?.api !== "anthropic-messages") exit(3);
       setTimeout(() => exit(4), 60_000).unref?.();
     });
-    pi.on("before_provider_request", (event: { payload: Payload }) => {
+    pi.on("before_provider_request", event => {
       const warm = sent ? undefined : prefetchPayload(event.payload);
       if (!warm) { exit(3); return; }
       sent = true;
@@ -142,19 +82,17 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   type Bound = { provider: string; id: string; api: string };
   let last: { payload: Payload; at: number; model: Bound } | undefined;
   let pendingModel: Bound | undefined;
-  let pinging = false;
   let cycle = 0;
   let refreshController: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let idleSince: number | undefined;
-  let idleTokens: number | undefined;
-  let warmUntil: number | undefined; // até quando o cache está garantido
+  let warmUntil: number | undefined;
   let stats = { pings: 0, misses: 0, cost: 0, estimatedCost: 0 };
   let sessionId: string | undefined;
   let lastSkip: string | undefined;
   let ctxRef: ExtensionContext | undefined;
-  let prevFp: { fp: ReturnType<typeof fingerprint>; at: number; ttl: number } | undefined;
-  let requestBreak: ({ cause: string } & ReturnType<typeof firstChangedSegment>) | undefined;
+  let prevFp: ReturnType<typeof fingerprint>;
+  let requestBreak: ReturnType<typeof firstChangedSegment> | undefined;
   let lastDrop: ReturnType<typeof firstChangedSegment> | undefined;
   let deferredTurns = 0;
   // I — compactação ociosa: um disparo por pausa.
@@ -171,7 +109,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   function noteCompactionDone(ctx: ExtensionContext) {
     if (!epoch.observe(branchOf(ctx))) return;
     deferredTurns = 0;
-
   }
 
   const keeperDir = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".agent"), "cache-keeper");
@@ -204,21 +141,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
         try { if (statSync(path).mtimeMs < cutoff) unlinkSync(path); } catch { /* best-effort */ }
       }
     } catch { /* diretório ainda não existe ou não pôde ser lido */ }
-  };
-
-  const store = (cwd: string) => {
-    const dir = keeperDir;
-    mkdirSync(dir, { recursive: true });
-    return join(dir, createHash("sha1").update(cwd).digest("hex").slice(0, 12) + ".json");
-  };
-  const loadGaps = (cwd: string): Gap[] => {
-    try { return JSON.parse(readFileSync(store(cwd), "utf8")).gaps ?? []; } catch { return []; }
-  };
-  const saveGap = (cwd: string, gap: Gap) => {
-    if (gap.s < 1) return;
-
-    const gaps = [...loadGaps(cwd), gap].slice(-MAX_SAMPLES);
-    try { writeFileSync(store(cwd), JSON.stringify({ cwd, gaps }) + "\n"); } catch { /* best-effort */ }
   };
 
   const hhmm = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
@@ -259,8 +181,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
     });
     if (decision.action !== "compact") return;
     idleCompacting = true;
-    const runCycle = cycle;
     forget(); // o resumo muda o prefixo: o payload guardado não serve mais para aquecer
+    const runCycle = cycle;
 
     status("compactando (ocioso)…");
     const done = (text: string, level: "info" | "warning") => {
@@ -276,20 +198,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   }
 
   // Request real → guarda; refresh do keeper → troca pelo último payload real com max_tokens 1.
-  pi.on("before_provider_request", (event: { payload: Payload }, ctx?: ExtensionContext) => {
+  pi.on("before_provider_request", ({ payload: p }, ctx) => {
     if (ctx) syncSession(ctx);
-    const p = event.payload;
-    if (pinging) return;
-    requestBreak = undefined;
-    if (p && typeof p === "object") {
-      const next = { fp: fingerprint(p), at: Date.now(), ttl: ttlOf(p) || 300 };
-      if (prevFp) requestBreak = {
-        cause: breakCause(prevFp.fp, next.fp, { elapsedS: (next.at - prevFp.at) / 1000, ttlSeconds: prevFp.ttl }),
-        ...firstChangedSegment(prevFp.fp, next.fp),
-      };
-      prevFp = next; // One fingerprint per session, never a history of payloads.
-    }
-    const m: any = ctx?.model;
+    if (refreshController || !isPayload(p)) return;
+    const next = fingerprint(p);
+    requestBreak = prevFp ? firstChangedSegment(prevFp, next) : undefined;
+    prevFp = next;
+    const m = ctx?.model;
     pendingModel = m ? { provider: m.provider, id: m.id, api: m.api } : undefined;
     captureFinal = true; // o runtime Agent entrega o corpo final depois da cadeia inteira
     remember(p, pendingModel);
@@ -297,12 +212,23 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   // Corpo final (runtime.mjs, depois de tool-lexicon/image-normalize etc.) substitui o parcial.
   let captureFinal = false;
   (globalThis as any)[Symbol.for("agent.cache-keeper.finalPayload")] = (p: Payload) => {
-    if (!captureFinal || pinging) return;
+    if (!captureFinal || refreshController) return;
     captureFinal = false;
     remember(p, pendingModel);
   };
   // Esquece o payload e cancela o timer: troca de modelo/provider ou request que não é Anthropic.
-  function forget() { clear(); last = undefined; warmUntil = undefined; status(undefined); }
+  function endCycle() {
+    cycle += 1;
+    refreshController?.abort();
+    refreshController = undefined;
+    clear();
+  }
+  function forget() {
+    endCycle();
+    last = undefined;
+    warmUntil = undefined;
+    status(undefined);
+  }
   const sameModel = (a?: Bound, b?: any) => !!a && !!b && a.provider === b.provider && a.id === b.id;
   function remember(p: Payload, model?: Bound) {
     // Request de outro provider (ou sem modelo conhecido) torna o payload Anthropic guardado velho.
@@ -318,6 +244,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
     model: ctx.model, promptTokens: ctx.getContextUsage?.()?.tokens ?? 0, ttlSeconds: ttlOf(payload),
     maxPingUsd: MAX_PING_USD, sessionSpentUsd: stats.estimatedCost, maxSessionUsd,
   });
+  function sessionCapReached(ctx: ExtensionContext, payload: Payload) {
+    const plan = pingPlan(ctx, payload);
+    return plan.action === "skip" && plan.reason === "session-cost-cap";
+  }
   const sessionCapLabel = "teto da sessão";
 
   async function refresh(ctx: ExtensionContext): Promise<boolean> {
@@ -326,7 +256,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
     // Guarda no momento do ping (ctx é mutável): mesmo provider/modelo/API do request guardado.
     if (!sameModel(last.model, model) || model.api !== "anthropic-messages" || (typeof last.payload.model === "string" && last.payload.model !== model.id)) {
       forget();
-
       lastSkip = "modelo trocado";
       return false;
     }
@@ -345,7 +274,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
     stats.estimatedCost += plan.worstCaseUsd;
     if (sessionId !== undefined) saveSpend(sessionId, stats.estimatedCost);
     const refreshCycle = cycle;
-    pinging = true;
     let kill: ReturnType<typeof setTimeout> | undefined;
     try {
       const controller = new AbortController();
@@ -356,7 +284,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
         { messages: [{ role: "user", content: [{ type: "text", text: "." }], timestamp: Date.now() }] } as any,
         {
           maxTokens: plan.maxTokens, signal: controller.signal, cacheRetention: ttl >= 3600 ? "long" : "short",
-          // Contabilidade separada no ledger (kind cache-warm); o símbolo não vai ao provider.
+          // O runtime não deve capturar o próprio ping como request real.
           [CALL_KIND]: "cache-warm",
           // Chamadas por modelRegistry não passam por before_provider_request: troca o payload aqui.
           // Corpo idêntico salvo max_tokens: o cch (que exclui model/max_tokens) e o prefixo se mantêm.
@@ -379,31 +307,20 @@ export default function cacheKeeper(pi: ExtensionAPI) {
       return false;
     } finally {
       clearTimeout(kill);
-      if (refreshCycle === cycle) { pinging = false; refreshController = undefined; }
+      if (refreshCycle === cycle) refreshController = undefined;
     }
   }
 
-  function schedule(ctx: ExtensionContext) {
+  function schedule(ctx: ExtensionContext, remaining = MAX_IDLE_PINGS) {
     clear();
     if (!last || idleSince === undefined) return;
     const ttl = ttlOf(last.payload);
-    const window = warmWindow(loadGaps(ctx.cwd), ttl) * 1000;
     const base = warmUntil ?? last.at + ttl * 1000;
     const at = base - Math.max(10_000, ttl * 100); // 90% do TTL (margem ≥ 10 s)
-    if (usesMessageThreads(last.payload)) {
+    const skip = usesMessageThreads(last.payload) ? THREADS_SKIP : sessionCapReached(ctx, last.payload) ? sessionCapLabel : undefined;
+    if (skip || !remaining) {
       planIdleCompaction(ctx, at);
-      status(`cache até ${hhmm(base)} · ❄ (${THREADS_SKIP})` + (idleAt ? ` · resumo ${hhmm(idleAt)}` : ""));
-      return;
-    }
-    if (pingPlan(ctx, last.payload).reason === "session-cost-cap") {
-      planIdleCompaction(ctx, at);
-      status(`cache até ${hhmm(base)} · ❄ (${sessionCapLabel})` + (idleAt ? ` · resumo ${hhmm(idleAt)}` : ""));
-      return;
-    }
-    if (at - idleSince > window) {
-
-      planIdleCompaction(ctx, at);
-      status(`cache até ${hhmm(base)}` + (idleAt ? ` · resumo ${hhmm(idleAt)}` : ""));
+      status(`cache até ${hhmm(base)}` + (skip ? ` · ❄ (${skip})` : "") + (idleAt ? ` · resumo ${hhmm(idleAt)}` : ""));
       return;
     }
     status(`cache ♨ até ${hhmm(base)}`);
@@ -412,7 +329,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
       timer = undefined;
       syncSession(ctx);
       if (scheduledCycle !== cycle || idleSince === undefined) return;
-      const ok = await refresh(ctx);
+      // A sleeping laptop can wake long after the TTL. Don't pay for a cold write.
+      const ok = Date.now() < base && await refresh(ctx);
       if (scheduledCycle !== cycle) return;
       if (!ok) {
         planIdleCompaction(ctx, Date.now());
@@ -421,7 +339,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
         return;
       }
       warmUntil = Date.now() + ttl * 1000;
-      schedule(ctx);
+      schedule(ctx, remaining - 1);
     }, Math.max(1000, at - Date.now()));
     timer.unref?.();
   }
@@ -433,16 +351,11 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   }
   function resetSession(ctx: ExtensionContext) {
     unbindPolicy?.();
-    cycle += 1;
-    refreshController?.abort();
-    refreshController = undefined;
-    pinging = false;
     lastDrop = undefined;
     forget();
     pendingModel = undefined;
     captureFinal = false;
     idleSince = undefined;
-    idleTokens = undefined;
     prevFp = undefined;
     requestBreak = undefined;
     deferredTurns = 0;
@@ -463,13 +376,11 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   // J — quebra de cache com causa: resposta que leu < 50% do prompt depois de um request anterior.
   pi.on("message_end", (event: any) => {
     const m = event?.message;
-    if (pinging || m?.role !== "assistant" || !m.usage || !requestBreak) return;
+    if (refreshController || m?.role !== "assistant" || !m.usage || !requestBreak) return;
     const u = m.usage;
     const prompt = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
     if (prompt < 2048 || (u.cacheRead ?? 0) >= 0.5 * prompt) return;
-    const { cause, ...changed } = requestBreak;
-    lastDrop = changed;
-
+    lastDrop = requestBreak;
     status();
   });
 
@@ -526,7 +437,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   // contar a MESMA compactação de novo no próximo gate.
   pi.on("session_compact", (_e: any, ctx: ExtensionContext) => {
     deferredTurns = 0;
-
     epoch.sync(branchOf(ctx));
   });
 
@@ -555,8 +465,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   pi.on("agent_start", (_e, ctx) => {
     syncSession(ctx);
     ctxRef = ctx;
-    clear();
-    if (idleSince !== undefined) saveGap(ctx.cwd, { s: Math.round((Date.now() - idleSince) / 1000), k: idleTokens });
+    if (refreshController) endCycle();
+    else clear();
     idleSince = undefined;
     status(undefined);
   });
@@ -565,7 +475,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
     ctxRef = ctx;
     if (!last) return;
     idleSince = Date.now();
-    idleTokens = ctx.getContextUsage?.()?.tokens ?? undefined;
     if (process.env.AGENT_CACHE_KEEPER_TEST === "1") {
       const delay = Number(process.env.AGENT_CACHE_KEEPER_TEST_DELAY ?? 0) * 1000;
       const testCycle = cycle;
@@ -578,35 +487,28 @@ export default function cacheKeeper(pi: ExtensionAPI) {
     }
     schedule(ctx);
   });
-  pi.on("session_shutdown", (_e, ctx) => {
+  pi.on("session_shutdown", () => {
     unbindPolicy?.();
     unbindPolicy = undefined;
-    cycle += 1;
-    refreshController?.abort();
-    refreshController = undefined;
-    pinging = false;
     lastDrop = undefined;
     prevFp = undefined;
     requestBreak = undefined;
     forget();
     captureFinal = false;
-    if (idleSince !== undefined) saveGap(ctx.cwd, { s: Math.round((Date.now() - idleSince) / 1000), c: 1, k: idleTokens });
     idleSince = undefined;
   });
 
   pi.registerCommand("cache", {
-    description: "Estado do cache-keeper: janela de aquecimento, pings e pausas registradas",
+    description: "Estado do cache-keeper: prazo, pings e orçamento",
     handler: async (_args: string, ctx: ExtensionContext) => {
       syncSession(ctx);
-      const gaps = loadGaps(ctx.cwd);
-      const ttl = last ? ttlOf(last.payload) : 3600;
-      const win = warmWindow(gaps, ttl);
+      const ttl = last && ttlOf(last.payload);
       ctx.ui.notify([
-        `TTL ${ttl >= 3600 ? "1 h" : "5 min"} · janela de aquecimento ${(win / 3600).toFixed(1)} h${gaps.length < MIN_SAMPLES ? ` (padrão; ${gaps.length}/${MIN_SAMPLES} pausas registradas)` : ` (${gaps.length} pausas deste projeto)`}`,
-        `compactação ociosa: ${idleEnabled ? `≥${Math.round(idleMin / 1000)}k tokens${idleAt ? ` · agendada ${hhmm(idleAt)}` : ""}` : "desligada (AGENT_IDLE_COMPACT=0)"}`,
-        `pings nesta sessão: ${stats.pings} (${stats.misses} sem acerto, US$${stats.cost.toFixed(4)})` + (warmUntil ? ` · cache garantido até ${hhmm(warmUntil)}` : ""),
+        ttl ? `TTL ${ttl === 3600 ? "1 h" : "5 min"} · até ${MAX_IDLE_PINGS} pings por pausa` : "Sem payload Anthropic em cache",
+        `compactação ociosa: ${idleEnabled ? `≥${Math.round(idleMin / 1000)}k tokens${idleAt ? ` · agendada ${hhmm(idleAt)}` : ""}` : "desligada"}`,
+        `pings nesta sessão: ${stats.pings} (${stats.misses} sem acerto, US$${stats.cost.toFixed(4)})` + (warmUntil ? ` · expiração estimada ${hhmm(warmUntil)}` : ""),
         `orçamento de pings: US$${stats.estimatedCost.toFixed(4)} estimados / US$${maxSessionUsd}`
-          + (stats.estimatedCost >= maxSessionUsd || (last && pingPlan(ctx, last.payload).reason === "session-cost-cap") ? ` (${sessionCapLabel})` : ""),
+          + (stats.estimatedCost >= maxSessionUsd || (last && sessionCapReached(ctx, last.payload)) ? ` (${sessionCapLabel})` : ""),
         ...(dropLabel() ? [dropLabel()!] : []),
       ].join("\n"), "info");
     },

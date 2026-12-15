@@ -11,7 +11,7 @@
  * carregados simplesmente não aparece.
  *
  * Quem decide o que é automático é a curadoria (`isAutomaticSkill` em
- * agent/core/skill-policy.mjs, injetada pelo editor). Esta UI não mantém lista
+ * agent/core/skill-categories.mjs, injetada pelo editor). Esta UI não mantém lista
  * própria de automáticas: sem a função, ninguém ganha o losango.
  *
  * Este módulo não importa nada (nem do SDK): é testável direto por API pública.
@@ -217,7 +217,6 @@ export interface PickerPaint {
 	/** Texto secundário (descrição, cabeçalho, dica). */
 	muted?: (text: string) => string;
 	/** Marca de automática. */
-	automatic?: (text: string) => string;
 }
 
 /**
@@ -235,7 +234,6 @@ export function renderPicker(
 	const id = (text: string) => text;
 	const muted = paint.muted ?? id;
 	const selected = paint.selected ?? id;
-	const automatic = paint.automatic ?? id;
 	const entries = visibleEntries(catalog, state, isAuto);
 	const inner = Math.max(4, width - 2);
 	const lines: string[] = [];

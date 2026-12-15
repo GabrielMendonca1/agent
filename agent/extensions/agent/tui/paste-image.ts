@@ -3,7 +3,7 @@
  *
  * Ao colar texto que contém caminho(s) de imagem, o caminho vira [Image #N]
  * imediatamente no editor. No envio, cada [Image #N] é anexado como imagem
- * de verdade, inclusive na resposta livre do ask_user. Caminhos crus também
+ * de verdade. Caminhos crus também
  * são detectados no input principal (não em resultados de ferramentas).
  */
 
@@ -12,7 +12,6 @@ import { basename } from "node:path";
 import { homedir } from "node:os";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { resizeImage, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 import { LADO_MAX, precisaReduzir } from "../../brain-live/lib/image-normalize.ts";
 
 const MAX_BYTES = 20 * 1024 * 1024; // 20MB por imagem
@@ -34,7 +33,6 @@ const PATH_RE =
 const PASTE_RE = /\x1b\[200~([\s\S]*?)\x1b\[201~/g;
 const PLACEHOLDER_RE = /\[Image #(\d+)\]/g;
 const PLACEHOLDER_END_RE = /\[Image #\d+\]$/;
-const ANSWER_PREFIX_RE = /^Resposta do usuário(?: \([^)]*\))?: /;
 const BACKSPACES = new Set(["\x7f", "\x08"]);
 
 const LOG = `${homedir()}/.pi/agent/garime-debug.log`;
@@ -80,22 +78,14 @@ export default function (pi: ExtensionAPI) {
 	// placeholder number -> caminho resolvido
 	const pending = new Map<string, string>();
 	let counter = 0;
-	const asks = new Map<string, { pending: Map<string, string>; answer?: string }>();
 	const subscriptions: (() => void)[] = [];
 
 	function reset() {
 		for (const unsubscribe of subscriptions.splice(0)) unsubscribe();
 		pending.clear();
-		asks.clear();
 		tuiRef = null;
 	}
 
-	pi.on("tool_call", (event, ctx) => {
-		if (event.toolName === "ask_user" && ctx.mode === "tui") {
-			asks.set(event.toolCallId, { pending: new Map() });
-		}
-	});
-	pi.on("agent_end", () => { asks.clear(); });
 	pi.on("session_shutdown", reset);
 
 	// captura da TUI p/ achar o editor (apagar placeholder de uma vez)
@@ -155,12 +145,6 @@ export default function (pi: ExtensionAPI) {
 
 		// Colou path de imagem -> vira [Image #N] na hora, dentro do próprio paste
 		subscriptions.push(ctx.ui.onTerminalInput((data) => {
-			// Só uma pergunta pode possuir o editor. Em concorrência, não adivinhar.
-			if (asks.size > 1) return undefined;
-			const ask = asks.values().next().value;
-			if (ask && !isKeyRelease(data) && matchesKey(data, "enter")) {
-				ask.answer = ctx.ui.getEditorText().trim();
-			}
 			if (!data.includes("\x1b[200~")) return undefined;
 			let changed = false;
 			const out = data.replace(PASTE_RE, (paste, inner: string) => {
@@ -168,7 +152,7 @@ export default function (pi: ExtensionAPI) {
 					const path = resolvePath(g1 ?? g2 ?? g3 ?? match);
 					if (!existsSync(path)) return match;
 					counter++;
-					(ask?.pending ?? pending).set(String(counter), path);
+					pending.set(String(counter), path);
 					changed = true;
 					dbg(`paste -> [Image #${counter}] ${path}`);
 					return `[Image #${counter}]`;
@@ -179,22 +163,22 @@ export default function (pi: ExtensionAPI) {
 		}));
 	});
 
-	async function resolve(textIn: string, pending: Map<string, string>, rawPaths: boolean) {
+	async function resolve(textIn: string) {
 		const images: ImageContent[] = [];
 
 		// replace() é síncrono: primeiro resolve os caminhos, depois carrega (com resize async)
-		const achados: { match: string; path: string; n?: string }[] = [];
+		const paths = new Set<string>();
 		textIn.replace(PLACEHOLDER_RE, (match, n: string) => {
 			const path = pending.get(n);
-			if (path) achados.push({ match, path, n });
+			if (path) paths.add(path);
 			return match;
 		});
-		if (rawPaths) textIn.replace(PATH_RE, (match, g1, g2, g3) => {
-			achados.push({ match, path: resolvePath(g1 ?? g2 ?? g3 ?? match) });
+		textIn.replace(PATH_RE, (match, g1, g2, g3) => {
+			paths.add(resolvePath(g1 ?? g2 ?? g3 ?? match));
 			return match;
 		});
 		const carregadas = new Map<string, ImageContent | null>();
-		for (const a of achados) if (!carregadas.has(a.path)) carregadas.set(a.path, await loadImage(a.path));
+		for (const path of paths) carregadas.set(path, await loadImage(path));
 
 		// 1) placeholders criados no paste
 		let text = textIn.replace(PLACEHOLDER_RE, (match, n: string) => {
@@ -208,7 +192,7 @@ export default function (pi: ExtensionAPI) {
 		});
 
 		// 2) paths crus digitados/enviados sem passar pelo paste
-		if (rawPaths) text = text.replace(PATH_RE, (match, g1, g2, g3) => {
+		text = text.replace(PATH_RE, (match, g1, g2, g3) => {
 			const path = resolvePath(g1 ?? g2 ?? g3 ?? match);
 			const img = carregadas.get(path);
 			if (!img) return match;
@@ -221,34 +205,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("input", async (event) => {
 		if (event.source !== "interactive") return { action: "continue" };
-		const { text, images } = await resolve(event.text, pending, true);
+		const { text, images } = await resolve(event.text);
 		if (!images.length && text === event.text) return { action: "continue" };
 		return { action: "transform", text, images: [...(event.images ?? []), ...images] };
-	});
-
-	pi.on("tool_result", async (event, ctx) => {
-		if (event.toolName !== "ask_user") return;
-		const ask = asks.get(event.toolCallId);
-		if (!ask) return;
-		asks.delete(event.toolCallId);
-		// Esc/abort deixam texto no editor: invalidar os placeholders, sem expor paths
-		// crus que o fallback do próximo input poderia anexar de novo.
-		const editor = ctx.ui.getEditorText();
-		const cleaned = editor.replace(PLACEHOLDER_RE, (match, n: string) =>
-			ask.pending.has(n) ? `[image not sent: ${basename(ask.pending.get(n)!)}]` : match);
-		if (cleaned !== editor) ctx.ui.setEditorText(cleaned);
-		if (event.isError || !ask.answer) return;
-		// ask_user may tag the answer with its source: "Resposta do usuário (terminal): …".
-		const answer = ask.answer;
-		const index = event.content.findIndex(c => c.type === "text" && ANSWER_PREFIX_RE.test(c.text)
-			&& c.text.replace(ANSWER_PREFIX_RE, "") === answer);
-		const block = event.content[index];
-		if (!block || block.type !== "text") return;
-		const expected = block.text;
-		const { text, images } = await resolve(expected, ask.pending, false);
-		if (text === expected && !images.length) return;
-		const content = [...event.content];
-		content[index] = { type: "text", text };
-		return { content: [...content, ...images], structuredContent: event.structuredContent };
 	});
 }

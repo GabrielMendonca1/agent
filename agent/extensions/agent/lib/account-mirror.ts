@@ -31,8 +31,6 @@ const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CODEX_TOKEN_URL = "https://auth.openai.com/oauth/token";
 const CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials";
 const CLAUDE_DEFAULT_SCOPES = ["user:file_upload", "user:inference", "user:mcp_servers", "user:profile", "user:sessions:claude_code"];
-// Tudo o mais no blob (emailAddress, organizationUuid, accountUuid…) identifica a conta.
-const CLAUDE_CARRIED_KEYS = ["scopes", "subscriptionType", "rateLimitTier"];
 const KEYCHAIN_TIMEOUT_MS = 15_000;
 const KEYCHAIN_NOT_FOUND_EXIT = 44;
 const KEYCHAIN_ACCOUNT_PATTERN = /^[a-zA-Z0-9._-]+$/;
@@ -246,7 +244,7 @@ function pushClaude(cred: Credential): void {
   const prev = current.claudeAiOauth ?? {};
   // Chaves de identidade pertencem a quem as escreveu; so viajam quando e a mesma conta.
   const sameAccount = prev.refreshToken === cred.refresh || prev.accessToken === cred.access;
-  const carried = sameAccount ? prev : Object.fromEntries(CLAUDE_CARRIED_KEYS.filter((k) => k in prev).map((k) => [k, prev[k]]));
+  const carried = sameAccount ? prev : { rateLimitTier: prev.rateLimitTier };
   const out: ClaudeKeychain = {
     ...current,
     claudeAiOauth: {
@@ -254,8 +252,8 @@ function pushClaude(cred: Credential): void {
       accessToken: cred.access,
       refreshToken: cred.refresh,
       expiresAt: cred.expires,
-      scopes: carried.scopes ?? CLAUDE_DEFAULT_SCOPES,
-      subscriptionType: carried.subscriptionType ?? "max",
+      scopes: prev.scopes ?? CLAUDE_DEFAULT_SCOPES,
+      subscriptionType: prev.subscriptionType ?? "max",
     },
   };
   if (platform !== "darwin") {

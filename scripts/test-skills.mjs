@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ensureSettingsEntry, skillFiles, skillNames, syncAgentSkills } from "./lib/skills.mjs";
-import { loadSkillCategories, loadCompanySkillCategories, categoryPrompt } from "../agent/core/skill-categories.mjs";
+import { loadSkillCategories, loadCompanySkillCategories, isAutomaticSkill } from "../agent/core/skill-categories.mjs";
 import { COMPANY_SKILLS_DIR, companySkillDirs, userCompanies } from "../agent/core/companies.mjs";
 const categories = loadSkillCategories();
 const categoryOf = name => categories.find(c => c.skills.includes(name))?.name;
@@ -21,12 +21,13 @@ const quiet = { log: () => {}, warn: () => {} };
 let checks = 0;
 function test(name, fn) { fn(); checks++; console.log(`ok ${name}`); }
 try {
-	// Agent: system visível ao modelo; design/dev sob demanda.
+	// Agent: system visível ao modelo; design sob demanda.
 	test("agent/skills: nomes, frontmatter válido e créditos", () => {
 		const dir = join(repo, "agent/skills");
-		const expected = ["a11y", "award-site", "colors", "computer-use", "debug", "figma-to-code", "html-plan", "iso-figure", "layout", "microcopy", "polish", "pr", "prototype", "tdd", "type", "ui-review"];
+		const expected = ["computer-use", "creative-ui", "impeccable", "plan"];
 		assert.deepEqual(agentNames(), expected);
 		assert.ok(existsSync(join(dir, "CREDITS.md")), "CREDITS.md com origem e licença");
+		for (const ref of ["system/plan/page.md", "design/creative-ui/build.md", "design/creative-ui/references/jury.md"]) assert.ok(existsSync(join(dir, ref)), ref);
 		for (const name of expected) {
 			const text = readFileSync(join(dir, categoryOf(name), name, "SKILL.md"), "utf8");
 			const head = /^---\n([\s\S]*?)\n---\n/.exec(text);
@@ -43,19 +44,26 @@ try {
 
 	test("repo skills/ has the Agent defaults and they travel in the bundle", () => {
 		const names = skillNames(join(repo, "skills"));
-		assert.deepEqual(names, ["goal", "grill", "megamind", "repitch", "review", "skills", "ui-ux"]);
+		assert.deepEqual(names, ["humanizer", "megamind", "repeat", "teach"]);
 		assert.deepEqual(names.filter(name => agentNames().includes(name)), [], "overlay and Agent skills must not collide");
-		assert.ok(skillFiles(repo).includes("skills/grill/SKILL.md"));
-		assert.ok(!skillFiles(repo).some(file => file.startsWith("skills/debug/")));
+		const files = skillFiles(repo);
+		for (const name of names) {
+			const entry = `skills/${name}/SKILL.md`;
+			assert.ok(files.includes(entry));
+			const head = readFileSync(join(repo, entry), "utf8").split("---")[1];
+			assert.ok(head.includes(`name: ${name}\n`));
+			assert.equal(/^disable-model-invocation: true$/m.test(head), name !== "megamind");
+		}
+		for (const path of ["megamind/goal.md", "megamind/audit.md", "humanizer/patterns.md", "humanizer/LICENSE", "teach/LICENSE"]) assert.ok(files.includes(`skills/${path}`));
 	});
 
-	test("categorias geram resumo determinístico sem system", () => {
-        assert.deepEqual(categories.map(c => c.name), ['design', 'dev', 'system']);
-        assert.deepEqual(categories.find(c => c.name === 'dev').skills, ['debug', 'pr', 'tdd']);
-        assert.deepEqual(categories.find(c => c.name === 'system').skills, ['computer-use', 'html-plan']);
-        assert.equal(categoryPrompt().split('\n').length, 2);
-        assert.equal(categoryPrompt(), categoryPrompt());
-        assert.ok(!categoryPrompt().includes('system:'));
+	test("a categoria system é automática; design ficam sob demanda", () => {
+        assert.deepEqual(categories.map(c => c.name), ['design', 'system']);
+        assert.deepEqual(categories.find(c => c.name === 'design').skills, ['creative-ui', 'impeccable']);
+        assert.deepEqual(categories.find(c => c.name === 'system').skills, ['computer-use', 'plan']);
+        for (const category of categories) {
+            for (const name of category.skills) assert.equal(isAutomaticSkill(name), category.name === 'system', name);
+        }
     });
 
 	const source = join(root, "bundle");
@@ -178,13 +186,14 @@ try {
     });
     const sdkRoot = process.env.AGENT_PI_ROOT || join(homedir(), '.local/share/agent/current/lib/node_modules/@earendil-works/pi-coding-agent');
     const { loadSkills } = await import(pathToFileURL(join(sdkRoot, 'dist/index.js')).href);
-    test("Pi instalado descobre as três categorias e preserva flags", () => {
-        const result = loadSkills({ cwd: root, agentDir: root, skillPaths: [join(repo, 'agent/skills')], includeDefaults: false });
-        assert.deepEqual(result.skills.map(s => s.name).sort(), agentNames());
+    test("Pi instalado descobre as oito skills e preserva flags", () => {
+        const result = loadSkills({ cwd: root, agentDir: root, skillPaths: [join(repo, 'agent/skills'), join(repo, 'skills')], includeDefaults: false });
+        assert.deepEqual(result.skills.map(s => s.name).sort(), [...agentNames(), ...skillNames(join(repo, 'skills'))].sort());
         assert.deepEqual(result.diagnostics, []);
         for (const s of result.skills) {
-            assert.equal(s.disableModelInvocation, categoryOf(s.name) !== 'system', s.name);
-            assert.equal(s.filePath, join(repo, 'agent/skills', categoryOf(s.name), s.name, 'SKILL.md'));
+            assert.equal(s.disableModelInvocation, !isAutomaticSkill(s.name), s.name);
+            const dir = categoryOf(s.name) ? join(repo, 'agent/skills', categoryOf(s.name)) : join(repo, 'skills');
+            assert.equal(s.filePath, join(dir, s.name, 'SKILL.md'));
         }
     });
 

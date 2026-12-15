@@ -18,8 +18,22 @@
  * updater interrompido no meio não pode deixar a máquina travada para sempre.
  */
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+// Replace the directory entry, never write through a launcher symlink. Keep the
+// temporary on the same filesystem so a failed write cannot truncate live state.
+export function replaceFile(path, bytes, mode) {
+	const temp = `${path}.tmp-${randomBytes(12).toString("hex")}`;
+	try {
+		writeFileSync(temp, bytes, { flag: "wx", mode });
+		if (mode !== undefined) chmodSync(temp, mode);
+		renameSync(temp, path);
+	} catch (error) {
+		if (error.code !== "EEXIST") rmSync(temp, { force: true });
+		throw error;
+	}
+}
 
 const LOCK_NAME = ".update.lock";
 const RECLAIM_NAME = ".update.lock.reclaim";

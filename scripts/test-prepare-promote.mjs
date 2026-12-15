@@ -747,6 +747,20 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 		// O recibo mutável do par antigo foi snapshotado antes de ser reescrito.
 		assert.ok(readdirSync(join(f.store, "runtime", "resource-snapshots")).length > 0, `${label}: no receipt snapshot`);
 
+		// A failed rollback must not switch the pair and then report a layers write error.
+		if (real) {
+			const layers = join(f.store, "layers.json");
+			const snapshot = () => ["current", "previous"].map(name => readlinkSync(join(f.store, name)))
+				.concat([join(f.store, "active.json"), join(f.store, "runtime", "config.json"), after.resourceReceipt, settingsPath]
+					.map(file => readFileSync(file, "utf8")));
+			const before = snapshot();
+			rmSync(layers);
+			mkdirSync(layers);
+			assert.match(cliWith(f.store, ["--rollback"], hostEnv, false).stderr, /layers\.json/);
+			assert.deepEqual(snapshot(), before);
+			rmSync(layers, { recursive: true });
+		}
+
 		// Rollback de release: relinka os recursos de N1 e o opt-in persiste.
 		cliWith(f.store, ["--rollback"], { ...hostEnv, AGENT_TEST_FAIL: "prepare" });
 		const rolled = agentConfig(f.store);

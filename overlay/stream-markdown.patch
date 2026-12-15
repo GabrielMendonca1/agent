@@ -1,16 +1,16 @@
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index d0b088917cc9150d99f0dd8eba2183d69f8f6863..5da8c81fad2df6b1bca8dcafadc15f27dc845c64 100644
+index abb8c1c334b366b9229ff35e5bdc05b936ed792e..7e2be9ff850be0ced37c819ee5c1eccc19c8995b 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -219,6 +219,7 @@ import { ProgramResumeReporter } from "./program-resume-reporter.ts";
+@@ -217,6 +217,7 @@ import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
+ import { ProgramResumeReporter } from "./program-resume-reporter.ts";
  import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
- import { FEEDBACK_ENTRY, RunFeedback } from "./run-feedback.ts";
  import { shareSession } from "./session-share.ts";
 +import { StreamingBatch } from "./streaming-batch.ts";
  import {
  	getAvailableThemes,
  	getAvailableThemesWithPaths,
-@@ -654,6 +655,16 @@ export class InteractiveMode {
+@@ -649,6 +650,16 @@ export class InteractiveMode {
  	private streamingComponent: AssistantMessageComponent | undefined = undefined;
  	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
  	private streamingMessage: AssistantMessage | undefined = undefined;
@@ -27,7 +27,7 @@ index d0b088917cc9150d99f0dd8eba2183d69f8f6863..5da8c81fad2df6b1bca8dcafadc15f27
  
  	// Tool execution tracking: toolCallId -> component
  	private pendingTools = new Map<string, ToolExecutionComponent>();
-@@ -2475,7 +2486,27 @@ export class InteractiveMode {
+@@ -2465,7 +2476,27 @@ export class InteractiveMode {
  		return true;
  	}
  
@@ -54,8 +54,8 @@ index d0b088917cc9150d99f0dd8eba2183d69f8f6863..5da8c81fad2df6b1bca8dcafadc15f27
 +		this.cancelStreamingUpdate();
  		this.loadedResourcesContainer.clear();
  		this.chatContainer.clear();
- 		this.feedbackTranscript?.clear();
-@@ -3845,11 +3876,13 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
+ 		this.pendingMessagesContainer.clear();
+@@ -3800,11 +3831,13 @@ export class InteractiveMode {
  			case "message_update":
  				if (this.streamingComponent && event.message.role === "assistant") {
  					this.streamingMessage = event.message;
@@ -70,7 +70,7 @@ index d0b088917cc9150d99f0dd8eba2183d69f8f6863..5da8c81fad2df6b1bca8dcafadc15f27
  								const component = new ToolExecutionComponent(
  									content.name,
  									content.id,
-@@ -3874,12 +3907,14 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
+@@ -3829,12 +3862,14 @@ export class InteractiveMode {
  							}
  						}
  					}
@@ -86,7 +86,7 @@ index d0b088917cc9150d99f0dd8eba2183d69f8f6863..5da8c81fad2df6b1bca8dcafadc15f27
  				if (this.streamingComponent && event.message.role === "assistant") {
  					this.streamingMessage = event.message;
  					let errorMessage: string | undefined;
-@@ -3925,6 +3960,7 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
+@@ -3880,6 +3915,7 @@ export class InteractiveMode {
  				break;
  
  			case "tool_execution_start": {
@@ -94,7 +94,7 @@ index d0b088917cc9150d99f0dd8eba2183d69f8f6863..5da8c81fad2df6b1bca8dcafadc15f27
  				// Nested calls (from codemode scripts) are shown inside their parent's row.
  				if (event.parentToolCallId) break;
  				let component = this.pendingTools.get(event.toolCallId);
-@@ -3972,6 +4008,7 @@ if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
+@@ -3927,6 +3963,7 @@ export class InteractiveMode {
  			}
  
  			case "agent_end":

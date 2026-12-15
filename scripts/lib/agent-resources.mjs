@@ -33,8 +33,8 @@
  * Keybindings: só o caminho legado (manifest < 3) gerencia app.thinking.cycle/shift+tab. A
  * instalação por artefato (lean) não reserva tecla nenhuma. Ctrl+T permanece nativo do Pi.
  *
- * Default de settings (só lean): `warnings.anthropicExtraUsage: false` entra quando a chave está
- * ausente. Valor do usuário nunca é sobrescrito; o rollback só remove o `false` que continua lá.
+ * Defaults lean: cabeçalho compacto e folhas de warnings/codemode apenas se ausentes.
+ * O rollback só retira um default que continua com o valor aplicado pelo Agent.
  *
  * Nada de SYSTEM.md/auth/Vault/models, defaults, papéis, rc de shell ou settings pessoais fora de
  * `extensions`/`skills`, do default acima e das keybindings declaradas. O relatório carrega só caminhos e nomes —
@@ -60,7 +60,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { registeredSkillsPath } from "./skills.mjs";
-import { AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
+import { AGENT_SETTINGS_DEFAULTS, AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
 
 export const PLAN_VERSION = 1;
 export const RECEIPT_VERSION = 1;
@@ -69,7 +69,7 @@ export const RECEIPT_NAME = "agent-resources-receipt.json";
 export const RETIRED_EXTENSIONS = ["ipython", "read-media", "peers"];
 
 /** Chaves de settings que este helper pode escrever. Nada mais é lido para o plano nem gravado. */
-export const MANAGED_SETTINGS_KEYS = ["extensions", "skills", "warnings"];
+export const MANAGED_SETTINGS_KEYS = ["extensions", "skills", "quietStartup", "warnings", "codemode"];
 /**
  * Folhas aninhadas que o perfil lean recebe só quando ausentes: `chave.folha` → valor.
  * O aviso de extra usage da Anthropic é ruído no Agent (Pi 1.5.0, interactive-mode.js).
@@ -557,6 +557,7 @@ export function planAgentResources({ agentRoot, agentDir, homeDir, preserveSetti
 	if (addPaths.length || addExclusions.length) changes.settings.extensions = { add: addPaths, addExclusions: [...new Set(addExclusions)] };
 	if (skillsRegister.length) changes.settings.skills = { add: skillsRegister };
 	if (lean) {
+		if (!("quietStartup" in settings)) changes.settings.quietStartup = { defaultValue: AGENT_SETTINGS_DEFAULTS.quietStartup };
 		for (const [key, leaves] of Object.entries(MANAGED_SETTINGS_LEAVES)) {
 			const current = settings[key];
 			if (current !== undefined && !isPlainObject(current)) {
@@ -668,6 +669,13 @@ export function applyAgentResources({ plan, backupDir, replaceReceipt = false })
 	const settingsEntries = [];
 	let changed = false;
 	for (const [key, change] of Object.entries(plan.changes.settings)) {
+		if ("defaultValue" in change) {
+			if (key in settings) throw new Error(`settings.${key} mudou depois do plano (${plan.settingsPath}); replaneje antes de aplicar`);
+			settings[key] = change.defaultValue;
+			settingsEntries.push({ key, defaultValue: change.defaultValue, beforeAbsent: true });
+			changed = true;
+			continue;
+		}
 		if (change.set) {
 			// Folhas só-se-ausentes: CAS no objeto inteiro entre plano e apply; o recibo guarda só as
 			// folhas escritas, e o rollback remove cada uma enquanto ela tiver o valor do Agent.
@@ -726,6 +734,10 @@ export function applyAgentResources({ plan, backupDir, replaceReceipt = false })
 	// pelo estado anterior dela.
 	for (const carried of previousSettings.values()) {
 		if (settingsEntries.some((entry) => entry.key === carried.key)) continue;
+		if ("defaultValue" in carried) {
+			if (settings[carried.key] === carried.defaultValue) settingsEntries.push(carried);
+			continue;
+		}
 		if (carried.leaves) {
 			// Folha que o usuário mudou ou removeu passa a ser dele: sai do recibo, sem conflito.
 			const owned = Object.fromEntries(Object.entries(carried.leaves).filter(([leaf, value]) => isPlainObject(settings[carried.key]) && Object.hasOwn(settings[carried.key], leaf) && hashValue(settings[carried.key][leaf]) === hashValue(value)));
@@ -1004,6 +1016,14 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 		const mode = statSync(settingsPath).mode & 0o777;
 		let changed = false;
 		for (const entry of receipt.settings) {
+			if ("defaultValue" in entry) {
+				if (settings[entry.key] === entry.defaultValue) {
+					delete settings[entry.key];
+					restored.push({ key: entry.key });
+					changed = true;
+				} else skipped.push({ key: entry.key, reason: "valor do usuário preservado" });
+				continue;
+			}
 			if (entry.leaves) {
 				const container = settings[entry.key];
 				let removed = false;

@@ -6,29 +6,30 @@ import { finished } from 'node:stream/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, relative, delimiter, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tasks, sets, version, defaultTrials } from './tasks.mjs';
+import { tasks, sets, version } from './tasks.mjs';
 import { check } from './checkers.mjs';
 import { newStats, consume, redact } from './trace.mjs';
-import { profileDir, readJobs, childTotals } from './children.mjs';
 import { summarize, saveReport } from './report.mjs';
 
 function options(args) {
-  // trials: null means per task (defaultTrials); --trials N forces N for every task.
-  const c = { models: ['anthropic/claude-opus-5-5'], modes: ['on', 'only'], trials: null, tasks: ['all'], out: resolve(`bench-${Date.now()}`), concurrency: 2, maxUsd: 5, dry: false, taskVersion: version };
-  const names = { '--models': 'models', '--modes': 'modes', '--trials': 'trials', '--tasks': 'tasks', '--out': 'out', '--concurrency': 'concurrency', '--max-usd': 'maxUsd' };
+  const c = { models: ['anthropic/claude-opus-5-5'], trials: 1, tasks: [], out: resolve(`bench-${Date.now()}`), concurrency: 2, maxUsd: 5, dry: false, taskVersion: version };
+  const names = { '--models': 'models', '--trials': 'trials', '--tasks': 'tasks', '--out': 'out', '--concurrency': 'concurrency', '--max-usd': 'maxUsd' };
   for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--modes') throw new Error('--modes no longer selects a Pi mode. Compare configured binaries in separate runs with AGENT_BIN.');
     if (args[i] === '--dry') { c.dry = true; continue; }
     const k = names[args[i]], v = args[++i];
-    if (!k || !v || v.startsWith('--')) throw new Error('Usage: run.mjs --models a,b --modes on,only --trials N --tasks all|solo|orchestration|id,... --out dir --concurrency K --max-usd X [--dry]');
+    if (!k || !v || v.startsWith('--')) throw new Error('Usage: run.mjs --models a,b --trials N --tasks all|solo|orchestration|id,... --out dir --concurrency K --max-usd X [--dry]');
     c[k] = Array.isArray(c[k]) ? v.split(',') : k === 'out' ? resolve(v) : Number(v);
   }
   // Set names (solo, orchestration, all) expand to their ids; ids and sets may be mixed.
+  if (!c.tasks.length) c.tasks = [c.dry ? 'all' : 'solo'];
   c.tasks = [...new Set(c.tasks.flatMap(id => sets[id] ?? [id]))];
-  if (c.trials !== null && (!Number.isSafeInteger(c.trials) || c.trials < 1)) throw new Error('Invalid trials');
+  if (!Number.isSafeInteger(c.trials) || c.trials < 1) throw new Error('Invalid trials');
   if (!Number.isSafeInteger(c.concurrency) || c.concurrency < 1) throw new Error('Invalid concurrency');
   if (!Number.isFinite(c.maxUsd) || c.maxUsd <= 0) throw new Error('Invalid budget');
-  for (const k of ['models', 'modes', 'tasks']) if (!c[k].length || new Set(c[k]).size !== c[k].length || c[k].some(x => !x)) throw new Error(`Invalid ${k}`);
-  if (c.modes.some(m => !['on', 'only'].includes(m)) || c.tasks.some(id => !tasks.some(t => t.id === id))) throw new Error('Unknown mode or task');
+  for (const k of ['models', 'tasks']) if (!c[k].length || new Set(c[k]).size !== c[k].length || c[k].some(x => !x)) throw new Error(`Invalid ${k}`);
+  if (c.tasks.some(id => !tasks.some(t => t.id === id))) throw new Error('Unknown task');
+  if (!c.dry && tasks.some(t => c.tasks.includes(t.id) && t.delegation)) throw new Error('Legacy subagent tasks are dry-run only; use --tasks solo');
   return c;
 }
 async function fixture(task, parent = tmpdir(), allocated = () => {}) {
@@ -87,11 +88,11 @@ async function agentBin(env = process.env) {
   throw new Error('agent binary not found: put `agent` on PATH or set AGENT_BIN=/path/to/agent');
 }
 // Session-scoped variables of a surrounding agent session must not leak into the measured run:
-// AGENT_NO_DELEGATE would forbid every subagent and NODE_OPTIONS may point at a stale preload.
-const INHERITED = ['AGENT_CHILD', 'AGENT_NO_DELEGATE', 'NODE_OPTIONS', 'AGENT_SKILLS_BEFORE', 'AGENT_RUNTIME_ENABLED', 'AGENT_PI_ROOT', 'AGENT_ARTIFACT',
+// Solo runs disable delegation. Never inherit a surrounding session’s runtime.
+const INHERITED = ['AGENT_CHILD', 'AGENT_CODEMODE_MODE', 'NODE_OPTIONS', 'AGENT_SKILLS_BEFORE', 'AGENT_RUNTIME_ENABLED', 'AGENT_PI_ROOT', 'AGENT_ARTIFACT',
   'AGENT_BASH_SANDBOX', 'AGENT_SANDBOX_CWD', 'PI_SESSION_FILE', 'PI_SESSION_ID', 'PI_MODEL', 'PI_PROVIDER', 'PI_REASONING_LEVEL', 'PI_CACHE_RETENTION'];
-function runEnv(mode) {
-  const env = { ...process.env, AGENT_CODEMODE_MODE: mode };
+function runEnv(out) {
+  const env = { ...process.env, AGENT_NO_DELEGATE: '1', AGENT_CACHE_KEEPER: '0', MEGAMIND_HOME: join(out, 'mm') };
   for (const key of INHERITED) delete env[key];
   return env;
 }
@@ -99,7 +100,8 @@ function runEnv(mode) {
 // Only these identifiers are read; nothing else from the store or profile reaches the report.
 async function provenance(bin) {
   const store = process.env.AGENT_STORE || join(homedir(), '.local/share/agent');
-  const field = async (file, key) => { try { const v = JSON.parse(await readFile(join(store, file), 'utf8'))[key]; return typeof v === 'string' ? v : null; } catch { return null; } };
+  // A custom binary might be vanilla Pi or another checkout, not the local installation.
+  const field = async (file, key) => { if (process.env.AGENT_BIN) return null; try { const v = JSON.parse(await readFile(join(store, file), 'utf8'))[key]; return typeof v === 'string' ? v : null; } catch { return null; } };
   const git = (...args) => { try { return execFileSync('git', ['-C', dirname(fileURLToPath(import.meta.url)), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
   const benchCommit = git('rev-parse', 'HEAD');
   return { agentBin: redact(bin), artifactId: await field('runtime/config.json', 'artifactId'), installedSourceCommit: await field('active.json', 'sourceCommit'),
@@ -107,20 +109,18 @@ async function provenance(bin) {
 }
 async function real(config) {
   const bin = await agentBin();
-  const profile = profileDir();
   await mkdir(config.out, { recursive: true, mode: 0o700 });
   if ((await readdir(config.out)).length) throw new Error('Output directory must be empty (never overwrite a run)');
   await chmod(config.out, 0o700);
   await mkdir(join(config.out, 'traces'), { mode: 0o700 });
   await mkdir(join(config.out, 'fixtures'), { mode: 0o700 });
-  // Parent sessions live in the run (the session id keys the child job records); never --no-session.
   await mkdir(join(config.out, 'sessions'), { mode: 0o700 });
   config.provenance = await provenance(bin);
   const selected = tasks.filter(t => config.tasks.includes(t.id));
-  config.trialsByTask = Object.fromEntries(selected.map(t => [t.id, config.trials ?? defaultTrials(t)]));
   const jobs = [];
-  const maxTrials = Math.max(...Object.values(config.trialsByTask));
-  for (let trial = 1; trial <= maxTrials; trial++) for (const task of selected) if (trial <= config.trialsByTask[task.id]) for (const model of config.models) for (const mode of config.modes) jobs.push({ task, model, mode, trial });
+  for (let trial = 1; trial <= config.trials; trial++) {
+    for (const task of selected) for (const model of config.models) jobs.push({ task, model, trial });
+  }
   const runs = [], active = new Set();
   let spent = 0, stopReason = null, next = 0;
   let checkpoint = Promise.resolve();
@@ -136,26 +136,15 @@ async function real(config) {
   const onInterrupt = () => stop('interrupted');
   process.on('SIGINT', onInterrupt); process.on('SIGTERM', onInterrupt);
   async function run(job, index) {
-    const { task, model, mode, trial } = job;
-    const id = `${String(index + 1).padStart(3, '0')}-${task.id}-${mode}-t${trial}`;
+    const { task, model, trial } = job;
+    const id = `${String(index + 1).padStart(3, '0')}-${task.id}-t${trial}`;
     const jsonlPath = `traces/${id}.jsonl`;
     const stats = newStats();
     const start = performance.now();
-    const record = { task: task.id, model, mode, trial, pass: false, ...stats,
+    const record = { task: task.id, model, trial, pass: false, ...stats,
       wallSeconds: 0, exit: { code: null, signal: null }, timedOut: false, jsonlPath,
       failure: 'fixture initialization failed', fixturePath: null };
-    let trace, timer, kill, poller;
-    // Child cost comes from the job records; refresh it while the run is live so the budget sees it.
-    const refreshChildren = async () => {
-      if (!stats.sessionId) return;
-      const jobs = await readJobs(profile, stats.sessionId);
-      const totals = childTotals(jobs);
-      const previous = stats.costUsd;
-      stats.children = totals; stats.childJobs = jobs;
-      stats.costUsd = stats.parentCostUsd + totals.costUsd;
-      spent += stats.costUsd - previous;
-      if (spent >= config.maxUsd) stop('soft budget exhausted');
-    };
+    let trace, timer, kill;
     try {
       // Allocate directly in the report: failures never depend on a later move/copy.
       const dir = await fixture(task, join(config.out, 'fixtures'), async path => {
@@ -177,10 +166,9 @@ async function real(config) {
       let traceError;
       const traceDone = finished(trace).catch(error => { traceError = error; kill?.(); });
       let buffer = '', stderr = '', timedOut = false, launchError = null;
-      const child = spawn(bin, ['-p', '--mode', 'json', '--session-dir', join(config.out, 'sessions'), '--model', model, task.prompt], {
-        cwd: dir, env: runEnv(mode), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      const child = spawn(bin, ['-p', '--mode', 'json', '--no-mcp', '--session-dir', join(config.out, 'sessions'), '--model', model, task.prompt], {
+        cwd: dir, env: runEnv(config.out), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
       });
-      poller = setInterval(() => { refreshChildren().catch(() => {}); }, 5000);
       let killed = false;
       kill = () => {
         if (killed) return;
@@ -202,36 +190,33 @@ async function real(config) {
         if (stats.fatal) stop(stats.fatal);
         if (spent >= config.maxUsd) stop('soft budget exhausted');
       }
-      child.stdout.on('data', chunk => {
-        buffer += chunk.toString();
+      child.stdout.setEncoding('utf8').on('data', chunk => {
+        buffer += chunk;
         let at;
         while ((at = buffer.indexOf('\n')) !== -1) { line(buffer.slice(0, at)); buffer = buffer.slice(at + 1); }
       });
       child.stderr.on('data', chunk => { stderr = (stderr + redact(chunk.toString())).slice(-12000); });
       child.on('error', e => { launchError = e.code || 'spawn failed'; });
       const exit = await new Promise(res => child.on('close', (code, signal) => res({ code, signal })));
-      clearTimeout(timer); clearInterval(poller); active.delete(kill);
+      clearTimeout(timer); active.delete(kill);
       if (buffer.trim()) line(buffer);
-      await refreshChildren();
       trace.end(); await traceDone;
       if (traceError) throw traceError;
       const wallSeconds = (performance.now() - start) / 1000;
       if (stderr) await writeFile(join(config.out, `traces/${id}.stderr.log`), stderr, { mode: 0o600 });
       if (launchError || (!stats.requests && /credential|api.key|unauthorized|authentication|login|log in/i.test(stderr))) stop(launchError || 'credentials missing');
+      if (stats.malformedLines) stop('incomplete JSON event stream; usage cannot be measured');
       if (!stats.requests) stop('pi emitted no assistant usage in fixture (see private trace)');
-      if (!stats.sessionId) stop('no session header in --mode json output; child cost cannot be attributed');
       const verdict = await check(task, dir, { wallSeconds });
-      // Orchestration tasks also require the delegation pattern they measure.
-      stats.delegation = task.delegation ? task.delegation(stats.childJobs ?? []) : null;
-      const pass = verdict.pass && !stats.delegation && exit.code === 0 && !timedOut && !killed && !stopReason && stats.requests > 0;
+      const pass = verdict.pass && exit.code === 0 && !timedOut && !killed && !stopReason && stats.requests > 0;
       Object.assign(record, stats, { pass, wallSeconds, exit, timedOut,
-        failure: pass ? null : timedOut ? 'task timeout' : stopReason || (killed ? 'process stopped' : launchError || verdict.reason || (stats.delegation && `${task.id}: ${stats.delegation}`) || 'agent failed or no usage') });
+        failure: pass ? null : timedOut ? 'task timeout' : stopReason || (killed ? 'process stopped' : launchError || verdict.reason || 'agent failed or no usage') });
       if (pass) {
         record.finalText = ''; // Only publish final assistant text for failures.
         await rm(dir, { recursive: true, force: true });
         record.fixturePath = null;
       }
-      console.log(`${id}: ${pass ? 'PASS' : 'FAIL'} $${stats.costUsd.toFixed(3)} (parent $${stats.parentCostUsd.toFixed(3)}, children $${(stats.children?.costUsd ?? 0).toFixed(3)}${stats.children && !stats.children.complete ? ' incomplete' : ''}) ${stats.requests} requests ${wallSeconds.toFixed(1)}s; total $${spent.toFixed(3)}`);
+      console.log(`${id}: ${pass ? 'PASS' : 'FAIL'} $${stats.costUsd.toFixed(3)} ${stats.requests} requests ${wallSeconds.toFixed(1)}s; total $${spent.toFixed(3)}`);
       // A checkpoint keeps partial measurements if the next launch fails.
       await save();
     } catch (error) {
@@ -239,7 +224,7 @@ async function real(config) {
         failure: `harness error: ${redact(error.message).slice(0, 200)}` });
       throw error;
     } finally {
-      clearTimeout(timer); clearInterval(poller);
+      clearTimeout(timer);
       if (active.has(kill)) { active.delete(kill); kill(); }
       if (trace && !trace.destroyed) trace.destroy();
     }

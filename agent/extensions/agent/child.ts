@@ -35,7 +35,6 @@ function resolveModel(available: Model<Api>[], requested: string, currentProvide
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
-const hint = `Codemode: (await tools.agent({prompt:"…"})).text runs a fresh Agent here without project instructions or chat history. Optional: model (e.g. opus-5.5), reasoning (default low), files and images (paths). Use Promise.all for independent tasks; first line // @options: {"background":true} to receive results later.`;
 
 // Use nested reads so grants, redactions, cancellation and image resizing still apply.
 async function attachments(ctx: ExtensionToolContext, files: string[], images: string[]) {
@@ -94,9 +93,6 @@ export default function (pi: ExtensionAPI) {
 			customType: "agent-result", display: true,
 			content: [{ type: "text", text: `Background codemode ${jobId} (${status}). Tool output:` }, ...result.content],
 		}, { triggerTurn: true, deliverAs: "followUp" });
-	});
-	pi.on("before_agent_start", event => {
-		if (pi.getActiveTools().includes("codemode") && !event.systemPrompt.includes(hint)) return { systemPrompt: event.systemPrompt + "\n\n" + hint };
 	});
 
 	pi.registerTool({

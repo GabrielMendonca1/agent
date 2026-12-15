@@ -443,6 +443,7 @@ try {
 		const applied = leanApply(f);
 		const settings = readJson(join(f.agentDir, "settings.json"));
 		assert.deepEqual(settings.warnings, { anthropicExtraUsage: false });
+		assert.equal(settings.quietStartup, "header");
 		assert.ok(!existsSync(join(f.agentDir, "keybindings.json")), "lean não reserva Shift+Tab");
 		assert.deepEqual(readJson(applied.receiptPath).settings.find((e) => e.key === "warnings").leaves, { anthropicExtraUsage: false });
 		const again = leanApply(f);
@@ -452,9 +453,10 @@ try {
 	});
 
 	for (const value of [true, false]) test(`lean: valor do usuário (${value}) nunca é sobrescrito nem removido`, () => {
-		const f = leanFixture(`lean-warn-user-${value}`, { warnings: { anthropicExtraUsage: value } });
+		const f = leanFixture(`lean-warn-user-${value}`, { quietStartup: value, warnings: { anthropicExtraUsage: value } });
 		const plan = planAgentResources({ agentRoot: f.agentRoot, agentDir: f.agentDir, homeDir: f.home });
 		assert.equal(plan.changes.settings.warnings, undefined);
+		assert.equal(plan.changes.settings.quietStartup, undefined);
 		const applied = applyAgentResources({ plan, backupDir: f.backupDir });
 		assert.deepEqual(readJson(join(f.agentDir, "settings.json")).warnings, { anthropicExtraUsage: value });
 		assert.deepEqual(rollbackAgentResources({ receiptPath: applied.receiptPath }).conflicts, []);

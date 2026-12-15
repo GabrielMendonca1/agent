@@ -6,6 +6,7 @@ import editor from "./editor";
 import loader from "./loader";
 import logo from "./logo";
 import pasteImage from "./paste-image";
+import recap from "./recap";
 import spinner from "./spinner";
 import thinking from "./thinking";
 import toolDisplay from "./tool-display";
@@ -33,7 +34,6 @@ export {
 	AUTOMATIC_MARK,
 	buildCatalog,
 	commandFor,
-	COMMON_SKILLS,
 	movePicker,
 	nextCategoryView,
 	openPicker,
@@ -57,6 +57,7 @@ export default function agentTui(pi: ExtensionAPI) {
 	loader(pi);
 	logo(pi);
 	pasteImage(pi);
+	recap(pi);
 	spinner(pi);
 	thinking(pi);
 	toolDisplay(pi);

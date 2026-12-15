@@ -63,10 +63,10 @@ index d23313f3226fa261ee0b8267a2cc40a73686eb70..86ea6576cfdfeebde60194034f521f03
  				this.setScope(nextScope);
  				if (this.scopeHintText) {
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index c5a7fa8a4fce0bde5055eda17111c7e8bdf0b498..55191ec95a7c4a300ca112f076fb17e02ec68889 100644
+index 82840150820fc13dcfc77e00553ea46dcbdc6654..26b1c074d631c916ec986370db7662f477dbaaff 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -213,7 +213,7 @@ import { UserMessageComponent } from "./components/user-message.ts";
+@@ -212,7 +212,7 @@ import { UserMessageComponent } from "./components/user-message.ts";
  import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
  import { editInExternalEditor } from "./external-editor.ts";
  import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
@@ -74,8 +74,8 @@ index c5a7fa8a4fce0bde5055eda17111c7e8bdf0b498..55191ec95a7c4a300ca112f076fb17e0
 +import { getModelSearchPenalty, getModelSearchText, isChatModelVisible } from "./model-search.ts";
  import { ProgramResumeReporter } from "./program-resume-reporter.ts";
  import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
- import { FEEDBACK_ENTRY, RunFeedback } from "./run-feedback.ts";
-@@ -926,7 +926,7 @@ export class InteractiveMode {
+ import { shareSession } from "./session-share.ts";
+@@ -919,7 +919,7 @@ export class InteractiveMode {
  						: this.session.modelRuntime.getAvailableSnapshot();
  
  				return createFuzzyAutocompleteItems(
@@ -84,7 +84,7 @@ index c5a7fa8a4fce0bde5055eda17111c7e8bdf0b498..55191ec95a7c4a300ca112f076fb17e0
  					prefix,
  					getModelSearchText,
  					(model) => ({
-@@ -5705,8 +5705,8 @@ export class InteractiveMode {
+@@ -5642,8 +5642,8 @@ export class InteractiveMode {
  		const cachedModels =
  			this.session.scopedModels.length > 0
  				? this.session.scopedModels.map((scoped) => scoped.model)
@@ -95,7 +95,7 @@ index c5a7fa8a4fce0bde5055eda17111c7e8bdf0b498..55191ec95a7c4a300ca112f076fb17e0
  		if (cachedMatch || this.session.scopedModels.length > 0) return cachedMatch;
  
  		this.showStatus("Refreshing model catalogs…");
-@@ -5732,7 +5732,10 @@ export class InteractiveMode {
+@@ -5669,7 +5669,10 @@ export class InteractiveMode {
  		} finally {
  			clearTimeout(timeout);
  		}
@@ -108,7 +108,7 @@ index c5a7fa8a4fce0bde5055eda17111c7e8bdf0b498..55191ec95a7c4a300ca112f076fb17e0
  
  	/** Update the footer's available provider count from the current snapshot without refreshing catalogs. */
 diff --git a/packages/coding-agent/src/modes/interactive/model-search.ts b/packages/coding-agent/src/modes/interactive/model-search.ts
-index dcaea5c281030b358829cda9281a88442e1d5918..054c248c1ee878452d2a9f12ac7d5cb7652ecf8d 100644
+index dcaea5c281030b358829cda9281a88442e1d5918..2d21158b0836a7fa710a37ee2525f2bc8e21377c 100644
 --- a/packages/coding-agent/src/modes/interactive/model-search.ts
 +++ b/packages/coding-agent/src/modes/interactive/model-search.ts
 @@ -5,6 +5,13 @@ export interface ModelSearchItem {

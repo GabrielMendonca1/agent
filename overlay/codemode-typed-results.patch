@@ -184,19 +184,6 @@ index f3fb6049496eb5b50989353c8a74318850c05154..df2b7d5111a0fb11b0791d1d9360edc9
  		},
  		...readRenderers,
  	};
-diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index 5da8c81fad2df6b1bca8dcafadc15f27dc845c64..9111628240aa23f7a97b7fa0fcb169d3726f5d69 100644
---- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-+++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -3242,7 +3242,7 @@ export class InteractiveMode {
- 			this.editor = this.defaultEditor;
- 		}
- 
--if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
-+		if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
- 		if (this.activeStatusIndicator && this.activeStatusIndicator.kind !== "working") {
- 			this.statusContainer.clear();
- 			this.activeWorkingIndicatorEmbedded = this.setEditorWorkingStatusIndicator(this.activeStatusIndicator);
 diff --git a/packages/coding-agent/test/codemode-typed-results.test.ts b/packages/coding-agent/test/codemode-typed-results.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..e3158d7e29b1fa6091003493f33bd28a5d064a65

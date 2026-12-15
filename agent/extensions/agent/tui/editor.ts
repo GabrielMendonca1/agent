@@ -1,8 +1,7 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isKeyRelease, matchesKey, Key } from "@earendil-works/pi-tui";
 
-import { loadAllSkillCategories } from "../../../core/skill-categories.mjs";
-import { isAutomaticSkill } from "../../../core/skill-policy.mjs";
+import { isAutomaticSkill, loadAllSkillCategories } from "../../../core/skill-categories.mjs";
 
 import { paint, paletteFor, type ThemeLike } from "./claude-style";
 import {
@@ -32,7 +31,7 @@ export interface SkillPickerSources {
 	commands: () => readonly SkillCommandInfo[];
 	/** Categorias das pastas (`loadSkillCategories()`); chamado só ao ABRIR o seletor. */
 	categories: () => readonly CategoryLike[];
-	/** Curadoria (agent/core/skill-policy.mjs); ausente = ninguém é automática. */
+	/** Curadoria (agent/core/skill-categories.mjs); ausente = ninguém é automática. */
 	isAutomaticSkill?: IsAutomaticSkill;
 }
 
@@ -183,7 +182,6 @@ export class AgentEditor extends CustomEditor {
 			{
 				muted: (text) => paint(text, { fg: p.muted }),
 				selected: (text) => paint(text, { fg: p.success, bold: true }),
-				automatic: (text) => paint(text, { fg: p.success }),
 			},
 			this.skillSources?.isAutomaticSkill,
 		);

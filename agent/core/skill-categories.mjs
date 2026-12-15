@@ -8,10 +8,11 @@ export const AGENT_SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), '.
 export function loadSkillCategories(root = AGENT_SKILLS_DIR) {
   return readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.'))
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-    .map(e => ({ name: e.name, skills: skillCandidates(join(root, e.name)).map(file => {
-      const head = readSkillHead(file);
-      return head?.name || basename(dirname(file));
-    }).sort() }));
+    .map(e => ({ name: e.name, skills: skillNamesIn(join(root, e.name)) }));
+}
+
+function skillNamesIn(dir) {
+  return skillCandidates(dir).map(file => readSkillHead(file)?.name || basename(dirname(file))).sort();
 }
 
 /** Categorias com escopo de empresa (`arca`, `omni`): só as das empresas do usuário. */
@@ -26,10 +27,18 @@ export function loadAllSkillCategories(companies = userCompanies()) {
   return [...loadSkillCategories(), ...loadCompanySkillCategories(companies)];
 }
 
-/** Só as categorias gerais: as de empresa são automáticas e já vêm em <available_skills>. */
-export function categoryPrompt(categories = loadSkillCategories()) {
-  return categories.filter(c => c.name !== 'system' && c.skills.length)
-    .map(c => `${c.name}: ${c.skills.join(', ')} — invoke with /skill:name or read its SKILL.md when the task calls for it.`).join('\n');
+export const AUTOMATIC_GLOBAL_SKILLS = Object.freeze(['megamind']);
+let bundled, company;
+
+// Only the bundled automatic skills contribute descriptions to the prompt.
+export function isBundledAutomaticSkill(name) {
+  bundled ??= new Set([...AUTOMATIC_GLOBAL_SKILLS, ...skillNamesIn(join(AGENT_SKILLS_DIR, 'system'))]);
+  return bundled.has(name);
+}
+
+export function isAutomaticSkill(name) {
+  company ??= new Set(loadCompanySkillCategories().flatMap(c => c.skills));
+  return isBundledAutomaticSkill(name) || company.has(name);
 }
 
 /** Frontmatter do SKILL.md. */

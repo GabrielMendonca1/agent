@@ -101,6 +101,7 @@ try {
 		assert.equal(cleanResult.installed, true);
 		assert.deepEqual(cleanResult.skippedExtensions, []);
 		const settings = readSettings(clean.agentDir);
+		assert.equal(settings.quietStartup, "header");
 		const registered = new Set(
 			[BRAIN_LIVE_TREE, AGENT_TREE]
 				.flatMap((tree) => extensionsIn(join(clean.store, AGENT_DIR, EXTENSIONS_SUBDIR, tree)))

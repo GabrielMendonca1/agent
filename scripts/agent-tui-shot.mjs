@@ -4,16 +4,16 @@
  * comparar com o protótipo: tmux → captura ANSI → HTML → PNG (Chrome headless).
  *
  *   node scripts/agent-tui-shot.mjs --out /tmp/shots [--cols 180] [--rows 50]
- *     [--light] [--complex] [--chat]
+ *     [--light] [--chat]
  *
- * `--chat` manda uma mensagem (o provider falso publica um plano e responde)
+ * `--chat` manda uma mensagem (o provider falso pede a leitura de um arquivo e responde)
  * para fotografar o estado de conversa. Nada fora de diretórios temporários.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
 import { startFakeAnthropic } from './lib/fake-anthropic.mjs';
 
 const repo = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -23,9 +23,8 @@ const out = resolve(arg('--out', join(tmpdir(), 'agent-tui-shot')));
 const cols = Number(arg('--cols', '180'));
 const rows = Number(arg('--rows', '50'));
 const light = flag('--light');
-const complex = flag('--complex');
 const chat = flag('--chat');
-const name = [chat ? 'chat' : 'inicial', light ? 'claro' : 'escuro', complex ? 'complex' : 'simple'].join('-');
+const name = [chat ? 'chat' : 'inicial', light ? 'claro' : 'escuro'].join('-');
 mkdirSync(out, { recursive: true });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -33,13 +32,8 @@ const sock = `agentshot${process.pid}`;
 const tmux = (...a) => spawnSync('tmux', ['-L', sock, ...a], { encoding: 'utf8' });
 const parent = mkdtempSync(join(tmpdir(), 'agent-shot-'));
 const fake = await startFakeAnthropic([
-  { tool: { name: 'plan', input: { steps: [
-    { text: 'Levantar cache, plano, Megamind e subagentes', status: 'done' },
-    { text: 'Atualizar o input e o estado inicial', status: 'in_progress' },
-    { text: 'Corrigir Megamind fora de ARCA/Omni', status: 'pending' },
-    { text: 'Conferir a renderização', status: 'pending' },
-  ] } } },
-  { text: 'Vou levantar o que a TUI já mostra e atualizar o input.', usage: { input: 100, cacheRead: 900, output: 3 } },
+  { tool: { name: 'read', input: { path: 'README.md' } } },
+  { text: 'Use `agent checks gate`.', usage: { input: 100, cacheRead: 900, output: 5 } },
 ]);
 try {
   const prep = spawnSync(process.execPath, [join(repo, 'scripts/prepare-agent-test.mjs'), '--temp-parent', parent], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
@@ -47,15 +41,6 @@ try {
   const info = JSON.parse(prep.stdout);
   rmSync(join(info.agentDir, 'auth.json'), { force: true });
   writeFileSync(join(info.agentDir, 'models.json'), JSON.stringify({ providers: { anthropic: { baseUrl: fake.baseUrl, apiKey: 'fake-key', compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true } } } }));
-  writeFileSync(join(info.agentDir, 'extensions/agent-shot-coordination.ts'), `export default function (pi) {
-  pi.on('session_start', async (_event, ctx) => {
-    if (!ctx.hasUI) return;
-    const publish = () => { ctx.ui.setStatus('megamind', '◈ megamind · ARCA'); };
-    publish();
-    for (const ms of [500, 1500, 4000]) setTimeout(publish, ms).unref?.();
-  });
-}
-`);
   if (light) {
     const settingsPath = join(info.agentDir, 'settings.json');
     const settings = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
@@ -66,14 +51,14 @@ try {
   const exports = Object.entries({ ...env, AGENT_LEARN: '0', AGENT_DISPATCHER: '0', AGENT_CACHE_KEEPER: '0' }).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ');
   const work = join(parent, 'agent');
   mkdirSync(work);
+  writeFileSync(join(work, 'README.md'), 'Para conferir as mudanças, rode `agent checks gate`.\n');
   spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: work });
   spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: work });
   const cmd = `cd ${JSON.stringify(work)} && env ${exports} ${JSON.stringify(join(info.root, 'launch.sh'))} --model anthropic/claude-opus-5-5 --thinking medium`;
-  tmux('new-session', '-d', '-s', sock, '-x', String(cols), '-y', String(rows), cmd);
+  tmux('new-session', '-d', '-s', sock, '-x', String(cols), '-y', String(rows), cmd, ';', 'set', '-s', 'extended-keys-format', 'csi-u');
   await sleep(9000);
-  if (complex) { tmux('send-keys', '-t', sock, 'BTab'); await sleep(2500); }
   if (chat) {
-    tmux('send-keys', '-t', sock, '-l', 'deixa o input igual ao protótipo');
+    tmux('send-keys', '-t', sock, '-l', 'Como confiro as mudanças?');
     tmux('send-keys', '-t', sock, 'Enter');
     await sleep(9000);
   }
@@ -81,7 +66,8 @@ try {
   writeFileSync(join(out, `${name}.ansi`), ansi);
   writeFileSync(join(out, `${name}.html`), toHtml(ansi, light));
   const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  spawnSync(chrome, ['--headless', '--disable-gpu', `--user-data-dir=${join(parent, 'chrome')}`, `--screenshot=${join(out, `${name}.png`)}`, `--window-size=${Math.round(cols * 9)},${Math.round(rows * 19 + 20)}`, '--virtual-time-budget=1500', `file://${join(out, `${name}.html`)}`], { stdio: 'ignore' });
+  const shot = spawnSync(chrome, ['--headless', '--disable-gpu', `--user-data-dir=${join(parent, 'chrome')}`, `--screenshot=${join(out, `${name}.png`)}`, `--window-size=${Math.round(cols * 9)},${Math.round(rows * 19 + 20)}`, '--virtual-time-budget=1500', `file://${join(out, `${name}.html`)}`], { stdio: 'ignore' });
+  if (shot.status !== 0 || !existsSync(join(out, `${name}.png`))) throw new Error('Chrome não gerou a captura.');
   console.log(join(out, `${name}.png`));
 } finally {
   tmux('kill-server');

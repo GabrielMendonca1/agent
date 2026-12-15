@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createBashTool, getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_TIMEOUT_S, boundaryPrompt, canonical, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "./lib/boundary.mjs";
+import { DEFAULT_TIMEOUT_S, canonical, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "./lib/boundary.mjs";
+import { localBash, localWorkEnabled } from "../../core/local-work.mjs";
 
 // The boundary limits what the agent may do, never how it works: bash runs under an OS
 // sandbox, Pi's file tools follow the same rules, and the user widens both with grants.
@@ -38,8 +39,15 @@ export default function (pi: ExtensionAPI) {
 		...(typeof settings.shellCommandPrefix === "string" ? { commandPrefix: settings.shellCommandPrefix } : {}),
 		spawnHook: (context: any) => ({ ...context, env: { ...userEnv(context.env ?? process.env), AGENT_WORKTREES: worktrees } }),
 	};
-	const base = off ? createBashTool(cwd, native as any) as any : createBashTool(cwd, {
+	// Pi stops its shell group with SIGKILL. A managed command must give mm
+	// SIGTERM first, so it can cancel its own, separate workload group.
+	const supervised = (managed: boolean) => createBashTool(cwd, {
+		...(off ? native : {}),
 		spawnHook: (context: any) => {
+			if (off) {
+				const { env } = native.spawnHook(context);
+				return { ...context, env, command: JSON.stringify([native.shellPath || "/bin/bash", "-c", context.command]) };
+			}
 			const env = { ...scrubEnv(userEnv(context.env ?? process.env), grants.credentials), AGENT_WORKTREES: worktrees };
 			if (process.platform !== "darwin") throw new Error("AGENT_LTS_SANDBOX=on has no sandbox for this platform yet.");
 			const profile = seatbeltProfile({ home, agentDirs, writable: roots(), credentials: grants.credentials, sshSock: process.env.SSH_AUTH_SOCK });
@@ -52,9 +60,20 @@ export default function (pi: ExtensionAPI) {
 				const limit = timeout ?? DEFAULT_TIMEOUT_S;
 				const child = spawn(executable, args, { cwd: workdir, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 				let timedOut = false;
-				const kill = () => { if (child.pid) { try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ } } };
+				let escalation: ReturnType<typeof setTimeout> | undefined;
+				const send = (name: NodeJS.Signals) => {
+					if (child.pid && (!managed || (child.exitCode === null && !child.signalCode))) {
+						try { process.kill(-child.pid, name); } catch { /* already gone */ }
+					}
+				};
+				const kill = () => {
+					if (!managed) return send("SIGKILL");
+					if (escalation) return;
+					send("SIGTERM");
+					escalation = setTimeout(() => send("SIGKILL"), 2000);
+				};
 				const timer = setTimeout(() => { timedOut = true; kill(); }, limit * 1000);
-				const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", kill); };
+				const cleanup = () => { clearTimeout(timer); clearTimeout(escalation); signal?.removeEventListener("abort", kill); };
 				child.stdout.on("data", onData);
 				child.stderr.on("data", onData);
 				signal?.addEventListener("abort", kill, { once: true });
@@ -68,22 +87,25 @@ export default function (pi: ExtensionAPI) {
 			}),
 		},
 	} as any) as any;
+	const base = off ? createBashTool(cwd, native as any) as any : supervised(false);
+	const managed = localWorkEnabled() ? supervised(true) : undefined;
 	const timeout = { ...base.parameters.properties.timeout, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S})` };
-	const execute = (id: string, params: any, ...rest: any[]) => base.execute(id, { ...params, timeout: params?.timeout ?? DEFAULT_TIMEOUT_S }, ...rest);
-	pi.registerTool({ ...base, execute, parameters: { ...base.parameters, properties: { ...base.parameters.properties, timeout } }, label: "bash" });
+	const properties = { ...base.parameters.properties, timeout };
+	if (managed) properties.heavy = { type: "boolean", description: "Set true for a heavy build or test script. Direct Cargo builds/tests and Bun tests already share the local slot. Do not retry a deferred job. Leave false for light commands and agent checks." };
+	const execute = (id: string, params: any, ...rest: any[]) => {
+		const request = { ...params, timeout: params?.timeout ?? DEFAULT_TIMEOUT_S };
+		const job = managed ? localBash(request, (off && native.shellPath) || "/bin/bash") : request;
+		return (job === request ? base : managed).execute(id, job, ...rest);
+	};
+	pi.registerTool({ ...base, execute, parameters: { ...base.parameters, properties }, label: "bash" });
 
+	if (off) return;
 	pi.on("tool_call", (event: any) => {
-		if (off || !["read", "write", "edit"].includes(event.toolName) || typeof event.input?.path !== "string") return;
+		if (!["read", "write", "edit"].includes(event.toolName) || typeof event.input?.path !== "string") return;
 		const reason = fileDenial({ tool: event.toolName, path: event.input.path, cwd, home, agentDirs, writable: roots(), credentials: grants.credentials });
 		if (reason) return { block: true, reason };
 	});
 
-	pi.on("before_agent_start", (event: any) => {
-		const systemPrompt = boundaryPrompt(event.systemPrompt, !off);
-		if (systemPrompt !== event.systemPrompt) return { systemPrompt };
-	});
-
-	if (off) return;
 	pi.events.on("agent:child-env", (env: any) => {
 		// Only forward live grants expressible in AGENT_GRANT, never a revoked startup grant.
 		env.AGENT_GRANT = [grants.credentials ? "credentials" : "", ...grants.write.filter((p: string) => !p.includes(",")).map((p: string) => `write:${p}`)].filter(Boolean).join(",");

@@ -1,17 +1,16 @@
 import { dirname } from "node:path";
+import { isBundledAutomaticSkill } from "../../../core/skill-categories.mjs";
 
-// Pi lists every skill with its description on every request. Here the model gets
-// the names and where they live; it reads a SKILL.md when it decides one fits.
-const BLOCK = /<skills>[\s\S]*?<\/skills>/;
+/** @param {ReadonlyArray<{name: string, filePath: string, description?: string}>} skills */
+export function skillsLine(skills) {
+	const groups = Map.groupBy(skills, skill => dirname(dirname(skill.filePath)));
+	return Array.from(groups, ([dir, entries]) =>
+		`Skills in ${dir} (each a directory with a SKILL.md): ${entries.map(label).join(", ")}.`
+	).join("\n");
+}
 
-export function skillsLine(systemPrompt) {
-	const block = systemPrompt.match(BLOCK);
-	if (!block) return systemPrompt;
-	const byDir = new Map();
-	for (const [, name, location] of block[0].matchAll(/<name>([^<]+)<\/name>[\s\S]*?<location>([^<]+)<\/location>/g)) {
-		const dir = dirname(dirname(location.trim()));
-		byDir.set(dir, [...(byDir.get(dir) ?? []), name.trim()]);
-	}
-	const lines = [...byDir].map(([dir, names]) => `Skills in ${dir} (each a directory with a SKILL.md): ${names.join(", ")}.`);
-	return systemPrompt.replace(BLOCK, lines.join("\n"));
+/** @param {{name: string, description?: string}} skill */
+function label({ name, description }) {
+	if (!description || !isBundledAutomaticSkill(name)) return name;
+	return `${name} (${description.trim().replace(/\.$/, "")})`;
 }

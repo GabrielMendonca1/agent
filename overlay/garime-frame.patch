@@ -1,3 +1,21 @@
+diff --git a/packages/coding-agent/src/core/extensions/types.ts b/packages/coding-agent/src/core/extensions/types.ts
+index 35757fff3c4bba10f579a4bad12bbf92e6eb2c45..2e9c7c404b535319711427449802c34945ff9ba6 100644
+--- a/packages/coding-agent/src/core/extensions/types.ts
++++ b/packages/coding-agent/src/core/extensions/types.ts
+@@ -127,11 +127,11 @@ export interface ExtensionUIDialogOptions {
+ }
+ 
+ /** Placement for extension widgets. */
+-export type WidgetPlacement = "aboveEditor" | "belowEditor";
++export type WidgetPlacement = "aboveEditor" | "belowEditor" | "afterTranscript";
+ 
+ /** Options for extension widgets. */
+ export interface ExtensionWidgetOptions {
+-	/** Where the widget is rendered. Defaults to "aboveEditor". */
++	/** Where the widget is rendered. Defaults to "aboveEditor". afterTranscript scrolls with chat, with two leading blank lines. */
+ 	placement?: WidgetPlacement;
+ }
+ 
 diff --git a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts b/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
 index 5e3f660f3ac1e7cf36d3dac4ed3d94ff78cd1f48..d9617fbdda22b49e7547291d5627d7521ee9717a 100644
 --- a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
@@ -478,6 +496,19 @@ index 0000000000000000000000000000000000000000..e7bfae770c0bea2d138cbcbb1a77c7dd
 +	}
 +	return node;
 +}
+diff --git a/packages/coding-agent/src/modes/interactive/components/status-indicator.ts b/packages/coding-agent/src/modes/interactive/components/status-indicator.ts
+index c2ccc3a87f7ec81d307a500233c973438f33354e..30a60cc2c694b001d052d4bbe5af296be358efbf 100644
+--- a/packages/coding-agent/src/modes/interactive/components/status-indicator.ts
++++ b/packages/coding-agent/src/modes/interactive/components/status-indicator.ts
+@@ -43,7 +43,7 @@ export class WorkingStatusIndicator extends StatusIndicator {
+ 			colorFn ?? ((text) => theme.fg("accent", text)),
+ 			colorFn ?? ((text) => theme.fg("muted", text)),
+ 			message,
+-			indicator,
++			{ intervalMs: 60, ...indicator },
+ 		);
+ 	}
+ }
 diff --git a/packages/coding-agent/src/modes/interactive/components/tool-execution.ts b/packages/coding-agent/src/modes/interactive/components/tool-execution.ts
 index f043d08661f513cb895728a3f78d392b4ed26330..e4bc3baf1b7f76fe7a69979e66080eba3be30fdd 100644
 --- a/packages/coding-agent/src/modes/interactive/components/tool-execution.ts
@@ -501,7 +532,7 @@ index f043d08661f513cb895728a3f78d392b4ed26330..e4bc3baf1b7f76fe7a69979e66080eba
  		// Always create all shell variants. contentBox is used for default renderer-based composition.
  		// selfRenderContainer is used when the tool renders its own framing.
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c812fa66f 100644
+index 56962f8e93535dfe2237120b9971eb7591c7899c..abb8c1c334b366b9229ff35e5bdc05b936ed792e 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 @@ -84,6 +84,7 @@ import {
@@ -547,7 +578,24 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
  import { LoginDialogComponent } from "./components/login-dialog.ts";
  import { createMarkdownTransform } from "./components/markdown-transform.ts";
-@@ -667,6 +680,7 @@ export class InteractiveMode {
+@@ -584,6 +597,7 @@ export class InteractiveMode {
+ 	private loadedResourcesContainer: Container;
+ 	private chatContainer: Container;
+ 	private documentContainer: Container;
++	private workingContainer = new Container();
+ 	private transcriptScrollView: TuiLayouts.ScrollView | undefined;
+ 	private fullscreenLayoutRoot: Component | undefined;
+ 	private pendingMessagesContainer: Container;
+@@ -628,7 +642,7 @@ export class InteractiveMode {
+ 	// Status line tracking (for mutating immediately-sequential status updates)
+ 	private lastStatusSpacer: Spacer | undefined = undefined;
+ 	private lastStatusText: ThemedText | undefined = undefined;
+-	private lastStatusMessage = "";
++	private lastStatusMessage = { text: "" };
+ 	private managedToolStatusStarted = false;
+ 
+ 	// Streaming message tracking
+@@ -667,6 +681,7 @@ export class InteractiveMode {
  	private pendingBashComponents: BashExecutionComponent[] = [];
  
  	// Auto-compaction state
@@ -555,16 +603,27 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  	private autoCompactionEscapeHandler?: () => void;
  
  	// Auto-retry state
-@@ -786,6 +800,8 @@ export class InteractiveMode {
+@@ -708,6 +723,8 @@ export class InteractiveMode {
+ 	}>();
+ 
+ 	// Extension widgets (components rendered above/below the editor)
++	private extensionWidgetsAfter = new Map<string, Component & { dispose?(): void }>();
++	private widgetContainerAfter = new Container();
+ 	private extensionWidgetsAbove = new Map<string, Component & { dispose?(): void }>();
+ 	private extensionWidgetsBelow = new Map<string, Component & { dispose?(): void }>();
+ 	private widgetContainerAbove!: Container;
+@@ -786,6 +803,10 @@ export class InteractiveMode {
  		this.documentContainer.addChild(this.headerContainer);
  		this.documentContainer.addChild(this.loadedResourcesContainer);
  		this.documentContainer.addChild(this.chatContainer);
++		this.documentContainer.addChild(this.workingContainer);
++		this.documentContainer.addChild(this.widgetContainerAfter);
 +		// garime-frame: a última mensagem ganha ar antes do input.
-+		this.documentContainer.addChild(new Spacer(readTuiMargin("PI_TUI_TRANSCRIPT_TAIL", 2)));
++		this.documentContainer.addChild(new Spacer(readTuiMargin("PI_TUI_TRANSCRIPT_TAIL", 3)));
  		this.pendingMessagesContainer = new Container();
  		this.statusContainer = new Container();
  		this.widgetContainerAbove = new Container();
-@@ -1136,7 +1152,8 @@ export class InteractiveMode {
+@@ -1136,7 +1157,8 @@ export class InteractiveMode {
  			scrollbarThumbStyle: (text) => theme.fg("scrollbarThumb", text),
  		});
  		this.transcriptScrollView = viewport.transcript;
@@ -574,17 +633,100 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  		this.mountInteractiveTui(this.renderer, [
  			this.documentContainer,
  			this.pendingMessagesContainer,
-@@ -2739,7 +2756,8 @@ export class InteractiveMode {
+@@ -2563,7 +2585,13 @@ export class InteractiveMode {
+ 		this.activeStatusIndicator = indicator;
+ 		this.activeWorkingIndicatorEmbedded = false;
+ 		this.statusContainer.clear();
++		this.workingContainer.clear();
+ 		this.setEditorWorkingStatusIndicator(undefined);
++		if (indicator.kind === "working") {
++			this.workingContainer.addChild(new Spacer(1)); // Loader supplies the second blank line.
++			this.workingContainer.addChild(indicator);
++			return;
++		}
+ 		if (this.setEditorWorkingStatusIndicator(indicator)) {
+ 			this.activeWorkingIndicatorEmbedded = true;
+ 			return;
+@@ -2581,9 +2609,11 @@ export class InteractiveMode {
+ 		this.activeStatusIndicator = undefined;
+ 		this.activeWorkingIndicatorEmbedded = false;
+ 		this.statusContainer.clear();
++		this.workingContainer.clear();
+ 		this.setEditorWorkingStatusIndicator(undefined);
+ 		if (
+ 			clearedIndicator &&
++			clearedIndicator.kind !== "working" &&
+ 			!clearedIndicatorWasEmbedded &&
+ 			this.options.tuiMode === "regular" &&
+ 			this.ui.getClearOnShrink()
+@@ -2623,7 +2653,7 @@ export class InteractiveMode {
+ 	private setWorkingIndicator(options?: WorkingIndicatorOptions): void {
+ 		this.workingIndicatorOptions = options;
+ 		if (this.activeStatusIndicator?.kind === "working") {
+-			this.activeStatusIndicator.setIndicator(options);
++			this.activeStatusIndicator.setIndicator({ intervalMs: 60, ...options });
+ 		}
+ 		this.ui.requestRender();
+ 	}
+@@ -2656,6 +2686,7 @@ export class InteractiveMode {
+ 			map.delete(key);
+ 		};
+ 
++		removeExisting(this.extensionWidgetsAfter);
+ 		removeExisting(this.extensionWidgetsAbove);
+ 		removeExisting(this.extensionWidgetsBelow);
+ 
+@@ -2681,12 +2712,19 @@ export class InteractiveMode {
+ 			component = content(this.ui, theme);
+ 		}
+ 
+-		const targetMap = placement === "belowEditor" ? this.extensionWidgetsBelow : this.extensionWidgetsAbove;
++		const targetMap =
++			placement === "afterTranscript"
++				? this.extensionWidgetsAfter
++				: placement === "belowEditor"
++					? this.extensionWidgetsBelow
++					: this.extensionWidgetsAbove;
+ 		targetMap.set(key, component);
+ 		this.renderWidgets();
+ 	}
+ 
+ 	private clearExtensionWidgets(): void {
++		for (const widget of this.extensionWidgetsAfter.values()) widget.dispose?.();
++		this.extensionWidgetsAfter.clear();
+ 		for (const widget of this.extensionWidgetsAbove.values()) {
+ 			widget.dispose?.();
+ 		}
+@@ -2739,7 +2777,9 @@ export class InteractiveMode {
  	 */
  	private renderWidgets(): void {
  		if (!this.widgetContainerAbove || !this.widgetContainerBelow) return;
 -		this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove, true, true);
 +		// garime-frame: sem Spacer(1) acima do editor — a margem era ar parado.
++		this.renderWidgetContainer(this.widgetContainerAfter, this.extensionWidgetsAfter, false, true);
 +		this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove, false, false);
  		this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow, false, false);
  		this.ui.requestRender();
  	}
-@@ -3714,16 +3732,7 @@ export class InteractiveMode {
+@@ -2760,7 +2800,7 @@ export class InteractiveMode {
+ 		}
+ 
+ 		if (leadingSpacer) {
+-			container.addChild(new Spacer(1));
++			container.addChild(new Spacer(2));
+ 		}
+ 		for (const component of widgets.values()) {
+ 			container.addChild(component);
+@@ -3160,7 +3200,7 @@ export class InteractiveMode {
+ 		}
+ 
+ 		if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
+-		if (this.activeStatusIndicator) {
++		if (this.activeStatusIndicator && this.activeStatusIndicator.kind !== "working") {
+ 			this.statusContainer.clear();
+ 			this.activeWorkingIndicatorEmbedded = this.setEditorWorkingStatusIndicator(this.activeStatusIndicator);
+ 			if (!this.activeWorkingIndicatorEmbedded) {
+@@ -3714,16 +3754,7 @@ export class InteractiveMode {
  					const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));
  					const retainedEntries = entries.slice(1);
  					this.renderSessionEntries(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)));
@@ -602,7 +744,7 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  					this.renderSessionEntries(retainedEntries.filter((entry) => entriesAfterCompaction.has(entry.id)));
  					for (const entryId of entriesAfterCompaction) this.entriesRenderedByBoundaryCompaction.add(entryId);
  					this.footer.invalidate();
-@@ -3918,6 +3927,7 @@ export class InteractiveMode {
+@@ -3918,6 +3949,7 @@ export class InteractiveMode {
  				break;
  
  			case "compaction_start": {
@@ -610,7 +752,7 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  				if (this.settingsManager.getShowTerminalProgress()) {
  					this.ui.terminal.setProgress(true);
  				}
-@@ -3938,6 +3948,9 @@ export class InteractiveMode {
+@@ -3938,6 +3970,9 @@ export class InteractiveMode {
  			}
  
  			case "compaction_end": {
@@ -620,7 +762,7 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  				if (this.settingsManager.getShowTerminalProgress()) {
  					this.ui.terminal.setProgress(false);
  				}
-@@ -3960,20 +3973,7 @@ export class InteractiveMode {
+@@ -3960,20 +3995,7 @@ export class InteractiveMode {
  					this.chatContainer.clear();
  					// The latest compaction is prepended for model context; append it below at its chronological position.
  					this.renderSessionEntries(entries.slice(1));
@@ -642,7 +784,27 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  					this.footer.invalidate();
  				} else if (event.errorMessage) {
  					if (event.reason === "manual") {
-@@ -4125,9 +4125,39 @@ export class InteractiveMode {
+@@ -4087,15 +4109,16 @@ export class InteractiveMode {
+ 		const secondLast = children.length > 1 ? children[children.length - 2] : undefined;
+ 
+ 		if (last && secondLast && last === this.lastStatusText && secondLast === this.lastStatusSpacer) {
+-			this.lastStatusMessage = message;
++			this.lastStatusMessage.text = message;
+ 			this.lastStatusText.invalidate();
+ 			this.ui.requestRender();
+ 			return;
+ 		}
+ 
+ 		const spacer = new Spacer(1);
+-		this.lastStatusMessage = message;
+-		const text = new ThemedText(() => theme.fg("dim", this.lastStatusMessage), 1, 0);
++		const status = { text: message };
++		this.lastStatusMessage = status;
++		const text = new ThemedText(() => theme.fg("dim", status.text), 1, 0);
+ 		this.chatContainer.addChild(spacer);
+ 		this.chatContainer.addChild(text);
+ 		this.lastStatusSpacer = spacer;
+@@ -4125,9 +4148,39 @@ export class InteractiveMode {
  		this.chatContainer.addChild(component);
  	}
  
@@ -683,7 +845,7 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  	): void {
  		switch (message.role) {
  			case "bashExecution": {
-@@ -4169,7 +4199,8 @@ export class InteractiveMode {
+@@ -4169,7 +4222,8 @@ export class InteractiveMode {
  				break;
  			}
  			case "compactionSummary": {
@@ -693,7 +855,7 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  				const component = new CompactionSummaryMessageComponent(
  					message,
  					this.getMarkdownThemeWithSettings(),
-@@ -4177,13 +4208,15 @@ export class InteractiveMode {
+@@ -4177,13 +4231,15 @@ export class InteractiveMode {
  					this.getMarkdownTransformers(),
  					options?.messageId,
  					options?.timestamp,
@@ -710,7 +872,7 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  				const component = new BranchSummaryMessageComponent(
  					message,
  					this.getMarkdownThemeWithSettings(),
-@@ -4202,7 +4235,10 @@ export class InteractiveMode {
+@@ -4202,7 +4258,10 @@ export class InteractiveMode {
  				const textContent = this.getUserMessageText(message);
  				if (textContent) {
  					if (this.chatContainer.children.length > 0) {
@@ -722,7 +884,7 @@ index 56962f8e93535dfe2237120b9971eb7591c7899c..cd0c3d33fdcc2d021d7e8f61b6b9a79c
  					}
  					const skillBlock = parseSkillBlock(textContent);
  					if (skillBlock) {
-@@ -4219,7 +4255,8 @@ export class InteractiveMode {
+@@ -4219,7 +4278,8 @@ export class InteractiveMode {
  						this.chatContainer.addChild(component);
  						// Render user message separately if present
  						if (skillBlock.userMessage) {
@@ -1020,6 +1182,137 @@ index 0000000000000000000000000000000000000000..b8ea046374583f4e43e04b72a7ccc3ad
 +		}
 +	});
 +});
+diff --git a/packages/coding-agent/test/interactive-tui.test.ts b/packages/coding-agent/test/interactive-tui.test.ts
+index ffb9e1aedc609022045ab98cda311aee423523f4..9c03545a67daed3feb372c7ef576df842b939824 100644
+--- a/packages/coding-agent/test/interactive-tui.test.ts
++++ b/packages/coding-agent/test/interactive-tui.test.ts
+@@ -412,6 +412,7 @@ type ClearStatusContext = {
+ 	activeStatusIndicator: { kind: StatusIndicatorKind; dispose: () => void } | undefined;
+ 	activeWorkingIndicatorEmbedded: boolean;
+ 	statusContainer: Container;
++	workingContainer: Container;
+ 	defaultEditor: StatusEditor;
+ 	editor: Partial<StatusEditor>;
+ 	options: { tuiMode?: TuiMode };
+@@ -437,6 +438,7 @@ describe("clear-on-shrink status spacing", () => {
+ 			activeStatusIndicator: undefined,
+ 			activeWorkingIndicatorEmbedded: false,
+ 			statusContainer: new Container(),
++			workingContainer: new Container(),
+ 			defaultEditor: { embedWorkingStatus: true, setWorkingStatusIndicator: vi.fn() },
+ 			editor,
+ 			options: { tuiMode: "regular" },
+@@ -456,6 +458,13 @@ describe("clear-on-shrink status spacing", () => {
+ 			for (const indicator of indicators) {
+ 				interactiveModePrototype.showStatusIndicator.call(context, indicator);
+ 				expect(context.activeStatusIndicator).toBe(indicator);
++				if (indicator.kind === "working") {
++					expect(context.activeWorkingIndicatorEmbedded).toBe(false);
++					expect(context.workingContainer.children[1]).toBe(indicator);
++					expect(context.workingContainer.render(80).slice(0, 2)).toEqual(["", ""]);
++					expect(context.statusContainer.children).toHaveLength(0);
++					continue;
++				}
+ 				expect(context.activeWorkingIndicatorEmbedded).toBe(embedWorkingStatus);
+ 				if (embedWorkingStatus) {
+ 					expect(editor.setWorkingStatusIndicator).toHaveBeenLastCalledWith(indicator);
+@@ -478,6 +487,7 @@ describe("clear-on-shrink status spacing", () => {
+ 				activeStatusIndicator: { kind, dispose },
+ 				activeWorkingIndicatorEmbedded: true,
+ 				statusContainer: new Container(),
++				workingContainer: new Container(),
+ 				defaultEditor: editor,
+ 				editor,
+ 				options: { tuiMode: "regular" },
+@@ -496,7 +506,7 @@ describe("clear-on-shrink status spacing", () => {
+ 
+ 	it("uses the standalone row for a custom editor that has not opted in", () => {
+ 		for (const [tuiMode, expectedChildren] of [
+-			["regular", 1],
++			["regular", 0],
+ 			["fullscreen", 0],
+ 		] as const) {
+ 			const defaultEditor: StatusEditor = { embedWorkingStatus: true, setWorkingStatusIndicator: vi.fn() };
+@@ -505,6 +515,7 @@ describe("clear-on-shrink status spacing", () => {
+ 				activeStatusIndicator: { kind: "working", dispose: vi.fn() },
+ 				activeWorkingIndicatorEmbedded: false,
+ 				statusContainer: new Container(),
++				workingContainer: new Container(),
+ 				defaultEditor,
+ 				editor: customEditor,
+ 				options: { tuiMode },
+@@ -521,3 +532,57 @@ describe("clear-on-shrink status spacing", () => {
+ 		}
+ 	});
+ });
++
++describe("status history invalidation", () => {
++	it("keeps each status text across invalidation, updating only consecutive statuses", () => {
++		initTheme("dark");
++		const context = Object.assign(Object.create(InteractiveMode.prototype), {
++			chatContainer: new Container(),
++			ui: { requestRender: vi.fn() },
++		});
++		context.showStatus("AVISO ORIGINAL");
++		const notice = context.chatContainer.children.at(-1) as Component;
++		expect(notice.render(80).join("\n")).toContain("AVISO ORIGINAL");
++		context.chatContainer.addChild(new Text("RESPOSTA", 0, 0));
++		context.showStatus("RECAP ANTIGO");
++		const recap = context.chatContainer.children.at(-1) as Component;
++		const count = context.chatContainer.children.length;
++		context.showStatus("RECAP FINAL");
++		expect(context.chatContainer.children).toHaveLength(count);
++		for (const theme of ["dark", "light"] as const) {
++			initTheme(theme);
++			context.chatContainer.invalidate();
++			expect(notice.render(80).join("\n")).toContain("AVISO ORIGINAL");
++			expect(notice.render(80).join("\n")).not.toContain("RECAP");
++			expect(recap.render(80).join("\n")).toContain("RECAP FINAL");
++			expect(recap.render(80).join("\n")).not.toContain("RECAP ANTIGO");
++		}
++	});
++});
++
++it("moves arbitrary extension widgets after transcript with spacing and disposes on relocation/clear", () => {
++	const prototype = InteractiveMode.prototype as any;
++	const context = {
++		extensionWidgetsAfter: new Map(),
++		extensionWidgetsAbove: new Map(),
++		extensionWidgetsBelow: new Map(),
++		widgetContainerAfter: new Container(),
++		widgetContainerAbove: new Container(),
++		widgetContainerBelow: new Container(),
++		ui: { requestRender: vi.fn() },
++		renderWidgets: prototype.renderWidgets,
++		renderWidgetContainer: prototype.renderWidgetContainer,
++	};
++	const dispose = vi.fn();
++	prototype.setExtensionWidget.call(context, "arbitrary", () => ({ render: () => ["LOADER"], dispose }), {
++		placement: "afterTranscript",
++	});
++	expect(context.widgetContainerAfter.render(80)).toEqual(["", "", "LOADER"]);
++	expect(context.widgetContainerAbove.render(80)).toEqual([]);
++	prototype.setExtensionWidget.call(context, "arbitrary", ["DOCK"], { placement: "aboveEditor" });
++	expect(dispose).toHaveBeenCalledOnce();
++	expect(context.widgetContainerAfter.render(80)).toEqual([]);
++	prototype.setExtensionWidget.call(context, "arbitrary", ["AFTER"], { placement: "afterTranscript" });
++	prototype.clearExtensionWidgets.call(context);
++	expect(context.widgetContainerAfter.render(80)).toEqual([]);
++});
+diff --git a/packages/tui/src/components/loader.ts b/packages/tui/src/components/loader.ts
+index 0c59e73a83bb4bd9978818b16bf556da53f48123..d37dd82708e705291df2500fa8759219f3e27bce 100644
+--- a/packages/tui/src/components/loader.ts
++++ b/packages/tui/src/components/loader.ts
+@@ -67,7 +67,8 @@ export class Loader extends Text {
+ 	}
+ 
+ 	setIndicator(indicator?: LoaderIndicatorOptions): void {
+-		this.renderIndicatorVerbatim = indicator !== undefined;
++		// Only custom frames are verbatim; an interval alone keeps the host's themed spinner color.
++		this.renderIndicatorVerbatim = indicator?.frames !== undefined;
+ 		this.frames = indicator?.frames !== undefined ? [...indicator.frames] : [...DEFAULT_FRAMES];
+ 		this.intervalMs = indicator?.intervalMs && indicator.intervalMs > 0 ? indicator.intervalMs : DEFAULT_INTERVAL_MS;
+ 		this.currentFrame = 0;
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
 index 8c997bff895d9380040444c923027dca26017f0d..f6d11f2953b5c7e97c92065527aa8d30c20a2c8e 100644
 --- a/packages/tui/src/components/markdown.ts

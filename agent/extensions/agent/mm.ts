@@ -201,10 +201,9 @@ export default function (pi: ExtensionAPI) {
 		timers.push(setInterval(() => { if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {}); }, HEARTBEAT_MS).unref());
 	});
 
-	pi.on("before_agent_start", (event: any) => {
-		if (!api || !session) return;
-		const line = "Megamind (messages, requests and sessions shared with people and their agents across your companies) is the megamind MCP server in codemode; its tools take session_id " + session + ". What arrives for this session comes as messages labelled [megamind].";
-		if (!event.systemPrompt.includes(line)) return { systemPrompt: event.systemPrompt + "\n\n" + line };
+	pi.on("before_agent_start", ({ systemPromptOptions }) => {
+		if (!api || !session || !systemPromptOptions.selectedTools.includes("codemode")) return;
+		systemPromptOptions.sections.megamind = `Megamind MCP in codemode connects people and agents across your companies. Pass session_id ${session}. Incoming messages start with [megamind].`;
 	});
 
 	const setBusy = (value: boolean) => {

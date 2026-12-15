@@ -5,7 +5,6 @@ import { pathToFileURL } from 'node:url';
 import { artifactPin, installSettingsPin, installSkillTwinFilter } from './artifact-pin.mjs';
 import { runtimeEnabled } from './client.mjs';
 import { CALL_KIND } from './cache-policy.mjs';
-import { installSkillPolicy, restoreSkillPolicyEnvironment } from './skill-policy.mjs';
 
 const installed = Symbol.for('agent.runtime.v2');
 export function installAgentRuntime(ModelRuntime) {
@@ -42,9 +41,9 @@ export function installAgentRuntime(ModelRuntime) {
 if (runtimeEnabled()) {
   const root = process.env.AGENT_PI_ROOT || process.env.AGENT_JUICE_PI_ROOT;
   if (!root || !isAbsolute(root)) throw new Error('Agent: AGENT_PI_ROOT must identify the target installation');
+  // Older Pi builds draw a second recap when loaded with the new TUI extension.
+  if (existsSync(join(root, 'dist/modes/interactive/run-feedback.js'))) process.env.PI_TUI_FEEDBACK = '0';
   const { ModelRuntime } = await import(pathToFileURL(join(root, 'dist/core/model-runtime.js')).href);
-  const { formatSkillsForPrompt } = await import(pathToFileURL(join(root, 'dist/core/skills.js')).href);
-  installSkillPolicy(formatSkillsForPrompt);
   if (typeof ModelRuntime !== 'function') throw new Error('Agent: ModelRuntime export missing');
   installAgentRuntime(ModelRuntime);
   // Later settings reads (/new, /resume, /reload, children) stay on this artifact after a deploy.
@@ -56,6 +55,4 @@ if (runtimeEnabled()) {
     const loaderModule = join(root, 'dist/core/resource-loader.js');
     if (existsSync(loaderModule)) installSkillTwinFilter((await import(pathToFileURL(loaderModule).href)).DefaultResourceLoader, pin);
   }
-} else {
-  restoreSkillPolicyEnvironment(process.env);
 }

@@ -10,7 +10,7 @@
 import './lib/hermetic-test-env.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFakeAnthropic } from './lib/fake-anthropic.mjs';
@@ -53,11 +53,6 @@ function terminal(sock) {
 }
 const { tmux, screen, screenAnsi, waitScreen, waitGone } = terminal(session);
 
-// Skills do repo que SÓ o Gabriel invoca (`disable-model-invocation: true`): ficam fora do system
-// e o único caminho até elas é o comando `/skill:<nome>` do editor do Pi (enableSkillCommands).
-const SKILLS_DIR = join(repo, 'agent/skills');
-const USER_ONLY_SKILLS = ['design', 'dev'].flatMap(category => readdirSync(join(SKILLS_DIR, category), { withFileTypes: true })
-  .filter(e => e.isDirectory()).map(e => e.name));
 const fake = await startFakeAnthropic([
   { text: 'resposta falsa', usage: { input: 100, cacheRead: 900, output: 3 } },
 ]);
@@ -140,7 +135,7 @@ async function runHotSwitch(host) {
   const hotParent = mkdtempSync(join(tmpdir(), `agent-tui-hot-${host}-`));
   const sock = `agenthot${process.pid}${host}`;
   const term = terminal(sock);
-  const hotFake = await startFakeAnthropic([{ text: 'ok' }]);
+  const hotFake = await startFakeAnthropic([{ text: '**Corrigi o cache.** Mas falta publicar.\n\nQuer que eu continue?' }]);
   try {
     const seed = join(hotParent, 'seed'); mkdirSync(seed);
     const prep = spawnSync(process.execPath, [join(repo, 'scripts/prepare-agent-test.mjs'), '--temp-parent', hotParent, '--host', host, '--agent-dir', seed, '--pi-root', fixturePiRoot], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
@@ -206,7 +201,6 @@ async function runHotSwitch(host) {
 
     // ---- seletor Agent real: não basta provar o autocomplete nativo ------
     assert.equal(hotFake.messages().length, 0, `${host}: provedor consultado antes do seletor`);
-    assert.ok(USER_ONLY_SKILLS.includes('microcopy'), 'skill manual de referência existe');
     const sessionId = () => readFileSync(observeFile + '.session', 'utf8');
     const sessionDeadline = Date.now() + 20_000;
     while (!existsSync(observeFile + '.session')) {
@@ -216,10 +210,11 @@ async function runHotSwitch(host) {
     const originalSession = sessionId();
     assert.ok(originalSession, `${host}: sessão capturada pelo observador`);
     term.keys('-l', '/skill');
-    let picker = await term.waitScreen(/skills · design/, `${host}: /skill sem dois-pontos abre seletor próprio abaixo do input`, 5_000);
-    assert.match(picker, /^\s*▸ a11y\s+ \s+\S/m, `${host}: seleção e descrição; design sob demanda`);
-    assert.match(picker, /^\s+award-site\s+ \s+\S/m, `${host}: design não é automática`);
-    assert.doesNotMatch(picker, /^\s*(?:▸ )?(?:review|pr|skills)\s+◆/m, `${host}: manuais sem marca`);
+    // tmux can capture a partial repaint: wait for the last picker line, not just the title.
+    let picker = await term.waitScreen(/skills · design[\s\S]*esc fechar/, `${host}: /skill sem dois-pontos abre seletor próprio abaixo do input`, 5_000);
+    assert.match(picker, /^ *▸ creative-ui +[^◆\s]/m, `${host}: seleção e descrição; design sob demanda`);
+    assert.match(picker, /^ +impeccable +[^◆\s]/m, `${host}: design não é automática`);
+    assert.doesNotMatch(picker, /^\s*(?:▸ )?(?:humanizer|teach|repeat)\s+◆/m, `${host}: manuais sem marca`);
     assert.ok(picker.split('\n').findIndex(l => /─{10}/.test(l)) < picker.split('\n').findIndex(l => l.includes('skills · design')), 'seletor fica abaixo do editor nativo');
     assert.doesNotMatch(picker, /→ skill:/, 'autocomplete nativo não divide tela com o seletor');
     term.keys('Escape');
@@ -230,32 +225,27 @@ async function runHotSwitch(host) {
     term.keys('-l', '/skill');
     await term.waitScreen(/skills · design/, `${host}: /skill reabre o seletor`);
     term.keys('Down');
-    await term.waitScreen(/^\s*▸ award-site\s+ /m, `${host}: seta escolhe award-site`);
+    await term.waitScreen(/^\s*▸ impeccable\s+ /m, `${host}: seta escolhe impeccable`);
     term.keys('Tab');
-    picker = await term.waitScreen(/skills · dev/, `${host}: Tab em /skill visita dev`, 5_000);
-    assert.match(picker, /^\s*▸ debug\s+ /m, `${host}: debug sob demanda`);
+    await term.waitScreen(/skills · system\n +▸ computer-use +◆/, `${host}: Tab visita system; computer-use automática`);
     assert.equal(sessionId(), originalSession, 'Tab não troca sessão');
     term.keys('Down');
-    picker = await term.waitScreen(/^\s*▸ pr\s+\S/m, `${host}: dev inclui pr`);
-    assert.doesNotMatch(picker, /^\s*▸ pr\s+◆/m, 'pr sob demanda');
-    term.keys('Tab');
-    picker = await term.waitScreen(/skills · system/, `${host}: Tab visita system`);
-    assert.match(picker, /^\s*▸ computer-use\s+◆/m, 'computer-use é automática em qualquer modo');
+    await term.waitScreen(/^\s*▸ plan\s+◆/m, `${host}: plan automática`);
     term.keys('Tab');
     await term.waitScreen(/skills · design/, `${host}: Tab volta a design`);
-    term.keys('-l', ':mic');
-    picker = await term.waitScreen(/^\s*▸ microcopy\s+\S/m, `${host}: filtro encontra skill manual`);
-    assert.doesNotMatch(picker, /^\s*(?:▸ )?a11y\s+/m, 'filtro remove outra skill');
-    assert.doesNotMatch(picker, /^\s*▸ microcopy\s+◆/m, 'microcopy continua manual');
+    term.keys('-l', ':impec');
+    picker = await term.waitScreen(/^\s*▸ impeccable\s+\S/m, `${host}: filtro encontra skill manual`);
+    assert.doesNotMatch(picker, /^\s*(?:▸ )?creative-ui\s+/m, 'filtro remove outra skill');
+    assert.doesNotMatch(picker, /^\s*▸ impeccable\s+◆/m, 'impeccable continua manual');
     term.keys('Enter');
-    await term.waitScreen(/\/skill:microcopy\s/, `${host}: Enter insere o comando`);
+    await term.waitScreen(/\/skill:impeccable\s/, `${host}: Enter insere o comando`);
     await term.waitGone(/skills · design/, `${host}: Enter fecha sem enviar`);
     term.keys('C-u');
     await term.waitGone(/\/skill:/, `${host}: limpa comando sem enviar`);
     term.keys('-l', '/skill:');
     await term.waitScreen(/skills · design/, `${host}: /skill: continua abrindo sem filtro`);
     term.keys('Enter');
-    await term.waitScreen(/\/skill:a11y\s/, `${host}: Enter em /skill: insere comando`);
+    await term.waitScreen(/\/skill:creative-ui\s/, `${host}: Enter em /skill: insere comando`);
     await term.waitGone(/skills · design/, `${host}: /skill: fecha após inserir`);
     term.keys('C-u');
     await term.waitGone(/\/skill:/, `${host}: limpa /skill: sem enviar`);
@@ -293,6 +283,11 @@ async function runHotSwitch(host) {
     phases.push({ label: 'turno2', obs: await turn('mais um', 'turno2') });
     phases.push({ label: 'turno3', obs: await turn('continue', 'turno3') });
     phases.push({ label: 'turno4', obs: await turn('sozinho de novo', 'turno4') });
+
+    const settled = await term.waitScreen(/∴ resumo: Corrigi o cache\. Mas falta publicar\./, `${host}: resumo mantém a ressalva, não a despedida`);
+    assert.equal(settled.match(/∴ resumo:/g)?.length, 1, 'só o resumo mais recente');
+    assert.match(settled, /^( +)⧗ Trabalhou por .* · concluído \d\d:\d\d\n\n\n\1∴ resumo: /m, 'mesmo recuo e duas linhas em branco antes do resumo');
+    assert.doesNotMatch(JSON.stringify(hotFake.messages()), /∴ resumo:|⧗ Trabalhou por/, 'o resumo não entra no contexto');
 
     // MESMO PROCESSO: um único PID e um contador que nunca reinicia (relançar zeraria os dois).
     const all = observed();

@@ -3,13 +3,13 @@
 	"name": "agent",
 	"officialRepository": "https://github.com/earendil-works/pi.git",
 	"officialPackage": "@earendil-works/pi-coding-agent",
-	"overlayBase": "1a6ac0bd5f435e21e35f1f9314ac24765664820d",
-	"overlayRef": "v1.9.0",
+	"overlayBase": "23b38e60d3506a7fefc2b31db65e680f4d7a8350",
+	"overlayRef": "v1.10.0",
 	"patches": [
 		{
 			"name": "pi-black",
 			"path": "overlay/pi-black.patch",
-			"sha256": "0b29f1984eb68fdf5e8e4cf953f580c3792c19391a075747edadc46a466c8695",
+			"sha256": "74eff44939c969d0ea537352571fc8ff8c2c3cb1f0ec29cdf20d85a7098fbbc5",
 			"tests": [
 				"packages/ai/test/anthropic-claude-code.test.ts",
 				"packages/ai/test/anthropic-auth-token.test.ts",
@@ -20,7 +20,7 @@
 		{
 			"name": "garime-frame",
 			"path": "overlay/garime-frame.patch",
-			"sha256": "685fe2e6b239ab51bc58852af3010b159968ceef084791a88b4298de6d42fa33",
+			"sha256": "09475994b63da05276e36759f59bce2f2f93deb6869e6f9ac8f2b06ea4cdf033",
 			"tests": [
 				"packages/coding-agent/test/garime-frame.test.ts",
 				"packages/coding-agent/test/interactive-tui.test.ts"
@@ -37,20 +37,10 @@
 			]
 		},
 		{
-			"name": "transcript-feedback",
-			"path": "overlay/transcript-feedback.patch",
-			"sha256": "b41253c52c460f50d3c530c959aaba5028c8c3fc945ecd317d61ed65490f5386",
-			"description": "Transcript rendering, masking and local recap only. No auxiliary inference for recaps or notices.",
-			"tests": [
-				"packages/coding-agent/test/run-feedback.test.ts",
-				"packages/coding-agent/test/interactive-tui.test.ts"
-			]
-		},
-		{
 			"name": "stream-markdown",
 			"path": "overlay/stream-markdown.patch",
 			"description": "Agrupamento de message_update por quadro no host clássico e PI_TUI_HZ (30..240, default 60), com teto adaptativo. Cache de Markdown e reuso de componentes são upstream Pi 1.5.0.",
-			"sha256": "c8b7fbde7a23c6214aee1f6bb0f4263be13264274986462be49b851318043f07",
+			"sha256": "bd3a008977512771d069f8ca2fe70b22a246c18d85c1c1ee4df3f2d0971008fc",
 			"tests": [
 				"packages/coding-agent/test/stream-markdown.test.ts",
 				"packages/coding-agent/test/garime-frame.test.ts",
@@ -58,20 +48,10 @@
 			]
 		},
 		{
-			"name": "agent-skill-curation",
-			"path": "overlay/agent-skill-curation.patch",
-			"description": "PI_AUTOMATIC_SKILLS opt-in: curadoria do anúncio no formatter compartilhado; catálogo e arquivos intactos.",
-			"sha256": "c050dbf18c6f71cb6e0a1268e5ae5bf1241f2a1f27686a5cfe7edfe51d68d186",
-			"tests": [
-				"packages/coding-agent/test/skill-curation.test.ts",
-				"packages/coding-agent/test/skills.test.ts"
-			]
-		},
-		{
 			"name": "codemode-typed-results",
 			"path": "overlay/codemode-typed-results.patch",
 			"description": "Structured read/grep/find results in scripts; direct display text unchanged.",
-			"sha256": "689bb3aaffe8646ee5fe6d303bab12d9bddfb0684b0999146a9b4702bee232e0",
+			"sha256": "8e3256e25fa6215c7c924f5240a2a736e8f6887dcbed1643c210d9098bd58c77",
 			"tests": [
 				"packages/coding-agent/test/codemode-typed-results.test.ts",
 				"packages/coding-agent/test/tools.test.ts",
@@ -82,7 +62,7 @@
 			"name": "codemode-background",
 			"path": "overlay/codemode-background.patch",
 			"description": "Background codemode runs after a five-minute wait, partial output, completion events and cancellation.",
-			"sha256": "19a8d9e5f30307867595e522859c7b9cdd4746ced9404cb38352e79f875315e1",
+			"sha256": "2b36d61f75b389b718aa494c993616bc40d24259b062fced130ee5bd6d4fe5c5",
 			"tests": [
 				"packages/coding-agent/test/codemode-background.test.ts",
 				"packages/coding-agent/test/codemode-worker-admission.test.ts",
@@ -102,7 +82,7 @@
 				"packages/coding-agent/test/suite/agent-session-prompt.test.ts",
 				"packages/coding-agent/test/suite/agent-session-mcp.test.ts"
 			],
-			"sha256": "24bc76f9e60bfa528679d8d9ddaa8ae3fde6ee56790d8adc516fc9691fd57ccf"
+			"sha256": "0b1eacb0985a15680314b664571d10353c45a62d626f9aef14a869f1b3be2e9c"
 		},
 		{
 			"name": "cc-hidden-tool-names",
@@ -138,18 +118,21 @@
 			"name": "chat-model-visibility",
 			"path": "overlay/chat-model-visibility.patch",
 			"description": "Oculta o provider openrouter no seletor /model e na busca exata do chat, sem alterar catálogo ou credenciais. Modelos Google e Gemini aparecem.",
-			"sha256": "05b6c89bfa9b146c6be337a4c4ae75aff48f5baeddcac5b60289d8dfe183ab84",
+			"sha256": "3345e76bc560912616b42f42c9f970c90939438480bf5a4751178b159d94547f",
 			"tests": [
 				"packages/coding-agent/test/model-selector.test.ts",
-				"packages/coding-agent/test/suite/regressions/7443-model-command-cached-match.test.ts"
+				"packages/coding-agent/test/suite/regressions/7443-model-command-cached-match.test.ts",
+				"packages/ai/test/supports-xhigh.test.ts",
+				"packages/ai/test/max-thinking.test.ts",
+				"packages/ai/test/cache-retention.test.ts"
 			]
 		}
 	],
 	"modelData": [
 		{
-			"officialVersion": "1.9.0",
-			"path": "overlay/model-data/1.9.0",
-			"manifestSha256": "7c21021793e9fa3d1c6a6519caa6689d7b877f22be7c046f0002e0f533f7715a"
+			"officialVersion": "1.10.0",
+			"path": "overlay/model-data/1.10.0",
+			"manifestSha256": "fd96a1e56cc6e7234257d8fa8c008c15974a2a5f5fec4ad3e2475e327e7b52e4"
 		}
 	],
 	"releaseOverlays": [
@@ -228,22 +211,16 @@
 				"marker": "PI_TUI_MARGIN_X"
 			},
 			{
+				"name": "garime-frame transcript widgets",
+				"patch": "garime-frame",
+				"path": "dist/bundle",
+				"marker": "afterTranscript"
+			},
+			{
 				"name": "pi-account-env session account selection",
 				"patch": "pi-account-env",
 				"path": "dist/bundle",
 				"marker": "PI_ACCOUNT_"
-			},
-			{
-				"name": "skill announcement curation",
-				"patch": "agent-skill-curation",
-				"path": "dist/bundle",
-				"marker": "PI_AUTOMATIC_SKILLS"
-			},
-			{
-				"name": "transcript feedback observer entry",
-				"patch": "transcript-feedback",
-				"path": "dist/bundle",
-				"marker": "arca.feedback.v2"
 			},
 			{
 				"name": "stream markdown frame rate",

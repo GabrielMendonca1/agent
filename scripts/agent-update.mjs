@@ -28,7 +28,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
-import { acquireStoreLock, assertCurrentUnchanged, readCurrentTarget } from "./lib/store-lock.mjs";
+import { acquireStoreLock, assertCurrentUnchanged, readCurrentTarget, replaceFile } from "./lib/store-lock.mjs";
 import {
 	LAYERS_FILE,
 	isOptionalPatch,
@@ -239,7 +239,6 @@ function parseArgs(argv) {
 	if (parsed.status || parsed.gc) {
 		reject(["--ref", "--with", "--without", "--hydrate", "--vendor-model-data", "--simulate-conflict", "--no-prune", "--force", "--adopt-launcher"]);
 	}
-	if (parsed.status && (args.includes("--dry-run") || args.includes("--keep"))) fail("--dry-run and --keep are only valid with --gc");
 	if (!parsed.gc && (args.includes("--dry-run") || args.includes("--keep"))) fail("--dry-run and --keep are only valid with --gc");
 	if (parsed.installArtifact !== undefined) reject(["--ref", "--with", "--without", "--hydrate", "--vendor-model-data", "--simulate-conflict", "--force", "--juice-home"]);
 	if (parsed.promote !== undefined) reject(["--ref", "--with", "--without", "--hydrate", "--vendor-model-data", "--simulate-conflict"]);
@@ -308,8 +307,13 @@ function atomicSymlink(target, linkPath) {
 	symlinkSync(target, temporary, type);
 	// No POSIX o rename troca o ponteiro atomicamente, inclusive por cima de um link existente; no
 	// Windows ele falha se o destino existir, então o antigo sai primeiro.
-	if (isWindows) removeLink(linkPath);
-	renameSync(temporary, linkPath);
+	try {
+		if (isWindows) removeLink(linkPath);
+		renameSync(temporary, linkPath);
+	} catch (error) {
+		removeLink(temporary);
+		throw error;
+	}
 }
 
 function linkTarget(path) {
@@ -337,14 +341,11 @@ function resolvedPath(path) {
 	}
 }
 
-async function rollback(store, options) {
-	const current = join(store, "current");
+async function rollback(options) {
+	const { store } = options;
 	const previous = join(store, "previous");
-	const currentTarget = linkTarget(current);
 	const previousTarget = linkTarget(previous);
 	if (!previousTarget) fail(`No previous release is available under ${previous}`);
-	// Conferido antes de trocar os ponteiros: um `active.json` inválido faria o rollback deixar
-	// `current` na release antiga com a metadata da nova.
 	assertActiveWritable(store);
 	const report = verifyRelease(previousTarget);
 	for (const warning of report.warnings) console.warn(`Rollback warning: ${warning}`);
@@ -355,44 +356,12 @@ async function rollback(store, options) {
 				`\nThe active release was not changed. Re-run with --force to roll back anyway.`,
 		);
 	}
-	// O par do rollback é preparado e validado antes dos ponteiros, igual à ativação: voltar o Pi sem
-	// um artefato Agent válido para a release antiga deixaria o opt-in apontando para o par errado.
-	const agent = await rollbackAgentPair(store, previousTarget, options);
-	atomicSymlink(previousTarget, current);
-	if (currentTarget) atomicSymlink(currentTarget, previous);
 	const metadata = releaseMetadata(previousTarget) ?? {};
-	let agentConfig;
-	try {
-		agentConfig = agent ? commitAgentPair(store, agent) : undefined;
-	} catch (error) {
-		// Os ponteiros já voltaram: desfazer o par aqui deixaria `current` na release antiga com o par
-		// novo (ou nenhum). Voltar os ponteiros é o que mantém par e runtime coerentes.
-		const agentRestore = restoreAgentPair(store, agent);
-		atomicSymlink(currentTarget ?? previousTarget, current);
-		if (previousTarget) atomicSymlink(previousTarget, previous);
-		error.message =
-			`${error.message}${agentRestore.note}\nRollback aborted while switching the Agent pair: current/previous were ` +
-			`restored to ${currentTarget ?? "none"}/${previousTarget} and active.json was left untouched.`;
-		if (agentRestore.unknown || error.agentResourcesUnknown) error.activationState = "unknown";
-		throw error;
-	}
-	// Rollback troca o par, não o bundle do launcher: o launcher instalado precisa entender
-	// a entrada e o ambiente declarados pelo artefato histórico (inclusive durable-host).
-	writeActive(store, previousTarget, metadata, launcherRecord(store), {
-		rolledBackAt: new Date().toISOString(),
-		rolledBackFrom: currentTarget ?? null,
-		agent: agentConfig ? agentActiveSummary(agentConfig) : undefined,
-		digestAlgorithm: metadata.treeDigest ? (metadata.digestAlgorithm ?? 1) : undefined,
-		degraded: report.problems.length > 0 ? true : undefined,
-		degradedReasons: report.problems.length > 0 ? report.problems : undefined,
-	});
+	const optional = optionalLayersFromRecord(metadata, overlayPatches());
+	await activateRelease(options, previousTarget, optional, { metadata, problems: report.problems });
 	if (report.problems.length > 0) {
 		console.warn(`Forced rollback to a degraded release; active.json records: ${report.problems.join("; ")}`);
 	}
-	// A seleção registrada tem de descrever a release que passou a valer: senão o próximo
-	// `pi overlay-update` sem flags reintroduziria (ou tiraria) uma camada que o rollback acabou de mudar.
-	const optional = optionalLayersFromRecord(metadata, overlayPatches());
-	writeStoreLayers(store, optional);
 	console.log(
 		`${productDisplayName}: rolled back Pi overlay to ${previousTarget} (camadas opcionais: ${optional.length > 0 ? optional.join(", ") : "nenhuma"}; registrado em ${join(store, LAYERS_FILE)})`,
 	);
@@ -527,11 +496,12 @@ function vendorModelData(sourceDir, officialVersion) {
 
 function verifyOverlayPatch(patch) {
 	if (!existsSync(patch.file)) fail(`Overlay patch "${patch.name}" is missing: ${patch.file}`);
-	const actual = sha256(patch.file);
+	const bytes = readFileSync(patch.file);
+	const actual = createHash("sha256").update(bytes).digest("hex");
 	if (actual !== patch.sha256) {
 		fail(`Overlay patch "${patch.name}" checksum mismatch: expected ${patch.sha256}, got ${actual}`);
 	}
-	const patchText = readFileSync(patch.file, "utf8").toLowerCase();
+	const patchText = bytes.toString("utf8").toLowerCase();
 	for (const marker of manifest.compatibility.forbiddenOverlayMarkers) {
 		if (patchText.includes(marker.toLowerCase())) {
 			fail(`Forbidden runtime marker in overlay patch "${patch.name}": ${marker}`);
@@ -563,28 +533,28 @@ function packWorkspace(sourceDir, workspace, destination) {
 	return packed[0];
 }
 
-function findInstalledPackages(root, packageName) {
-	const segments = packageName.split("/");
-	const matches = [];
-	const walk = (directory) => {
+// A release can contain nested copies. Share one walk only while the tree is unchanged.
+function installedPackages(root) {
+	const names = [manifest.officialPackage, ...(manifest.releaseOverlays ?? []).map(o => o.package)];
+	const packages = new Map(names.map(name => [name, []]));
+	function walk(directory) {
 		let entries;
-		try {
-			entries = readdirSync(directory, { withFileTypes: true });
-		} catch {
-			return;
-		}
+		try { entries = readdirSync(directory, { withFileTypes: true }); }
+		catch { return; }
 		for (const entry of entries) {
 			if (!entry.isDirectory()) continue;
 			const full = join(directory, entry.name);
 			if (entry.name === "node_modules") {
-				const candidate = join(full, ...segments);
-				if (existsSync(join(candidate, "package.json"))) matches.push(candidate);
+				for (const [name, copies] of packages) {
+					const candidate = join(full, name);
+					if (existsSync(join(candidate, "package.json"))) copies.push(candidate);
+				}
 			}
 			walk(full);
 		}
-	};
+	}
 	walk(root);
-	return matches;
+	return packages;
 }
 
 /**
@@ -602,7 +572,7 @@ function applyReleaseOverlays(sourceDir, installDir, stageRoot) {
 		const payload = join(extracted, "package");
 		if (!existsSync(join(payload, "package.json"))) fail(`Release overlay "${overlay.name}" produced no package`);
 
-		const targets = findInstalledPackages(installDir, overlay.package);
+		const targets = installedPackages(installDir).get(overlay.package);
 		if (targets.length === 0) {
 			fail(
 				`Release overlay "${overlay.name}" found no installed copy of ${overlay.package}. ` +
@@ -686,12 +656,12 @@ function releaseMetadata(releaseDir) {
  * e no reuso (`strict`) ele é exigido; no rollback/enable de uma release antiga a falta vira aviso,
  * para não bloquear a volta a uma release que já rodava sem ele.
  */
-function missingReleaseOverlayMarkers(releaseDir, { strict = true, warnings = [] } = {}) {
+function missingReleaseOverlayMarkers(packages, { strict, warnings }) {
 	const problems = [];
 	for (const overlay of manifest.releaseOverlays ?? []) {
 		const sink = strict || overlay.olderReleases !== "warn" ? problems : warnings;
 		const before = sink.length;
-		const targets = findInstalledPackages(releaseDir, overlay.package);
+		const targets = packages.get(overlay.package);
 		if (targets.length === 0) {
 			sink.push(`release overlay "${overlay.name}": no installed copy of ${overlay.package}`);
 			continue;
@@ -709,42 +679,44 @@ function missingReleaseOverlayMarkers(releaseDir, { strict = true, warnings = []
 	return problems;
 }
 
-function containsMarker(path, marker) {
-	if (!statSync(path).isDirectory()) return readFileSync(path, "utf8").includes(marker);
+function* markerFiles(path) {
+	if (!statSync(path).isDirectory()) {
+		yield path;
+		return;
+	}
 	const stack = [path];
-	while (stack.length > 0) {
+	while (stack.length) {
 		const directory = stack.pop();
 		for (const entry of readdirSync(directory, { withFileTypes: true })) {
 			const full = join(directory, entry.name);
 			if (entry.isDirectory()) stack.push(full);
-			else if (entry.isFile() && readFileSync(full, "utf8").includes(marker)) return true;
+			else if (entry.isFile()) yield full;
 		}
 	}
-	return false;
 }
 
-/**
- * Check the installed official package, not just the source overlay package. Each declared
- * marker names a file or directory in the installed layout and a literal string expected there.
- * Paths are supplied by the release manifest, so classic and historical release layouts can be
- * verified without selecting a host. Missing paths remain rollback-compatible.
- *
- * A marker that names a `patch` is only demanded when that patch is part of the release being
- * checked: a base-only install does not carry the optional layer's code and is not degraded for it.
- */
-function missingBundleMarkers(releaseDir, patchNames) {
+// Many patches share dist/bundle. Read each file once, without retaining the bundle in memory.
+function missingBundleMarkers(targets, patchNames) {
 	const markers = markersForPatches(manifest.compatibility?.bundleMarkers ?? [], patchNames);
 	if (markers.length === 0) return [];
-	const targets = findInstalledPackages(releaseDir, manifest.officialPackage);
 	if (targets.length === 0) return [`no installed copy of ${manifest.officialPackage} to check overlay markers in`];
+	const groups = Map.groupBy(markers, m => m.path);
 	const problems = [];
 	for (const target of targets) {
-		for (const marker of markers) {
-			const path = join(target, marker.path);
-			if (!existsSync(path)) continue;
-			if (!containsMarker(path, marker.marker)) {
-				problems.push(`overlay marker "${marker.name}": ${JSON.stringify(marker.marker)} absent from ${path}`);
+		const missing = new Set();
+		for (const [relative, group] of groups) {
+			const path = join(target, relative);
+			if (!existsSync(path)) continue; // Historical releases may use another layout.
+			let pending = group;
+			for (const file of markerFiles(path)) {
+				const text = readFileSync(file, "utf8");
+				pending = pending.filter(m => !text.includes(m.marker));
+				if (!pending.length) break;
 			}
+			for (const marker of pending) missing.add(marker);
+		}
+		for (const marker of markers) {
+			if (missing.has(marker)) problems.push(`overlay marker "${marker.name}": ${JSON.stringify(marker.marker)} absent from ${join(target, marker.path)}`);
 		}
 	}
 	return problems;
@@ -824,8 +796,9 @@ function verifyRelease(releaseDir, expected) {
 	const recordedPatches = metadata?.patches
 		? Object.keys(metadata.patches)
 		: (manifest.patches ?? []).map((patch) => patch.name);
-	problems.push(...missingReleaseOverlayMarkers(releaseDir, { strict: Boolean(expected), warnings }));
-	problems.push(...missingBundleMarkers(releaseDir, recordedPatches));
+	const packages = installedPackages(releaseDir);
+	problems.push(...missingReleaseOverlayMarkers(packages, { strict: Boolean(expected), warnings }));
+	problems.push(...missingBundleMarkers(packages.get(manifest.officialPackage), recordedPatches));
 	if (problems.length === 0 && existsSync(pi)) {
 		try {
 			run(pi, ["--version"], { capture: true });
@@ -841,11 +814,7 @@ function packageMetadata(sourceDir) {
 }
 
 /**
- * Upstream may publish the CLI as loose modules (`dist/cli.js`) or as a bundle (`dist/cli.js`).
- * Both are legitimate, but only the ones declared in the manifest are: the guard matches `bin.pi`
- * against a declared layout and then proves that layout is really the one in front of it (the files
- * and build wiring it claims must exist). An undeclared entrypoint stops the update before a single
- * patch touches the source, which is exactly what happened on 0.84.3.
+ * Validate the upstream entrypoint and its build layout before applying any patches.
  */
 function upstreamLayouts() {
 	const layouts = manifest.compatibility?.upstreamLayouts;
@@ -1051,7 +1020,7 @@ function adoptWindowsLauncher(wrapper, overlayRepo, created = []) {
 	return { wrapper, localPi: cmd, localLaunchers: [cmd, ps1], overlayRepo };
 }
 
-function installWrapper(store, adoptLauncher, createdWindowsLaunchers) {
+function installWrapper({ store, adoptLauncher }, undo) {
 	const overlayRepo = installOverlayBundle(store);
 	const templateFile = isWindows ? "agent-wrapper.cmd" : "agent-wrapper.sh";
 	const template = readFileSync(join(overlayRepo, "scripts", templateFile), "utf8");
@@ -1059,16 +1028,19 @@ function installWrapper(store, adoptLauncher, createdWindowsLaunchers) {
 		.replaceAll("__AGENT_STORE__", () => isWindows ? store.replaceAll("%", "%%") : "__AGENT_STORE__");
 	const wrapper = join(store, "bin", isWindows ? "pi-wrapper.cmd" : "pi-wrapper");
 	mkdirSync(dirname(wrapper), { recursive: true });
-	const temporary = `${wrapper}.tmp-${process.pid}`;
-	writeFileSync(temporary, rendered, { mode: 0o755 });
-	chmodSync(temporary, 0o755);
-	renameSync(temporary, wrapper);
+	const restoreWrapper = snapshotFile(wrapper);
+	replaceFile(wrapper, rendered, 0o755);
+	undo.push(restoreWrapper);
 
 	if (!adoptLauncher) {
 		console.log(`Store ${store} is not the default store; ${join(homedir(), ".local", "bin")} was left alone`);
 		return { wrapper, localPi: null, overlayRepo };
 	}
-	if (isWindows) return adoptWindowsLauncher(wrapper, overlayRepo, createdWindowsLaunchers);
+	if (isWindows) {
+		const created = [];
+		undo.push(() => removeCreatedWindowsLaunchers(created));
+		return adoptWindowsLauncher(wrapper, overlayRepo, created);
+	}
 
 	const localPi = join(homedir(), ".local", "bin", "agent");
 	let currentIsWrapper = false;
@@ -1078,18 +1050,13 @@ function installWrapper(store, adoptLauncher, createdWindowsLaunchers) {
 		currentIsWrapper = false;
 	}
 	if (!currentIsWrapper) {
+		undo.push(snapshotFile(localPi));
 		if (linkExists(localPi)) backupLauncher(store, localPi);
 		atomicSymlink(wrapper, localPi);
 	}
 	return { wrapper, localPi, overlayRepo };
 }
 
-/**
- * `active.json` descreve o que `current` aponta. Uma gravação parcial (disco cheio, processo morto
- * no meio) deixaria um arquivo truncado que `activeRecord` lê como ilegível — e daí o store perde a
- * geração do updater e a seleção semeada. Escreve em temporário e renomeia: ou o arquivo antigo, ou
- * o novo, nunca metade.
- */
 /**
  * Checkout git de onde ESTE updater roda (só se `repoRoot` for a raiz de um checkout; o bundle em
  * `overlay-bundles/` não é). Rodando de um bundle, a origem já registrada em `active.json` é
@@ -1129,30 +1096,11 @@ function agentSource(store, releaseDir) {
 
 function writeActive(store, releaseDir, metadata, launcher, extra = {}, { inheritSource = false } = {}) {
 	const active = { ...metadata, release: readJsonFile(join(store, "release-identities.json"))?.[releaseDir], releaseDir, ...launcher, updaterGeneration, ...sourceRecord(store, metadata, inheritSource), ...extra };
-	for (const [key, value] of Object.entries(active)) {
-		if (value === undefined) delete active[key];
-	}
-	const file = join(store, "active.json");
-	mkdirSync(store, { recursive: true });
-	const temporary = `${file}.tmp-${process.pid}`;
-	rmSync(temporary, { force: true });
-	writeFileSync(temporary, `${JSON.stringify(active, null, 2)}\n`);
-	try {
-		renameSync(temporary, file);
-	} catch (error) {
-		rmSync(temporary, { force: true });
-		throw error;
-	}
+	replaceFile(join(store, "active.json"), `${JSON.stringify(active, null, 2)}\n`);
 }
 
 function activeRecord(store) {
-	const file = join(store, "active.json");
-	if (!existsSync(file)) return undefined;
-	try {
-		return JSON.parse(readFileSync(file, "utf8"));
-	} catch {
-		return undefined;
-	}
+	return readJsonFile(join(store, "active.json"));
 }
 
 function launcherRecord(store) {
@@ -1230,7 +1178,7 @@ async function readAgentState(store) {
  */
 function agentPiRoot(releaseDir, runtime, history = {}) {
 	const entry = typeof runtime?.PI_ENTRY === "string" ? runtime.PI_ENTRY : "dist/cli.js";
-	const candidates = findInstalledPackages(releaseDir, manifest.officialPackage)
+	const candidates = installedPackages(releaseDir).get(manifest.officialPackage)
 		.filter((directory) => history[directory] || existsSync(join(directory, entry)))
 		// O install global tem uma cópia no topo e pode ter cópias aninhadas; a rasa é a que `bin/pi` usa.
 		.sort((a, b) => a.split(/[\\/]/).length - b.split(/[\\/]/).length || (a < b ? -1 : 1));
@@ -1364,11 +1312,11 @@ function applyAgentResourcesOrFail(resources, plan, backupDir, replaceReceipt = 
 	const receiptPath = result?.receiptPath;
 	if (!receiptPath || !isAbsolute(receiptPath)) {
 		throw new Error(
-			`applyAgentResources returned no absolute receiptPath (got ${JSON.stringify(receiptPath)}); whatever it ` +
-				`registered in ${plan.agentDir ?? "the agent folder"} cannot be undone by the updater`,
+			`applyAgentResources returned no absolute receiptPath (got ${JSON.stringify(receiptPath)}). ` +
+			`Anything not covered by a recovered receipt is still there and must be undone by hand using ${backupDir}.`,
 		);
 	}
-	return { ...result, receiptPath };
+	return receiptPath;
 }
 
 /**
@@ -1405,53 +1353,40 @@ function restoreAgentResources({ resources, agentRoot, agentDir, homeDir, backup
 			applyAgentResourcesOrFail(resources, plan, backupDir);
 			if (snapshot) copyFileSync(snapshot, receiptPath);
 		}
-		return {
-			restored: true,
-			receiptPath,
-			note: `The previous pair's resource registrations (${agentRoot}) were restored; receipt ${receiptPath}.`,
-		};
+		console.warn(`The previous pair's resource registrations (${agentRoot}) were restored; receipt ${receiptPath}.`);
 	} catch (error) {
-		return {
-			restored: false,
-			note:
-				`The previous pair's resource registrations (${agentRoot}) could NOT be re-applied (${error.message}): the ` +
-				`resource state could not be verified; do not assume registrations were restored` +
-				`${snapshot ? `; the previous receipt was snapshotted at ${snapshot}` : ""}. Run --agent-enable again or ` +
-				`--agent-disable before using pi.`,
-		};
+		fail(`Could not restore registrations for ${agentRoot}: ${error.message}. Check ${snapshot ?? backupDir} before running pi.`);
 	}
 }
 
-/**
- * Troca EFETIVA dos registros de recursos de um par para o outro.
- *
- * Remove o delta do recibo antigo sem desfazer edições pessoais, então aplica os registros novos
- * sobre essa base. O novo recibo só responde pelas adições do novo par; o snapshot e as imagens
- * anteriores ficam disponíveis para recuperar uma ativação que falhe depois da troca.
- */
-function switchAgentResources({ store, resources, label, previousReceipt, previousAgentRoot, agentRoot, agentDir, homeDir }) {
+// Undo the previous receipt before planning the new registrations. A conflict
+// leaves the profile untouched; a partial switch supplies its own recovery hook.
+function switchAgentResources(store, pair, undo) {
+	const { resources, agentDir, homeDir, previousArtifact, artifact } = pair;
+	const previousReceipt = pair.config.resourceReceipt;
 	const backupDir = dirname(previousReceipt);
-	const snapshot = snapshotAgentReceipt(store, label, previousReceipt);
-	const target = { agentRoot, agentDir, homeDir };
+	const snapshot = snapshotAgentReceipt(store, pair.label, previousReceipt);
+	const target = { agentRoot: artifactAgentRoot(artifact), agentDir, homeDir };
+	const recover = restore => restoreAgentResources({
+		resources, agentRoot: artifactAgentRoot(previousArtifact), agentDir, homeDir, backupDir, snapshot, restore,
+	});
 	let undone;
 	try {
 		undone = rollbackAgentResourcesOrFail(resources, previousReceipt, target);
-		for (const { key, path, reason } of undone.warnings ?? []) {
-			console.warn(`Agent resource switch: ${key}${path ? ` (${path})` : ""}: ${reason}`);
-		}
-		const plan = planAgentResourcesOrFail(resources, {
-			...target, preserveSettings: undone.preserveSettings, preserveKeybindings: undone.preserveKeybindings,
-		});
-		const applied = applyAgentResourcesOrFail(resources, plan, backupDir, Boolean(undone.restore));
-		return { receiptPath: applied.receiptPath, snapshot, restore: undone.restore, report: applied.report ?? plan.report };
 	} catch (error) {
-		if (error.code === "AGENT_RESOURCE_CONFLICT") throw error;
-		const restore = undone?.restore ?? error.restoreResourceSwitch;
-		const recovery = restoreAgentResources({ resources, agentRoot: previousAgentRoot, agentDir, homeDir, backupDir, snapshot, restore });
-		error.message = `${error.message}\n${recovery.note}`;
-		if (!recovery.restored) error.agentResourcesUnknown = true;
+		if (error.code !== "AGENT_RESOURCE_CONFLICT") undo.push(() => recover(error.restoreResourceSwitch));
 		throw error;
 	}
+	undo.push(() => recover(undone.restore));
+	for (const { key, path, reason } of undone.warnings ?? []) {
+		console.warn(`Agent resource switch: ${key}${path ? ` (${path})` : ""}: ${reason}`);
+	}
+	const plan = planAgentResourcesOrFail(resources, {
+		...target, preserveSettings: undone.preserveSettings, preserveKeybindings: undone.preserveKeybindings,
+	});
+	const receipt = applyAgentResourcesOrFail(resources, plan, backupDir, Boolean(undone.restore));
+	console.log(`Agent: resource registrations switched to ${target.agentRoot} (receipt ${receipt})`);
+	return receipt;
 }
 
 function agentActiveSummary(config) {
@@ -1487,12 +1422,13 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 	const state = await readAgentState(store);
 	const { homeDir, agentDir } = agentHostDirs(options);
 	if (!state?.config?.enabled) {
-		if (!options?.installRuntime || state?.config) return undefined;
-		const runtime = await loadAgentRuntime(), resources = await loadAgentResourceHelper();
+		if (options.installArtifact === undefined || state?.config) return undefined;
+		const runtime = state?.runtime ?? await loadAgentRuntime();
+		const resources = await loadAgentResourceHelper();
 		const piRoot = agentPiRoot(releaseDir, runtime);
 		const artifact = runtime.prepareAgentArtifact({ sourceRoot: repoRoot, store, piRoot });
 		const plan = agentDir && planAgentResourcesOrFail(resources, { agentRoot: artifactAgentRoot(artifact), agentDir, homeDir });
-		return { runtime, resources, artifact, piRoot, homeDir, agentDir, initial: true, oldConfig: state?.config, plan, config: {} };
+		return { runtime, resources, artifact, piRoot, homeDir, agentDir, plan, config: {} };
 	}
 	const { runtime, config } = state;
 	const resources = await loadAgentResourceHelper();
@@ -1541,9 +1477,7 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 	// Save the pair we are leaving, including stores installed before this index existed.
 	// Do this before pointers/resources change; a failed activation leaves a valid association.
 	const historyPath = join(store, agentStoreDir, "pi-artifacts.json");
-	const temporary = `${historyPath}.tmp-${process.pid}`;
-	writeFileSync(temporary, `${JSON.stringify({ ...history, [config.piRoot]: config }, null, 2)}\n`);
-	renameSync(temporary, historyPath);
+	replaceFile(historyPath, `${JSON.stringify({ ...history, [config.piRoot]: config }, null, 2)}\n`);
 	const historicalConfig = label === "Rollback" && typeof history[piRoot] === "object" ? history[piRoot] : undefined;
 	if (artifact.manifest?.version < 3) {
 		console.warn("Rollback: legacy runtime restores its declared historical accounting contract.");
@@ -1560,40 +1494,30 @@ async function prepareAgentPair(store, releaseDir, label, options) {
 	};
 }
 
-/**
- * Par novo valendo: registros de recursos trocados PRIMEIRO (settings efetivo) e só então a config,
- * que é o que o launcher lê. Opt-in, juiceHome e a cadeia de backup/CAS do B são preservados.
- */
-function commitAgentPair(store, pair) {
+// Register each inverse as soon as the corresponding change succeeds. The config
+// is what the launcher reads, so switch resources before publishing it.
+function commitAgentPair(store, pair, undo) {
+	const { resources, plan } = pair;
 	let receiptPath = pair.config.resourceReceipt;
-	let switched;
-	if (pair.plan) {
-		const backupDir = agentResourceBackupDir(store, pair.oldConfig, pair.foreignReceipt);
-		try { receiptPath = pair.resources.applyAgentResources({ plan: pair.plan, backupDir }).receiptPath; }
-		catch (error) {
-			const receipt = join(backupDir, pair.resources.RECEIPT_NAME);
-			if (existsSync(receipt)) rollbackAgentResourcesOrFail(pair.resources, receipt);
+	if (pair.switching) {
+		receiptPath = switchAgentResources(store, pair, undo);
+	} else if (plan) {
+		const backupDir = pair.resourcesDir ?? agentResourceBackupDir(store, undefined, pair.foreignReceipt);
+		// Never undo a receipt that also describes the currently enabled pair.
+		const keep = pair.config.enabled && receiptPath && !pair.foreignReceipt;
+		const receipt = join(backupDir, resources.RECEIPT_NAME);
+		const before = !keep && existsSync(receipt) && readFileSync(receipt);
+		try {
+			receiptPath = applyAgentResourcesOrFail(resources, plan, backupDir);
+		} catch (error) {
+			// The helper may already have published a partial receipt. Never
+			// roll back a stale one if validation failed before it wrote anything.
+			if (!keep && existsSync(receipt) && (!before || !readFileSync(receipt).equals(before))) {
+				undo.push(() => rollbackAgentResourcesOrFail(resources, receipt));
+			}
 			throw error;
 		}
-		if (!receiptPath) fail("Initial runtime activation returned no resource receipt");
-		pair.initialReceipt = receiptPath;
-	}
-	if (pair.switching) {
-		switched = switchAgentResources({
-			store,
-			resources: pair.resources,
-			label: pair.label ?? "switch",
-			previousReceipt: pair.config.resourceReceipt,
-			previousAgentRoot: artifactAgentRoot(pair.previousArtifact),
-			agentRoot: artifactAgentRoot(pair.artifact),
-			agentDir: pair.agentDir,
-			homeDir: pair.homeDir,
-		});
-		receiptPath = switched.receiptPath;
-		console.log(
-			`Agent: resource registrations switched to ${artifactAgentRoot(pair.artifact)} (receipt ${receiptPath}; the ` +
-				`previous pair's registrations were rolled back first, so no extension loads twice)`,
-		);
+		if (!keep) undo.push(() => rollbackAgentResourcesOrFail(resources, receiptPath));
 	}
 	const config = {
 		...pair.config,
@@ -1605,74 +1529,11 @@ function commitAgentPair(store, pair) {
 	};
 	if (config.version === 2) delete config.juiceHome;
 	else if (pair.historicalConfig?.juiceHome) config.juiceHome = pair.historicalConfig.juiceHome;
-	pair.committed = { config, switched };
-	try {
-		pair.runtime.writeAgentConfig({ store, config });
-	} catch (error) {
-		pair.committed = undefined;
-		if (pair.initialReceipt) rollbackAgentResourcesOrFail(pair.resources, pair.initialReceipt);
-		if (switched) {
-			const recovery = restoreAgentResources({
-				resources: pair.resources,
-				agentRoot: artifactAgentRoot(pair.previousArtifact),
-				agentDir: pair.agentDir,
-				homeDir: pair.homeDir,
-				backupDir: dirname(pair.config.resourceReceipt),
-				snapshot: switched.snapshot,
-				restore: switched.restore,
-			});
-			error.message = `${error.message}\n${recovery.note}`;
-			if (!recovery.restored) error.agentResourcesUnknown = true;
-		}
-		throw error;
-	}
+	const restoreConfig = snapshotFile(join(store, agentStoreDir, "config.json"));
+	const { undoSkills } = pair.runtime.writeAgentConfig({ store, config });
+	undo.push(restoreConfig);
+	if (undoSkills) undo.push(undoSkills);
 	return config;
-}
-
-/**
- * Desfaz o commit do par (recursos e config) quando uma etapa POSTERIOR falha e os ponteiros voltam:
- * config e registros efetivos têm de descrever o mesmo par que `current`.
- */
-function restoreAgentPair(store, pair) {
-	if (!pair?.committed) return { note: "", unknown: false };
-	if (pair.initial || pair.initialReceipt) {
-		try {
-			if (pair.initialReceipt) rollbackAgentResourcesOrFail(pair.resources, pair.initialReceipt);
-			if (pair.oldConfig) pair.runtime.writeAgentConfig({ store, config: pair.oldConfig });
-			else if (!pair.initial) pair.runtime.writeAgentConfig({ store, config: pair.config });
-			else rmSync(join(store, agentStoreDir, "config.json"), { force: true });
-			pair.committed = undefined;
-			return { note: "Initial runtime resources/config restored.", unknown: false };
-		} catch (error) { return { note: error.message, unknown: true }; }
-	}
-	const { switched } = pair.committed;
-	const notes = [];
-	let unknown = false;
-	if (switched) {
-		const recovery = restoreAgentResources({
-			resources: pair.resources,
-			agentRoot: artifactAgentRoot(pair.previousArtifact),
-			agentDir: pair.agentDir,
-			homeDir: pair.homeDir,
-			backupDir: dirname(pair.config.resourceReceipt),
-			snapshot: switched.snapshot,
-			restore: switched.restore,
-		});
-		notes.push(recovery.note);
-		if (!recovery.restored) unknown = true;
-	}
-	try {
-		pair.runtime.writeAgentConfig({ store, config: pair.config });
-		notes.push(`The Agent config was restored to artifact ${pair.config.artifactId} / ${pair.config.piRoot}.`);
-	} catch (error) {
-		notes.push(
-			`The Agent config still records artifact ${pair.committed.config.artifactId} / ${pair.committed.config.piRoot} ` +
-				`and could NOT be restored (${error.message}): run --agent-enable again or --agent-disable before using pi.`,
-		);
-		unknown = true;
-	}
-	pair.committed = undefined;
-	return { note: ` ${notes.join(" ")}`, unknown };
 }
 
 async function agentStatusReport(store) {
@@ -1729,44 +1590,13 @@ async function agentEnable(options) {
 				`\nNothing was changed. Re-run the updater to rebuild the release, or pass --force to enable anyway.`,
 		);
 	}
-	assertActiveWritable(store);
 	const metadata = assertActivatable(store, releaseDir);
 	const { homeDir, agentDir } = agentHostDirs(options);
 	const existing = runtime.readAgentConfig(store);
 	requireAgentProfile(store, agentDir);
 	const foreignReceipt = isForeignDefaultStoreReceipt(store, existing?.resourceReceipt, agentDir);
 	if (!foreignReceipt) checkReceiptProfile(existing?.resourceReceipt, agentDir);
-	// Religar sobre um opt-in que já vale: o recibo descreve registros que PERTENCEM a ele. Desfazer
-	// o recibo numa falha desta execução tiraria do ar o Agent que estava funcionando.
 	const hadOptIn = existing?.enabled === true;
-	let switched;
-	const undoResources = (receiptPath) => {
-		if (switched) {
-			return restoreAgentResources({
-				resources,
-				agentRoot: artifactAgentRoot(switched.previousArtifact),
-				agentDir,
-				homeDir,
-				backupDir: dirname(existing.resourceReceipt),
-				snapshot: switched.snapshot,
-				restore: switched.restore,
-			}).note;
-		}
-		if (!receiptPath) return `no receipt was produced, so nothing could be rolled back automatically; inspect ${resourcesDir}`;
-		if (hadOptIn && existing.resourceReceipt && !foreignReceipt) {
-			return (
-				`the resource receipt ${receiptPath} was KEPT: it also describes the registrations of the opt-in that was ` +
-				`already enabled (artifact ${existing.artifactId}), which stays in place`
-			);
-		}
-		try {
-			rollbackAgentResourcesOrFail(resources, receiptPath);
-			return `the resources applied in this run were rolled back from ${receiptPath}`;
-		} catch (rollbackError) {
-			return `rolling back ${receiptPath} ALSO failed: ${rollbackError.message}; inspect ${dirname(receiptPath)}`;
-		}
-	};
-
 	// Artefato e plano vêm antes de launcher, recursos e config: uma falha aqui não tocou nada.
 	const piRoot = agentPiRoot(releaseDir, runtime);
 	let artifact;
@@ -1800,66 +1630,14 @@ async function agentEnable(options) {
 
 	const resourcesDir = agentResourceBackupDir(store, existing, foreignReceipt);
 	const backup = captureAgentBackup(store, "enable", { config: existing ?? undefined, resourcesDir });
-	const launcher = installWrapper(store, options.adoptLauncher);
-
-	let receipt;
+	const undo = [];
+	let config;
 	try {
-		if (previousArtifact) {
-			const result = switchAgentResources({
-				store,
-				resources,
-				label: "enable",
-				previousReceipt: existing.resourceReceipt,
-				previousAgentRoot: artifactAgentRoot(previousArtifact),
-				agentRoot: artifactAgentRoot(artifact),
-				agentDir,
-				homeDir,
-			});
-			switched = { ...result, previousArtifact };
-			receipt = { receiptPath: result.receiptPath, report: result.report };
-			console.log(`Agent: resource registrations switched to ${artifactAgentRoot(artifact)} (receipt ${result.receiptPath})`);
-		} else {
-			receipt = resources.applyAgentResources({ plan, backupDir: resourcesDir });
-		}
-	} catch (error) {
-		const candidate =
-			error?.receiptPath ?? (typeof resources.RECEIPT_NAME === "string" ? join(resourcesDir, resources.RECEIPT_NAME) : undefined);
-		const recovered = undoResources(candidate && existsSync(candidate) ? candidate : undefined);
-		error.message =
-			`${error.message}\nAgent was NOT enabled by this attempt: no config was written; ` +
-			`${hadOptIn ? "the existing opt-in remains configured" : "pi keeps launching the legacy path"}. ` +
-			`${recovered}. The overlay bundle and the wrapper at ${launcher.wrapper} were reinstalled (same content as ` +
-			`before unless this checkout changed them); backup at ${backup.dir}, resource CAS at ${resourcesDir}.`;
-		throw error;
-	}
-	const receiptPath = receipt?.receiptPath;
-	if (!receiptPath || !isAbsolute(receiptPath)) {
-		fail(
-			`applyAgentResources returned no absolute receiptPath (got ${JSON.stringify(receiptPath)}); without a receipt ` +
-				`--agent-disable could not undo the registrations, so Agent was NOT enabled (no config was written and ` +
-				`pi keeps launching the legacy path).\nThe helper reported the resources as applied: whatever it wrote to ` +
-				`${agentDir} is still there and must be undone by hand using the backup at ${resourcesDir}.`,
-		);
-	}
-
-	const config = {
-		version: 2,
-		enabled: true,
-		artifactId: artifact.artifactId,
-		piRoot: artifact.piRoot ?? piRoot,
-		resourceReceipt: receiptPath,
-	};
-	try {
-		runtime.writeAgentConfig({ store, config });
-	} catch (error) {
-		const recovered = undoResources(receiptPath);
-		error.message =
-			`${error.message}\nAgent was NOT enabled by this run: the config could not be written, so the store keeps the ` +
-			`${hadOptIn ? "opt-in it already had" : "legacy path"}. ${recovered}. Backup at ${backup.dir}.`;
-		throw error;
-	}
-
-	try {
+		const launcher = installWrapper(options, undo);
+		config = commitAgentPair(store, {
+			runtime, resources, artifact, piRoot, homeDir, agentDir, plan, resourcesDir, foreignReceipt,
+			previousArtifact, switching: Boolean(previousArtifact), config: existing ?? {}, label: "enable",
+		}, undo);
 		writeActive(store, releaseDir, metadata, launcher, {
 			activatedAt: activeRecord(store)?.activatedAt,
 			agent: agentActiveSummary(config),
@@ -1867,16 +1645,16 @@ async function agentEnable(options) {
 			...agentSource(store, releaseDir),
 		}, { inheritSource: true });
 	} catch (error) {
-		const recovery = undoResources(receiptPath);
-		if (existing) runtime.writeAgentConfig({ store, config: existing });
-		else rmSync(join(store, agentStoreDir, "config.json"), { force: true });
-		error.message = `${error.message}\nAgent activation record failed; previous config restored. ${recovery}. Backup at ${backup.dir}.`;
-
+		restoreChanges(undo, error);
+		error.message += `\nAgent was NOT enabled by this attempt. Backup at ${backup.dir}.`;
+		if (!error.activationState && hadOptIn && !previousArtifact && existing.resourceReceipt && !foreignReceipt) {
+			error.message += " The store keeps the opt-in it already had; its resource receipt was KEPT.";
+		}
 		throw error;
 	}
 	console.log(
 		`${productDisplayName}: Agent enabled over ${config.piRoot} (artifact ${artifact.artifactId}, runtime v3, ` +
-			`receipt ${receiptPath}; backup ${backup.dir}). Ledger, SYSTEM/Vault, auth and ` +
+			`receipt ${config.resourceReceipt}; backup ${backup.dir}). Ledger, SYSTEM/Vault, auth and ` +
 			`model/thinking defaults were not touched.`,
 	);
 }
@@ -2156,144 +1934,129 @@ function assertActiveWritable(store) {
 	}
 }
 
-/**
- * Ativação em três trechos, com honestidade diferente em cada um:
- *
- * 1. ponteiros + wrapper: se falhar, `current`/`previous` voltam ao que eram e `active.json` nem é
- *    tocado — nada mudou (o wrapper e o bundle não são transacionais, e a mensagem diz isso).
- * 2. sync de recursos (skills, extensões, setup do Agent): o runtime JÁ está ativo. Não há como
- *    desfazer settings/temas/pasta de papéis aqui, então `active.json` é gravado apontando para a
- *    release nova (ponteiro e metadata consistentes) com `partialActivation`, e o erro diz
- *    "partial activation", não "unchanged".
- * 3. gravação de `active.json`: se ela falhar, os ponteiros voltam, para não deixar `current` novo
- *    com metadata velha.
- */
-async function activateRelease(store, releaseDir, activationOptions) {
-	const { adoptLauncher } = activationOptions;
-	const { homeDir, agentDir } = agentHostDirs(activationOptions);
-	const metadata = assertActivatable(store, releaseDir);
-	// Par Pi+Agent preparado e validado ANTES de qualquer ponteiro: com o opt-in ligado, uma troca
-	// de release sem artefato correspondente deixaria `pi` sem runtime para carregar.
-	const agent = await prepareAgentPair(store, releaseDir, "Activation", activationOptions);
-	const current = join(store, "current");
-	const previous = join(store, "previous");
-	const oldCurrent = linkTarget(current);
-	// Para restaurar vale o texto do link, não o caminho resolvido: `readCurrentTarget` (o CAS) compara
-	// exatamente esse texto, e um store sob caminho com symlink (/tmp -> /private/tmp) resolveria para
-	// outra string, fazendo a próxima execução achar que alguém trocou `current`.
-	const currentText = readCurrentTargetText(current);
-	const previousText = readCurrentTargetText(previous);
-	const restorePointers = () => {
-		try {
-			if (currentText) atomicSymlink(currentText, current);
-			else removeLink(current);
-			if (previousText) atomicSymlink(previousText, previous);
-			else removeLink(previous);
-			return true;
-		} catch (error) {
-			console.error(`Could not restore ${current}/${previous} after a failed activation: ${error.message}`);
-			return false;
+// Save only files this switch owns. Restore the directory entry, not its target.
+function snapshotFile(path) {
+	const stat = lstatSync(path, { throwIfNoEntry: false });
+	if (!stat) return () => rmSync(path, { force: true });
+	if (stat.isSymbolicLink()) {
+		const target = readlinkSync(path);
+		return () => atomicSymlink(target, path);
+	}
+	if (!stat.isFile()) fail(`${path} is not a regular file or link.`);
+	const bytes = readFileSync(path);
+	return () => replaceFile(path, bytes, stat.mode & 0o7777);
+}
+
+// One failed restore must not prevent the remaining repairs.
+function restoreChanges(undo, error) {
+	for (const restore of undo.reverse()) {
+		try { restore(); }
+		catch (failure) {
+			error.activationState = "unknown";
+			error.message += `\nRestore failed: ${failure.message}`;
 		}
+	}
+}
+
+function switchPointer(path, target, undo) {
+	// The next CAS compares raw link text, not realpath (e.g. /tmp vs /private/tmp).
+	const old = lstatSync(path, { throwIfNoEntry: false }) && readlinkSync(path);
+	if (old === target) return;
+	// Windows removes the old junction before renaming its replacement.
+	undo.push(() => old ? atomicSymlink(old, path) : removeLink(path));
+	atomicSymlink(target, path);
+}
+
+function syncProfile(profile, agent) {
+	const { store, agentDir, sourceRoot } = profile;
+	if (agent) {
+		console.log("Agent is enabled: skipping the legacy agent-setup/skills/extensions sync; registrations switch with the pair.");
+		// Old runtimes still read the existing store copies. Never register them twice.
+		if (!(agent.artifact.manifest?.version >= 3)) syncAgentSkills({ ...profile, register: false });
+	} else {
+		syncAgentSkills(profile);
+		syncAgentSetup(profile);
+	}
+	if (!existsSync(join(sourceRoot, "extensions", "megamind"))) removeLegacyMegamind({ store, agentDir });
+}
+
+// A signed identity belongs to the installed release, outside its immutable tree.
+function recordIdentity(options, release, undo) {
+	const file = join(options.store, "release-identities.json");
+	const restore = snapshotFile(file);
+	const identities = readJsonFile(file) ?? {};
+	if (options.releaseTag) identities[release] = {
+		tag: options.releaseTag, assetId: basename(release), repo: options.releaseRepo,
+		...(options.releaseBaseUrl ? { baseUrl: options.releaseBaseUrl } : {}),
 	};
-	const describeRestore = (restored) =>
-		restored
-			? `current/previous were restored to ${currentText ?? "none"}/${previousText ?? "none"}`
-			: `current/previous could NOT be restored; inspect ${store} before running pi`;
+	else delete identities[release];
+	replaceFile(file, `${JSON.stringify(identities, null, 2)}\n`);
+	undo.push(restore);
+}
 
-	let launcher;
+// Install, update, promote and rollback have the same commit point: active.json.
+// Rollback keeps the installed launcher and may use a verified historical Agent pair.
+async function activateRelease(options, releaseDir, optional, rollback) {
+	const { store } = options;
+	const { homeDir, agentDir } = agentHostDirs(options);
+	const metadata = rollback?.metadata ?? assertActivatable(store, releaseDir);
+	const label = rollback ? "Rollback" : "Activation";
+	const restoreLayers = snapshotFile(join(store, LAYERS_FILE));
+	const agent = await prepareAgentPair(store, releaseDir, label, options);
+	const current = join(store, "current");
+	const oldCurrent = linkTarget(current);
+	const undo = [];
+	let launcher, syncFailure;
 	try {
-		if (oldCurrent && oldCurrent !== resolvedPath(releaseDir)) atomicSymlink(oldCurrent, previous);
-		atomicSymlink(releaseDir, current);
-		launcher = installWrapper(store, adoptLauncher, activationOptions.createdWindowsLaunchers);
-	} catch (error) {
-		const restored = restorePointers();
-		if (!restored) error.activationState = "unknown";
-		error.message =
-			`${error.message}\nActivation aborted while switching the runtime: ${describeRestore(restored)} and ` +
-			`active.json was left untouched. The wrapper, the launcher and the installed overlay bundle are not ` +
-			`part of this restore: they may already reference the new bundle.`;
-		throw error;
-	}
-
-	// Só registra no perfil padrão ou em um perfil selecionado explicitamente.
-	let syncFailure;
-	if (agentDir && !(activationOptions.installRuntime && !agent)) {
-		try {
-			// Com o Agent ligado, extensões, skills e temas são registrados pelo recibo de recursos, com
-			// backup/CAS e rollback. Os syncs legados escrevem `settings.extensions`/`settings.skills` sem
-			// recibo nenhum (e o agent-setup ainda devolve defaults pessoais): rodá-los aqui deixaria
-			// entradas que nem o opt-out nem a troca de par sabem desfazer — exatamente o par misturado.
-			if (agent) {
-				console.log(
-					`Agent is enabled: skipping the legacy agent-setup/skills/extensions sync; those registrations are ` +
-						`managed by the Agent resource receipt` +
-						`${agent.config.resourceReceipt ? ` ${agent.config.resourceReceipt}` : ""} and switch with the pair.`,
-				);
-				// Os registros que o usuário já tinha (settings/symlinks) ainda apontam para <store>/skills:
-				// sem atualizar os arquivos, as skills padrão ficam congeladas na última ativação legada. Só o
-				// conteúdo de cópias existentes muda; settings não.
-				if (!(agent.artifact.manifest?.version >= 3)) {
-					syncAgentSkills({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir, register: false });
-				}
-			} else {
-				syncAgentSkills({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir });
-				syncAgentSetup({ sourceRoot: launcher.overlayRepo, store, agentDir, homeDir });
+		if (oldCurrent && oldCurrent !== resolvedPath(releaseDir)) switchPointer(join(store, "previous"), oldCurrent, undo);
+		switchPointer(current, releaseDir, undo);
+		if (rollback) {
+			launcher = launcherRecord(store);
+		} else {
+			launcher = installWrapper(options, undo);
+			// An explicit opt-out must not trigger the legacy sync during an artifact update.
+			if (agentDir && (agent || options.installArtifact === undefined)) {
+				try { syncProfile({ store, homeDir, agentDir, sourceRoot: launcher.overlayRepo }, agent); }
+				catch (error) { syncFailure = error; }
 			}
-			// A extensão Megamind antiga (<store>/extensions/megamind, registrada fora do recibo) saiu na
-			// LTS: o registro e a cópia saem antes da troca de recibos, nos dois caminhos. Um bundle que
-			// ainda traz a extensão (release antiga) não é migrado.
-			if (!existsSync(join(launcher.overlayRepo, "extensions", "megamind"))) removeLegacyMegamind({ store, agentDir });
-		} catch (error) {
-			syncFailure = error;
 		}
-	}
-
-	let agentConfig;
-	try {
-		agentConfig = agent ? commitAgentPair(store, agent) : undefined;
-		if (activationOptions.selection) writeStoreLayers(store, activationOptions.selection);
+		const config = agent && commitAgentPair(store, agent, undo);
+		if (options.installArtifact !== undefined) recordIdentity(options, releaseDir, undo);
+		writeStoreLayers(store, optional);
+		undo.push(restoreLayers);
+		const now = new Date().toISOString();
 		writeActive(store, releaseDir, metadata, launcher, {
-			activatedAt: new Date().toISOString(),
-			agent: agentConfig ? agentActiveSummary(agentConfig) : undefined,
-			// O sync legado também instala `agent/` do checkout atual: numa release Pi reaproveitada, a origem
-			// da metadata dela é antiga e o aviso de "commits ahead" mentiria depois de atualizar.
-			...(agentConfig || (agentDir && !syncFailure) ? agentSource(store, releaseDir) : {}),
-			partialActivation: syncFailure ? true : undefined,
-			partialActivationReason: syncFailure ? (syncFailure.message ?? String(syncFailure)) : undefined,
+			agent: config && agentActiveSummary(config),
+			...(rollback ? {
+				rolledBackAt: now, rolledBackFrom: oldCurrent ?? null,
+				digestAlgorithm: metadata.treeDigest ? (metadata.digestAlgorithm ?? 1) : undefined,
+				degraded: rollback.problems.length ? true : undefined,
+				degradedReasons: rollback.problems.length ? rollback.problems : undefined,
+			} : {
+				activatedAt: now,
+				...(config || (agentDir && !syncFailure) ? agentSource(store, releaseDir) : {}),
+				partialActivation: syncFailure ? true : undefined,
+				partialActivationReason: syncFailure ? (syncFailure.message ?? String(syncFailure)) : undefined,
+			}),
 		});
 	} catch (error) {
-		// O par do Agent é (artefato, piRoot, registros de recursos): se ele já descreve a release nova
-		// e os ponteiros voltam para a antiga, o launcher carregaria o par errado. Ele volta primeiro.
-		const agentRestore = restoreAgentPair(store, agent);
-		const agentNote = agentRestore.note;
-		if (agentRestore.unknown || error.agentResourcesUnknown) error.activationState = "unknown";
-		const restored = restorePointers();
-		if (!restored) error.activationState = "unknown";
-		else if (error.activationState !== "unknown" && (syncFailure || adoptLauncher)) error.activationState = "partial";
-		error.message =
-			`${error.message}${agentNote}\nCould not record the activation in ${join(store, "active.json")}: ${describeRestore(restored)}, ` +
-			`so current and the recorded metadata still agree. The wrapper and any resource already synced to the ` +
-			`agent folder were NOT rolled back.${syncFailure ? ` The resource sync had already failed: ${syncFailure.message}` : ""}`;
+		restoreChanges(undo, error);
+		error.message += error.activationState === "unknown"
+			? `\n${label} failed; inspect ${store} before running pi.`
+			: `\n${label} aborted. The previous release pointers were restored; active.json was left untouched.`;
+		if (launcher && !rollback && agentDir) error.message += " Any legacy profile changes were not reversed.";
+		if (syncFailure) error.message += ` Resource sync failed: ${syncFailure.message}`;
 		throw error;
 	}
-
 	if (syncFailure) {
 		const error = new Error(
-			`Partial activation: the runtime at ${releaseDir} IS active (current, wrapper and active.json point at it), ` +
-				`but syncing the Agent resources failed: ${syncFailure.message}\n` +
-				`Settings, themes, skills and the agent folder may hold a mix of the two releases; nothing was rolled back ` +
-				`and active.json records partialActivation. Fix the cause and run the updater again, or roll back with ` +
-				`\`agent overlay-rollback\`.`,
+			`Partial activation: the runtime at ${releaseDir} IS active, but syncing the Agent resources failed: ${syncFailure.message}\n` +
+			`Settings, themes or skills may be incomplete. Fix the cause and repeat the update, or run agent overlay-rollback.`,
 		);
 		error.activationState = "partial";
 		throw error;
 	}
 	return launcher;
-}
-
-/** Mesma transação do activate, só para o rollback de release: par validado antes dos ponteiros. */
-async function rollbackAgentPair(store, previousTarget, options) {
-	return prepareAgentPair(store, previousTarget, "Rollback", options);
 }
 
 // Receipts are local integrity records, not signatures against the store owner.
@@ -2399,7 +2162,7 @@ async function promote(options) {
 		fail("Invalid prepared provenance");
 	}
 	const layout = upstreamLayouts().find((item) => item.name === provenance.layout && item.binPi === provenance.entrypoint);
-	const packages = findInstalledPackages(releaseDir, manifest.officialPackage);
+	const packages = installedPackages(releaseDir).get(manifest.officialPackage);
 	if (!layout || packages.length === 0) fail("Invalid prepared entrypoint layout");
 	for (const target of packages) {
 		const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8"));
@@ -2410,8 +2173,7 @@ async function promote(options) {
 	assertCurrentUnchanged(store, receipt.currentAtPrepare, { force: options.force });
 	requireVerified(releaseDir, metadata);
 	assertCurrentUnchanged(store, receipt.currentAtPrepare, { force: options.force });
-	await activateRelease(store, releaseDir, options);
-	writeStoreLayers(store, selection.optional);
+	await activateRelease(options, releaseDir, selection.optional);
 	// Do not prune here: a prepared binary may still be running external tests.
 	console.log(`${productDisplayName}: promoted prepared release ${id} without rebuilding (${metadata.treeDigest})`);
 }
@@ -2430,11 +2192,12 @@ async function installArtifact(options) {
 	if (metadata?.digestAlgorithm !== 3 || metadata?.treeDigest !== artifact.treeDigest ||
 		metadata?.overlayFingerprint !== artifact.overlayFingerprint || metadata?.overlayFingerprint !== overlayFingerprint(selection.selected) ||
 		JSON.stringify(metadata.patches) !== JSON.stringify(Object.fromEntries(selection.selected.map(p => [p.name, p.sha256])))) fail("Artifact release metadata/selection mismatch");
-	for (const pkgRoot of findInstalledPackages(source, manifest.officialPackage)) {
+	const packages = installedPackages(source).get(manifest.officialPackage);
+	if (!packages.length) fail("Artifact contains no Pi package");
+	for (const pkgRoot of packages) {
 		const pkg = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8"));
 		if (pkg.name !== manifest.officialPackage || pkg.version !== metadata.officialVersion || !upstreamLayouts().some(l => l.binPi === pkg.bin?.pi)) fail("Artifact package identity/layout mismatch");
 	}
-	if (!findInstalledPackages(source, manifest.officialPackage).length) fail("Artifact contains no Pi package");
 	requireVerified(source, metadata);
 	const before = readCurrentTarget(options.store);
 	const releases = join(options.store, "releases"); mkdirSync(releases, { recursive: true });
@@ -2450,50 +2213,8 @@ async function installArtifact(options) {
 		try { cpSync(source, stage, { recursive: true, verbatimSymlinks: true }); assertContainedTree(stage); renameSync(stage, release); }
 		finally { rmSync(stage, { recursive: true, force: true }); }
 	}
-	// Capture only transaction-owned launcher/metadata files; auth and sessions never enter backups.
-	const paths = [join(options.store,"release-identities.json"), join(options.store,"active.json"), join(options.store,"layers.json"), join(options.store,"bin", isWindows ? "pi-wrapper.cmd" : "pi-wrapper")];
-	// Windows agent.cmd is create-only and references the stable store wrapper. Never
-	// restore over a foreign launcher (including one that appeared during activation).
-	if (options.adoptLauncher && !isWindows) paths.push(join(homedir(), ".local", "bin", "agent"));
-	const snapshots = paths.map(path => ({ path, exists: linkExists(path), link: linkExists(path) && lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null,
-		body: linkExists(path) && lstatSync(path).isFile() ? readFileSync(path) : null, mode: linkExists(path) ? lstatSync(path).mode : 0o755 }));
-	const createdWindowsLaunchers = [];
-	try {
-		assertCurrentUnchanged(options.store, before);
-		// Provenance belongs to the installed pair, outside its immutable verified tree.
-		// Snapshot/restore this index with active.json so failed installs cannot relabel rollback.
-		const identitiesFile = join(options.store, "release-identities.json");
-		const identities = readJsonFile(identitiesFile) ?? {};
-		if (options.releaseTag) identities[release] = {
-			tag: options.releaseTag, assetId: artifact.releaseId, repo: options.releaseRepo,
-			...(options.releaseBaseUrl ? { baseUrl: options.releaseBaseUrl } : {}),
-		};
-		else delete identities[release];
-		const temporary = `${identitiesFile}.tmp-${process.pid}`;
-		try { writeFileSync(temporary, `${JSON.stringify(identities, null, 2)}\n`); renameSync(temporary, identitiesFile); }
-		finally { rmSync(temporary, { force: true }); }
-		await activateRelease(options.store, release, { ...options, installRuntime: true, selection: selection.optional, createdWindowsLaunchers });
-	} catch (error) {
-		try { removeCreatedWindowsLaunchers(createdWindowsLaunchers); }
-		catch (restoreError) { error.message += `\nWindows launcher cleanup failed: ${restoreError.message}`; }
-		for (const saved of snapshots) {
-			try {
-				if (!saved.exists) rmSync(saved.path, { force: true });
-				else if (saved.link) { rmSync(saved.path, { force: true }); symlinkSync(saved.link, saved.path); }
-				else if (saved.body) {
-					// Replace the directory entry; never follow a launcher symlink created during activation.
-					const temporary = mkdtempSync(join(dirname(saved.path), ".agent-restore-"));
-					try {
-						const file = join(temporary, "file");
-						writeFileSync(file, saved.body, { mode: saved.mode & 0o7777, flag: "wx" });
-						chmodSync(file, saved.mode & 0o7777);
-						renameSync(file, saved.path);
-					} finally { rmSync(temporary, { recursive: true, force: true }); }
-				}
-			} catch (restoreError) { error.message += `\nLauncher metadata restore failed: ${restoreError.message}`; }
-		}
-		throw error;
-	}
+	assertCurrentUnchanged(options.store, before);
+	await activateRelease(options, release, selection.optional);
 	const { agentDir } = agentHostDirs(options);
 	console.log(`Agent: installed private artifact ${artifact.releaseId}; ${agentDir ? `profile ${agentDir}` : "no profile selected; registrations left alone"}`);
 }
@@ -2973,6 +2694,7 @@ async function main() {
 		else if (options.agentDisable) await agentDisable(options);
 		else if (options.gc) await overlayGc(options);
 		else if (options.promote !== undefined) await promote(options);
+		else if (options.rollback) await rollback(options);
 		else await build(options, readCurrentTarget(options.store));
 	} finally {
 		releaseLock();
@@ -2994,11 +2716,6 @@ async function main() {
 }
 
 async function build(options, currentAtStart) {
-	if (options.rollback) {
-		await rollback(options.store, options);
-		return;
-	}
-
 	const declared = overlayPatches();
 	let stored = readStoreLayers(options.store);
 	if (stored === undefined) {
@@ -3117,8 +2834,7 @@ async function build(options, currentAtStart) {
 			? ["-t", `^(?!.*(?:${skipped.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})).*$`]
 			: [];
 		for (const name of skipped) console.log(`(pulando no ${process.platform}: ${name})`);
-		// Hermético: PI_*/MARK_* e NODE_OPTIONS de quem chama (ex.: PI_CACHE_RETENTION, PI_AUTOMATIC_SKILLS de
-		// uma sessão de agente) mudam o resultado dos testes upstream. `undefined` remove a chave no spawn.
+		// Evite que o ambiente da sessão (por exemplo PI_CACHE_RETENTION) altere os testes do Pi.
 		const inherited = Object.keys(process.env).filter((key) => /^(PI_|MARK_)/.test(key) || key === "NODE_OPTIONS");
 		// --retry: some upstream tests race the disk (a file read right after it appears) and fail on a
 		// busy host; a test that fails three times in a row still fails the build.
@@ -3128,16 +2844,8 @@ async function build(options, currentAtStart) {
 		});
 
 		const internalVersions = pinInternalPackages(sourceDir, manifest.officialPackage);
-		const artifacts = join(stageRoot, "artifacts");
-		mkdirSync(artifacts, { recursive: true });
-		run("npm", ["pack", "--workspace", "packages/coding-agent", "--pack-destination", artifacts], {
-			cwd: sourceDir,
-		});
-		const packed = readdirSync(artifacts)
-			.filter((name) => name.endsWith(".tgz"))
-			.map((name) => join(artifacts, name));
-		if (packed.length !== 1) fail(`Expected one package tarball, found ${packed.length}`);
-		const packedFiles = run(tarCommand(), ["-tzf", packed[0]], { capture: true }).split(/\r?\n/).map((entry) => entry.trim().replaceAll("\\", "/")).filter(Boolean);
+		const tarball = packWorkspace(sourceDir, "packages/coding-agent", join(stageRoot, "artifacts"));
+		const packedFiles = run(tarCommand(), ["-tzf", tarball], { capture: true }).split(/\r?\n/).map((entry) => entry.trim().replaceAll("\\", "/")).filter(Boolean);
 		const packedEntrypoint = `package/${pkg.bin.pi}`;
 		if (!packedFiles.includes(packedEntrypoint)) {
 			fail(`Packed package is missing the official pi entrypoint ${packedEntrypoint}`);
@@ -3173,7 +2881,7 @@ async function build(options, currentAtStart) {
 			fail("Unsafe releases directory");
 		}
 		rmSync(installDir, { recursive: true, force: true });
-		run("npm", ["install", "--global", "--prefix", installDir, "--ignore-scripts", packed[0]]);
+		run("npm", ["install", "--global", "--prefix", installDir, "--ignore-scripts", tarball]);
 		const installedPi = releaseBinary(installDir);
 		if (!existsSync(installedPi)) {
 			fail(`Installed pi entrypoint is missing; looked for ${releaseBinaryCandidates(installDir).join(", ")}`);
@@ -3226,12 +2934,9 @@ async function build(options, currentAtStart) {
 		}
 		// Entre o início da construção e agora se passaram muitos minutos. Se `current` mudou
 		// nesse intervalo, ativar aqui apagaria silenciosamente a release de outra pessoa.
-		if (!options.check) assertCurrentUnchanged(options.store, currentAtStart, { force: options.force });
-		const launcher = await activateRelease(options.store, releaseDir, options);
+		assertCurrentUnchanged(options.store, currentAtStart, { force: options.force });
+		const launcher = await activateRelease(options, releaseDir, selection.optional);
 		activated = true;
-		// A seleção só é registrada depois de uma instalação real bem-sucedida: um gate que falhou
-		// não pode mudar o que o próximo `pi overlay-update` sem flags vai instalar.
-		writeStoreLayers(options.store, selection.optional);
 		if (options.noPrune) {
 			console.log("Preserving all existing releases and overlay bundles (--no-prune)");
 		} else {
@@ -3256,7 +2961,7 @@ async function build(options, currentAtStart) {
 			);
 		} else if (error?.activationState === "unknown") {
 			console.error(
-				`Update failed during activation and the store pointers could not be restored; the active pi may have ` +
+				`Update failed during activation and recovery was incomplete; the active pi may have ` +
 					`changed. Inspect ${options.store}. Staging preserved at ${stageRoot}`,
 			);
 		} else {

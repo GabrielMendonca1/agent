@@ -1,5 +1,4 @@
-// Orchestration set: tasks that must be delegated to subagents. The fixture verdict lives in
-// checkers.mjs; the delegation verdict below reads only the sanitized job summaries (children.mjs).
+// Historical subagent fixtures: dry-run only. Current Agent uses tools.agent.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 // Own copy of tasks.mjs put(): importing it back would make the module graph circular.

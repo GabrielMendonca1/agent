@@ -61,13 +61,13 @@ function spawnAsync(cmd, args, options) {
 const preload = pathToFileURL(join(repo, 'agent/core/runtime.mjs')).href;
 
 /** `pi -p --mode json` com Agent ligado; devolve o payload enviado ao provider. */
-async function run(agent, label, extraEnv = {}) {
+async function run(agent, label, extraEnv = {}, args = []) {
 	const unusedHome = join(root, `unused-${label}`);
 	mkdirSync(unusedHome, { recursive: true, mode: 0o700 });
 	writeFileSync(join(unusedHome, 'preferences.v3.json'), `${JSON.stringify({ mode: 'complex', supportModel: null })}\n`);
 	const before = fake.messages().length;
 	const h = join(home, label.split('-')[0]);
-	const result = await spawnAsync(pi, ['-p', '--mode', 'json', '--no-session', '--model', 'anthropic/claude-sonnet-4-5', 'oi'], {
+	const result = await spawnAsync(pi, ['-p', '--mode', 'json', '--no-session', '--model', 'anthropic/claude-sonnet-4-5', ...args, 'oi'], {
 		cwd: root,
 		env: {
 			PATH: process.env.PATH, HOME: h, USERPROFILE: h, TMPDIR: root, XDG_CONFIG_HOME: join(h, '.config'),
@@ -129,6 +129,35 @@ try {
 	assert.equal(enabled.toolBytes, again.toolBytes, 'bytes do schema estáveis');
 	assert.ok(enabled.bytes < fullRun.bytes, `headless (${enabled.bytes}) não é menor que o completo (${fullRun.bytes})`);
 	ok(`prompt: completo ${fullRun.bytes} B, headless ${enabled.bytes} B; schemas: completo ${fullRun.toolBytes} B, headless ${enabled.toolBytes} B`);
+	// The full and headless profiles register boundary and prompt in opposite orders.
+	const personal = "My rules: <skills>keep this verbatim</skills>";
+	writeFileSync(join(full.agentDir, 'SYSTEM.md'), personal);
+	const closed = await run(full, 'full-sandbox', { AGENT_LTS_SANDBOX: 'on' });
+	const text = JSON.parse(closed.system).map(block => block.text).join('\n');
+	assert.match(text, /Commands run in a sandbox/);
+	assert.doesNotMatch(text, /full access to this machine|<available_skills>/);
+	assert.ok(text.includes(personal));
+	assert.doesNotMatch(text, /<agent>|tools\.agent\(|Promise\.all for parallel calls/);
+	assert.match(text, /Tools scripts can call: agent/);
+	ok('sandbox e SYSTEM.md pessoal no payload do perfil completo');
+	const limited = await run(headless, 'headless-limited', {}, ['--tools', 'read,write,edit,bash,codemode']);
+	assert.doesNotMatch(limited.system, /Tools scripts can call: agent/);
+	ok('--tools sem agent não anuncia delegação');
+	mkdirSync(join(root, '.pi'), { recursive: true });
+	writeFileSync(join(root, '.pi', 'checks.json'), '{}');
+	for (const [label, args, expected] of [
+		['read', ['--tools', 'read'], ['read']],
+		['bash', ['--tools', 'bash'], ['bash']],
+		['none', ['--no-tools'], []],
+	]) {
+		const runResult = await run(headless, `headless-${label}`, {}, args);
+		assert.deepEqual(runResult.payloadTools.filter(t => !t.defer_loading).map(t => t.name), expected);
+		assert.ok(JSON.parse(runResult.system)[0].text.startsWith(harness));
+		assert.doesNotMatch(runResult.system, /<agent>|tools\.agent\(/);
+		assert.equal(runResult.system.includes('agent checks gate'), expected.includes('bash'));
+		if (expected.includes('bash')) assert.match(JSON.stringify(runResult.payloadTools), /Timeout in seconds \(default 120\)/);
+	}
+	ok('perfis restritos preservam o prompt base e limitam as declarações das ferramentas');
 	console.log(`${checks} checks passed`);
 } finally {
 	await fake.close();

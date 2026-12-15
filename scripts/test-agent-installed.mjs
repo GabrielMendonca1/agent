@@ -273,7 +273,7 @@ try {
 		assert.ok(fake.messages().length >= 1, "nenhuma requisição chegou ao provider falso");
 		return true;
 	})());
-	test("system EFETIVO: prompt do harness, SYSTEM.md pessoal intacto, só nomes de skills; tools nativas + codemode", (() => {
+	test("system EFETIVO: prompt do harness, SYSTEM.md pessoal intacto, skills com descrição curta; tools nativas + codemode", (() => {
 		assert.equal(first.observed.length, fake.messages().length, "uma observação por requisição");
 		assert.equal(first.observed[0], systemText(0), "ctx.getSystemPrompt() != system da 1ª requisição (observação não finge)");
 		for (const [index, text] of first.observed.entries()) {
