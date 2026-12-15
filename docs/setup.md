@@ -2,16 +2,16 @@
 
 ## O que vem no Agent LTS
 
-O Agent é o Pi com um harness pequeno. O modelo recebe, nesta ordem: as oito linhas de `agent/extensions/agent/lib/harness-prompt.md` no lugar do prompt padrão do Pi, o seu `SYSTEM.md` sem alteração, o `AGENTS.md` do diretório e só os nomes das skills (uma linha por pasta de skills). As tools declaradas são `read`, `write`, `edit`, `bash` e `codemode`; qualquer outra tool instalada, inclusive as de servidores MCP, é chamada de dentro do `codemode`.
+O [prompt base](../agent/extensions/agent/lib/harness-prompt.md) precede o `SYSTEM.md` selecionado pelo Pi. A sessão principal recebe também as instruções do diretório, os nomes e caminhos das skills visíveis e avisos das integrações ativas. Por padrão, as cinco ferramentas diretas são `read`, `write`, `edit`, `bash` e `codemode`. O prompt base descreve esse conjunto padrão. Com `--tools` ou `--no-tools`, valem as ferramentas que o Pi realmente habilitou.
 
 | Extensão | O que faz |
 |---|---|
-| `agent/prompt.ts` | Troca o prompt padrão do Pi pelo do harness, reduz o bloco de skills aos nomes e liga o `codemode`. |
+| `agent/prompt.ts` | Troca o prompt padrão do Pi pelo do harness, anuncia as skills disponíveis e liga o `codemode`. |
 | `agent/meter.ts` | Depois de cada turno, uma linha com tamanho do contexto, tokens, custo, tempo e o saldo do orçamento. Orçamento opcional: `--budget <usd>`, `AGENT_BUDGET_USD` ou `/budget <usd>`. |
-| `agent/boundary.ts` | Aberta por padrão: os comandos rodam com as credenciais do usuário e acesso total à máquina. `AGENT_LTS_SANDBOX=on` fecha: `bash` sob sandbox do SO, escrita limitada ao projeto e seus worktrees, credenciais só com `/grant credentials` (ou `AGENT_GRANT`), `/revoke` desfaz. Timeout padrão do `bash`: 120 s. |
+| `agent/boundary.ts` | Aberta por padrão: os comandos rodam com as credenciais do usuário e acesso total à máquina. `AGENT_LTS_SANDBOX=on` restringe escrita e credenciais. No macOS, `bash` roda no sandbox do sistema; nos outros sistemas, fica indisponível nesse modo. `/grant credentials` libera credenciais e `/revoke` desfaz as concessões. Timeout padrão do `bash`: 120 s. |
 | `agent/child.ts` | `tools.agent` no `codemode`: inicia outra instância do Agent para uma tarefa, sem contexto do projeto ou histórico. |
-| `agent/mm.ts` | Com o binário `mm` no PATH, registra `mm mcp --harness pi` como servidor MCP `megamind`; as tools dele ficam no `codemode`. Sem `mm`, nada. |
-| `agent/accounts.ts` | `/accounts`: contas por provider no perfil local. |
+| `agent/mm.ts` | Conecta a sessão à API local do `mm` quando disponível. O modelo acessa o servidor MCP `megamind` pelo `codemode`. |
+| `agent/accounts.ts` | `/accounts`: contas por provider no perfil local. [Seleção, espelhamento e cotas (EN)](accounts.md). |
 | `agent/tui/` | TUI: editor e rodapé nativos, seletor `/skill`, cards de tools, temas claro/escuro. |
 | `agent/whimsical.ts` | Frases enquanto o modelo pensa; `"-whimsical"` em `extensions[]` desliga. |
 | `brain-live/cache-keeper.ts` | Mantém o cache Anthropic quente com a sessão ociosa e mostra `/cache` (ver [Custo](#custo-o-que-roda-sem-prompt)). |
@@ -53,15 +53,13 @@ O retorno é `{ model, text, truncated, metrics }`. Retorne apenas `text` se o p
 
 ## Instalação por artefato
 
-A chave pública oficial ainda não está provisionada. Sem uma chave configurada, a instalação remota é recusada. Veja [como provisionar a chave](#provisionar-a-chave-de-assinatura-mantenedor). Para instalar offline, use `AGENT_RELEASE_DIR` ou `--install-artifact <arquivo>`: esses modos conferem SHA-256 contra `SHA256SUMS`, sem verificar a assinatura Ed25519.
+Antes da primeira sessão, use uma chave de API autorizada para clientes de terceiros. Para evitar gravar credenciais em outros CLIs e aquecer o cache Anthropic com chamadas potencialmente pagas, defina `PI_ACCOUNTS_MIRROR=0` e `AGENT_CACHE_KEEPER=0` no ambiente. Veja [contas e cotas (EN)](accounts.md) e [custos](#custo-o-que-roda-sem-prompt).
 
-A v0.1.0 contém somente darwin-arm64 e não traz `latest.json` nem `SHA256SUMS.sig`, então não é instalável pelo canal HTTPS assinado. A primeira release assinada ainda não foi publicada.
-
-Nota: a instalação no Windows nativo e o workflow no GitHub Actions ainda não foram validados.
+Os instaladores já trazem a chave pública para verificar as [releases assinadas](#assinatura-e-cadeia-de-confiança). Para instalar offline, `AGENT_RELEASE_DIR` ou `--install-artifact <arquivo>` conferem SHA-256 contra `SHA256SUMS`, **sem** verificar a assinatura Ed25519.
 
 Pré-requisitos: Bash em macOS/Linux, ou PowerShell em Windows x64. Node não é exigido na máquina: o instalador provê o Node 24 portátil em `<store>/node` (seção Node portátil). O canal HTTPS não usa `gh`; repositório privado exige `AGENT_RELEASE_TOKEN`. Em Windows x64 nativo, também instale **Git for Windows** (Git Bash é usado pelo shell do Pi). Em macOS/Linux, não precisa de Git; nenhuma plataforma precisa de npm, clone ou build na máquina do consumidor. Não use WSL para instalar o pacote win32-x64.
 
-Com uma release publicada e assinada e a chave oficial provisionada, instale em uma linha (repositório público, sem token):
+macOS ou Linux:
 
 ```sh
 curl -fsSL https://github.com/GabrielMendonca1/agent/releases/latest/download/install.sh | bash
@@ -132,10 +130,6 @@ node scripts/agent-update.mjs --install-artifact /caminho/agent-<id>-<os>-<arch>
 # O arquivo SHA256SUMS deve estar no mesmo diretório do archive local.
 ```
 
-### Estado sem chave pública
-
-Com a chave ainda vazia, a instalação remota por `install.sh` ou `install.ps1` executa nesta ordem: (1) provisiona o Node portátil em `<store>/node`, se necessário, o que faz conexão com `nodejs.org` (ou `AGENT_NODE_BASE_URL`); (2) só então falha com `Release public key is not configured`. Nenhuma release é baixada e o Agent não é ativado, mas o Node fica instalado no store. Essa ordem é a atual. A instalação offline (`AGENT_RELEASE_DIR`) não usa a chave: confere só SHA-256 e funciona sem ela, com Node do sistema ou portátil já existente, sem conexão.
-
 ### Canal HTTPS, variáveis e origem
 
 Sem `gh`, o instalador, `agent update` e `--install-artifact latest|<tag>` leem a release por HTTPS:
@@ -165,8 +159,7 @@ Sem `gh`, o instalador, `agent update` e `--install-artifact latest|<tag>` leem 
   4. só então extrai e ativa.
 - `install.sh` e `install.ps1` fazem a mesma cadeia antes de executar o bootstrap: assinatura de `SHA256SUMS` com a chave embutida; SHA-256 de `latest.json` e de `agent-distribution.mjs` contra `SHA256SUMS`; só então gravam o módulo e o executam. O `agent-distribution.mjs` verifica o tarball de novo antes de extrair.
 - A assinatura prova origem e bytes, não frescor. Um mirror pode servir uma release antiga assinada. Para fixar uma versão, use a tag.
-- Chave pública: constante `RELEASE_PUBLIC_KEY_PEM` em três arquivos: `scripts/lib/agent-distribution.mjs`, `scripts/install.sh` e `scripts/install.ps1` (dentro do bootstrap embutido). Hoje está vazia nos três. Sem ela, `agent update` e `--install-artifact latest|<tag>` falham antes de qualquer conexão com `no Ed25519 release public key configured`, e o bootstrap com `Release public key is not configured`. `--install-artifact <arquivo>` local não usa a chave.
-- Offline não tem verificação Ed25519 (ver acima).
+- O workflow de publicação exige que `RELEASE_PUBLIC_KEY_PEM` em `scripts/lib/agent-distribution.mjs`, `scripts/install.sh` e `scripts/install.ps1` corresponda à chave de assinatura.
 
 ### Dependências externas (skills)
 
@@ -238,9 +231,7 @@ Artefatos históricos **v1/v2** continuam imutáveis e usam config **v1**, com `
 
 ## Provisionar a chave de assinatura (mantenedor)
 
-Esta seção é procedimento humano. Nenhum passo aqui é executado pelo código do repositório nem por este change.
-
-Estado: não há chave pública oficial embutida. Até a provisão, instalações remotas falham fechado. Não afirme que produção tem chave enquanto o passo 3 não estiver mergeado.
+A chave pública já está provisionada. Este procedimento serve para um canal novo, não para instalar ou atualizar o Agent. Trocar a chave no código não atualiza a confiança das instalações anteriores.
 
 1. Gerar o par uma única vez, fora do repositório (o `.gitignore` não cobre `*.pem`). Em macOS/Linux:
 
@@ -271,15 +262,15 @@ O job `publish` do workflow (só com `workflow_dispatch` e `publish=true`) lê e
 OUT="$(mktemp -d)/dist"
 node scripts/agent-dist.mjs --merge <dir-mac> <dir-win> --out "$OUT" --tag vX.Y.Z \
   --sign-key "$HOME/agent-release-keys/release-private.pem"
-node --input-type=module -e '
+OUT="$OUT" node --input-type=module -e '
   import { readFileSync } from "node:fs";
   import { verifyManifestSignature } from "./scripts/lib/agent-distribution.mjs";
-  verifyManifestSignature(process.argv[1] + "/SHA256SUMS", process.argv[1] + "/SHA256SUMS.sig", readFileSync(process.argv[2], "utf8"));
+  verifyManifestSignature(process.env.OUT + "/SHA256SUMS", process.env.OUT + "/SHA256SUMS.sig", readFileSync(process.env.HOME + "/agent-release-keys/release-public.pem", "utf8"));
   console.log("assinatura ok");
-' "$OUT" "$HOME/agent-release-keys/release-public.pem"
+'
 ```
 
-Para testar o caminho HTTPS completo sem publicar, sirva o dist em um servidor loopback de teste e use `AGENT_RELEASE_BASE_URL=http://127.0.0.1:<porta>`, com `AGENT_RELEASE_PUBLIC_KEY="$(cat "$HOME/agent-release-keys/release-public.pem")"` (conteúdo PEM, não caminho) quando a chave embutida ainda não existir. Não use `gh release create` nem o workflow de publicação para esse teste.
+Para testar o caminho HTTPS completo sem publicar, sirva o dist em um servidor loopback de teste e use `AGENT_RELEASE_BASE_URL=http://127.0.0.1:<porta>`, com `AGENT_RELEASE_PUBLIC_KEY="$(cat "$HOME/agent-release-keys/release-public.pem")"` (conteúdo PEM, não caminho) para um canal de teste. Não use `gh release create` nem o workflow de publicação para esse teste.
 
 Rotação e perda da privada não estão definidas no código. Perda impede novas releases com a chave embutida. Comprometimento exige decisão do mantenedor e nova versão do instalador com outra chave; não publique com chave comprometida.
 
@@ -319,7 +310,7 @@ Para assinar (exige tag e chave juntas): acrescente `--tag <tag> --sign-key <cha
 
 Em Windows o staging usa nomes curtos (`ad-*`, `h`, `s`); `AGENT_DIST_TMP` permite escolher uma raiz curta gravável (no CI: `C:\adtmp`). Variáveis essenciais do Windows são preservadas ao filtrar credenciais do ambiente de build. Recomenda-se uma raiz curta também para checkout e instalação.
 
-O workflow `.github/workflows/agent-dist.yml` aceita `workflow_dispatch` ou push na branch `ci/agent-dist`. Constrói em 4 plataformas (darwin-arm64, linux-x64, linux-arm64, win32-x64) com Node 24 e salva artifacts `agent-<plataforma>`. Os smokes Linux e Windows instalam o dist local (`AGENT_RELEASE_DIR`) em HOME/store temporários, com perfil Mark falso, e verificam que nenhuma credencial é criada. O job `publish` faz o merge dos 4 hosts com `--tag` (macOS Intel/darwin-x64 não é mais publicado), assina com `AGENT_RELEASE_SIGNING_KEY` (falha se ausente) e cria ou atualiza a release com `dist/*`, incluindo `latest.json` e `SHA256SUMS.sig`. Nenhuma execução no GitHub foi feita nesta integração.
+O workflow `.github/workflows/agent-dist.yml` aceita `workflow_dispatch` ou push na branch `ci/agent-dist`. Constrói em 4 plataformas (darwin-arm64, linux-x64, linux-arm64, win32-x64) com Node 24 e salva artifacts `agent-<plataforma>`. Os smokes Linux e Windows instalam o dist local (`AGENT_RELEASE_DIR`) em HOME/store temporários, com perfil Mark falso, e verificam que nenhuma credencial é criada. O job `publish` faz o merge dos 4 hosts com `--tag` (macOS Intel/darwin-x64 não é mais publicado), assina com `AGENT_RELEASE_SIGNING_KEY` (falha se ausente) e cria ou atualiza a release com `dist/*`, incluindo `latest.json` e `SHA256SUMS.sig`. [Execução da v1.0.4](https://github.com/GabrielMendonca1/agent/actions/runs/49157271906).
 
 Onde cada job roda é decidido por variáveis de repositório (Settings → Secrets and variables → Actions → Variables, ou `gh variable set`). O valor é o JSON de `runs-on`; variável vazia ou ausente usa o runner hospedado do GitHub.
 
@@ -342,9 +333,7 @@ Os checks de UI/inferência precisam do Pi recém-compilado. Não atualize o per
 
 ```sh
 export AGENT_STORE="$H/store" AGENT_PI_ROOT="$H/store/current/lib/node_modules/@earendil-works/pi-coding-agent"
-node -e 'for (const c of require("./.pi/checks.json").checks) console.log(c.cmd)' | while read -r cmd; do
-  sh -c "$cmd" >/dev/null 2>&1 && echo "ok   $cmd" || echo "FAIL $cmd"
-done
+node scripts/agent-checks.mjs run
 ```
 
 Todos precisam passar antes de publicar. Endpoints de inferência dos checks são fixtures locais; isso não substitui uma validação de login real feita pelo usuário.
@@ -355,8 +344,10 @@ Requer Git, npm e Node >=22.19. `node scripts/agent-update.mjs --prepare` constr
 
 ### Skills
 
-- O modelo vê só os nomes das skills e onde ficam; lê o `SKILL.md` quando decide usar uma. As de `agent/skills/system/` e a `megamind` são anunciadas; `design/` e `dev/` (incluindo `/skill:pr`) ficam sob demanda. Skills pessoais em `~/.agents/skills` ou `<perfil>/skills` também são anunciadas, salvo exclusão nas settings (por exemplo `!nome`) ou `disable-model-invocation: true`.
-- `/skill` ou `/skill:` abre o catálogo agrupado por categoria.
+- O modelo vê nomes e caminhos. Para `computer-use`, `plan` e `megamind`, vê também a descrição curta do `SKILL.md`. Só usa `plan` quando o usuário pede um plano ou invoca a skill, não para organizar o próprio trabalho. As de `agent/skills/system/` e a `megamind` são anunciadas; `creative-ui`, `impeccable`, `humanizer`, `repeat` e `teach` ficam sob demanda. Skills pessoais em `~/.agents/skills` ou `<perfil>/skills` também são anunciadas, salvo exclusão nas settings (por exemplo `!nome`) ou `disable-model-invocation: true`.
+- `/skill` ou `/skill:` abre o catálogo agrupado por categoria. A [extensão de prompt](../agent/extensions/agent/prompt.ts) filtra só o anúncio, sem alterar o catálogo do Pi. Um Agent filho inicia sem skills.
+- `/skill:plan …` reúne as decisões em uma página HTML interativa que funciona offline. Para devolver as respostas, use **Respond → Copy response** e cole no chat. Para planos compartilhados, a resposta pode identificar a revisão (`scheduled-send@v2`). `/skill:megamind` inclui a coordenação de metas e o registro de decisões; a página não envia nada sozinha.
+- `/skill:creative-ui jury …` avalia um site sem alterá-lo. `/skill:impeccable` reúne as opções de design em uma skill, sem instalar a CLI externa. [Fontes e adaptações](../agent/skills/CREDITS.md).
 
 ## Estado da instalação e limpeza
 
@@ -390,28 +381,30 @@ O Agent traz o próprio Pi dentro do store, em releases imutáveis. Um Pi global
 
 Pi novo só chega com artefato novo. Quem faz o quê:
 
-- Mantenedor: reaplica os 13 patches de `overlay/manifest.json` sobre o Pi upstream novo, passa o portão e publica o artefato.
+- Mantenedor: reaplica os patches de `overlay/manifest.json` sobre o Pi upstream novo, passa o portão e publica o artefato.
 - Consumidor: roda `agent update`.
 
-Nenhum patch é necessário para as extensões carregarem; eles dão funcionalidade. Linhas: inserções/remoções de `git apply --stat`, testes incluídos. Fragilidade: risco de conflito num port, pelo quanto o patch mexe em arquivo central do upstream.
+A lista e a ordem de aplicação ficam no [manifesto](../overlay/manifest.json). Linhas: inserções/remoções de `git apply --stat`, testes incluídos. Fragilidade: risco de conflito num port, pelo quanto o patch mexe em arquivo central do upstream.
 
 | Patch | Função | Linhas | Fragilidade |
 |---|---|---|---|
 | `pi-black` | Lane Anthropic OAuth com identidade Claude Code (2.1.322), sem message threads. | +525/−15 | Média: arquivo novo, mas edita `anthropic-messages.ts`. |
-| `garime-frame` | Moldura, margens e tema da TUI. | +624/−81 | Alta: 14 arquivos, componentes e `interactive-mode.ts`. |
+| `garime-frame` | Moldura, tema, progresso e widgets no fim da conversa. | +726/−94 | Alta: 18 arquivos, componentes e `interactive-mode.ts`. |
 | `pi-account-env` | Conta por projeto via `PI_ACCOUNT_<PROVIDER>`. | +887/−9 | Média: arquivo novo, mas edita `auth-storage.ts` e `model-runtime.ts`. |
-| `transcript-feedback` | Widgets e recap local após o transcript. | +2134/−17 | Alta: maior patch, 12 arquivos, `interactive-mode.ts`. |
 | `stream-markdown` | Agrupa deltas por quadro e `PI_TUI_HZ`. | +288/−6 | Alta: `interactive-mode.ts` e `tui.ts`. |
-| `agent-skill-curation` | Curadoria opt-in do anúncio de skills. | +129/−1 | Baixa: um arquivo de código. |
-| `codemode-typed-results` | Resultados estruturados de read/grep/find em scripts. | +104/−8 | Baixa: acréscimos nas tools. |
-| `codemode-background` | Codemode em segundo plano após 5 min, saída parcial e cancelamento. | +340/−156 | Alta: reescreve boa parte de `execute.ts`. |
-| `tool-load-append` | Tool carregada no meio da sessão não reescreve o system prompt. | +211/−26 | Média: `agent-session.ts`. |
+| `codemode-typed-results` | Resultados estruturados de read/grep/find em scripts. | +103/−7 | Baixa: acréscimos nas tools. |
+| `codemode-background` | Codemode em segundo plano após 5 min, saída parcial e cancelamento. | +213/−12 | Média: separa o tempo de espera do executor do Pi. |
+| `tool-load-append` | Tool carregada no meio da sessão não reescreve o system prompt. | +209/−25 | Média: `agent-session.ts`. |
 | `cc-hidden-tool-names` | No OAuth Anthropic, `Bash`/`Read` de tool escondida voltam em minúsculas. | +22/−2 | Baixa: poucas linhas, mas no mesmo arquivo de `pi-black`. |
 | `auth-guidance-short` | Avisos de falta de login/modelo/chave e diálogo de login do Bedrock sem "See:" e sem os caminhos de `providers.md`/`models.md`. | +47/−12 | Baixa: uma função em `auth-guidance.ts` e três linhas em `interactive-mode.ts`. |
 | `mcp-structured-content` | Chamada direta de tool MCP mostra ao modelo o `structuredContent` que o texto do servidor não traz. | +103/−6 | Baixa: uma função em `extensions/mcp/tools.ts`. |
 | `chat-model-visibility` | `/model` e a busca exata do chat escondem o provider `openrouter`; Google e Gemini aparecem. | +37/−17 | Média: `model-selector.ts` e `interactive-mode.ts`. |
 
+O Pi 1.10.0 já oferece `gpt-6.3-astra` em `openai` e `openai-codex` sem backport.
+
 ## Avisos da TUI e como desligar
+
+Ao terminar, o Agent mostra duração, estado, horário e um `∴ resumo:` da última resposta. A extensão seleciona frases da própria resposta, priorizando uma conclusão explícita e ressalvas próximas. Não faz outra chamada ao modelo, não grava o resumo na sessão e não o envia no próximo turno. Ao retomar, reconstrói o cartão a partir das mensagens salvas.
 
 | Aviso | Desligar |
 |---|---|
@@ -419,7 +412,7 @@ Nenhum patch é necessário para as extensões carregarem; eles dão funcionalid
 | "Update Available ... Run agent update" | Já desligado: o launcher do Agent exporta `PI_SKIP_VERSION_CHECK=1` quando a variável não está definida. `PI_SKIP_VERSION_CHECK=` (vazio) religa. |
 | "Package Updates Available" | Só `PI_OFFLINE=1` ou `--offline`. |
 | Changelog após troca de versão do Pi | Não desliga. `collapseChangelog: true` reduz a uma linha. Só aparece em sessão nova. |
-| Cabeçalho e detalhes de startup | `quietStartup: true` esconde os dois; `"header"` mantém o cabeçalho e esconde os detalhes. |
+| Cabeçalho e detalhes de startup | `quietStartup: "header"` é o padrão para novos perfis: mantém o cabeçalho sem listar recursos. `true` esconde ambos, `false` mostra ambos. A atualização preserva preferências existentes. |
 | Frases enquanto o modelo pensa ("Schlepping...") | Extensão `whimsical`: `"-whimsical"` em `extensions[]`. Ver abaixo. |
 | "No models available. Run agent auth login <provider> in your shell, or use /login in the interactive session." | Some ao fazer `/login` ou configurar uma chave. Os caminhos de `docs/providers.md` e `docs/models.md` que vinham abaixo foram removidos pelo patch `auth-guidance-short`. |
 | "You can also use an AWS profile, IAM keys, or role-based credentials." (`/login` do Amazon Bedrock) | Só aparece nesse diálogo. O "See:" e o caminho de `docs/providers.md` que vinham abaixo foram removidos pelo patch `auth-guidance-short`. |
@@ -444,7 +437,7 @@ Chamadas pagas que não saem de uma mensagem sua. Todas usam a sua conta ou chav
 
 | Recurso | Gatilho | Padrão | Desligar |
 |---|---|---|---|
-| Cache-keeper | Sessão ociosa, modelo Anthropic com `cache_control`. Reenvia o último payload inteiro com `max_tokens` 1 a 90% do TTL: a cada 54 min (TTL 1h) ou 4 min 30 s (TTL 5 min). | Ligado. | `AGENT_CACHE_KEEPER=0` |
+| Cache-keeper | Sessão ociosa, modelo Anthropic com `cache_control`. Reenvia o último payload com saída limitada, a 90% do TTL: a cada 54 min (TTL 1h) ou 4 min 30 s (TTL 5 min). | Ligado. | `AGENT_CACHE_KEEPER=0` |
 | Compactação ociosa | Contexto ≥ 200k tokens e o aquecimento acabou, nunca antes de 54 min parado; agente ocioso, sem fila e editor vazio. Resume no modelo selecionado. | Desligada. | Liga com `AGENT_IDLE_COMPACT=1`. |
 | Compactação por limiar | A do Pi, ao chegar no limite do contexto. Com cache quente o cache keeper pode adiá-la por alguns turnos, nunca além do limite duro. | Ligada. | Não há variável. |
 
@@ -455,7 +448,7 @@ Prompt cache: o launcher define `PI_CACHE_RETENTION=long` (TTL 1h) quando a vari
 Cache-keeper em detalhe:
 
 - Só Anthropic Messages API, com o mesmo provider/modelo do último request real.
-- Janela de aquecimento: 3h de ociosidade com menos de 30 pausas registradas no projeto; depois, aprendida das pausas, até 24h. Pausas ficam em `<perfil>/cache-keeper/<hash do cwd>.json`.
+- Até três pings por pausa, a 90% de cada TTL. Não tenta renovar se o prazo já expirou (por exemplo, após o computador dormir). Não lê nem grava o histórico de pausas por projeto. Os arquivos antigos ficam intactos.
 - Teto por ping: `AGENT_CACHE_KEEPER_MAX_PING_USD` (padrão US$ 0,50). Teto por sessão: `AGENT_CACHE_KEEPER_MAX_SESSION_USD` (padrão US$ 5; `0` desliga os pings). A cada tentativa, o keeper soma a estimativa de leitura de cache e saída máxima; não agenda outro ping se o saldo não cobrir a próxima estimativa. O teto vale por sessão, inclusive ao retomá-la. O orçamento aparece em `/cache`; o rodapé indica quando o teto impede o aquecimento. É um teto de custo estimado, não de cobrança: um ping que erra o cache paga escrita antes de parar.
 - Thinking com budget fixo B: o ping usa `max_tokens` B+1 e só sai se o pior caso couber no teto e em 25% da perda evitada; senão é pulado. Sem thinking, ou thinking adaptive, `max_tokens` 1.
 - Para no primeiro ping sem acerto, em qualquer entrada sua e no fim da sessão.
@@ -472,20 +465,34 @@ O código de `agent/` não depende de caminhos fixos no diretório pessoal nem d
 | prompt, meter, boundary | Locais; nada a configurar. |
 | child | Usa a instalação do Agent que iniciou o pai. Não depende de `mm`. |
 | mm | Sem o binário `mm` no PATH, não registra nada. |
-| accounts | Preserva autenticação e contas locais do usuário; nenhuma credencial é copiada de outro perfil. Mirror só opera com dados locais existentes. |
+| accounts | O espelhamento, ligado por padrão, pode gravar credenciais nos locais usados pelo Codex e Claude Code. `PI_ACCOUNTS_MIRROR=0` desliga essa integração. |
 | tui, whimsical | Código local, não depende de serviço Garime. Recursos interativos guardados por modo/UI. |
 | cache-keeper | Só age com provider Anthropic; estado em `<perfil>/cache-keeper`. |
 
 ## Verificação
 
-A verificação permanente é o portão de checks em `.pi/checks.json`; cada check é um `scripts/test-*.mjs`:
+[`.pi/checks.json`](../.pi/checks.json) declara os checks. No checkout, use o executor do próprio repositório:
 
 ```sh
-node -e 'for (const c of require("./.pi/checks.json").checks) console.log(c.cmd)' | while read -r cmd; do ORCA_BACKGROUND_LAUNCH=1 sh -c "$cmd" || exit; done
+node scripts/agent-checks.mjs list   # nomes e comandos
+node scripts/agent-checks.mjs gate   # compara falhas com a base; --base <commit> escolhe a referência
+node scripts/agent-checks.mjs run    # exige que todos passem
 ```
+
+`gate` só trata uma falha como herdada se a base declarar o mesmo nome, comando, recurso e timeout e o check também falhar lá. Isso não prova que a causa é a mesma. Para uma release, use `run`.
+
+### Trabalho local pesado (piloto no macOS)
+
+Requer uma versão de `mm` no PATH com `mm run` e `mm top`. Confira `mm top --json` antes de iniciar o Agent com `MM_RESOURCE_GOVERNOR=1 agent`. Sem essa variável, nada muda. O CLI também funciona por conta própria: `mm run --heavy -- cargo test --locked` ou `mm run --exclusive -- bun run test:scripts`.
+
+Há **uma vaga por usuário local** para os comandos participantes em todos os worktrees. A pressão de memória é apenas um aviso: nunca suspende processos nem impede novas admissões. Mesmo sob pressão crítica, uma vaga livre permite iniciar o comando. Uma vaga ocupada permite até cinco minutos de espera; o timeout da execução começa depois. Ao chamar o executor de checks inteiro de outro processo, dê tempo para todas as esperas e execuções. Uma expiração de fila não é um teste herdado nem motivo para tentar de novo automaticamente.
+
+- O `bash` do Agent e `agent checks` reconhecem chamadas diretas simples de `cargo build/check/test/bench/clippy`, `bun test` e `bun run test:scripts`. Não interpretam programas de shell. Para uma compilação com aspas, redirecionamento ou várias etapas, o modelo pode marcar `heavy: true` no `bash`. Use um comando por vez, em primeiro plano.
+- No `.pi/checks.json`, marque scripts com `"resource": "heavy"` ou `"resource": "exclusive"` (por exemplo, a suíte completa de API). As duas opções compartilham a mesma vaga neste piloto. Não envolva o executor inteiro com `mm run`: os checks leves não precisam da vaga. Um comando filho com `MM_RUN_ACTIVE` já participa da execução do pai.
+- `mm top` mostra a fila. O piloto não muda o shell global, não controla comandos externos sem adesão e não substitui limites de memória do SO.
 
 `agent-startup` usa o Pi instalado, com HOME, agent-dir, cwd e store temporários e sem credenciais herdadas. Carrega os registros instalados e abre `pi --mode json -p`, conferindo que as tools são exatamente `read`, `write`, `edit`, `bash` e `codemode`. O provider aponta para loopback fechado com chave fictícia; não há inferência real. `agent-installed` faz o mesmo pelo artefato instalado com um provider falso e confere o system prompt de cada requisição, além de rollback e arquivos pessoais intactos.
 
 ## Contexto do projeto e regras
 
-O Pi lê o `AGENTS.md` do diretório e o injeta uma vez; o `~/.agent/SYSTEM.md` é seu e entra logo depois do prompt do harness, sem alteração. Neste repositório, `.agent/rules.md` e `.agent/header.md` são as fontes das regras do projeto, e o `AGENTS.md` aponta para elas.
+O Pi carrega `AGENTS.md` na sessão principal. Neste repositório ele é gerado a partir de `.agent/header.md` e `.agent/rules.md`. O `SYSTEM.md` do perfil fica em `~/.agent`; `.pi/SYSTEM.md` do projeto tem prioridade na sessão principal, mas [não no filho](#iniciar-outra-instância-do-agent).

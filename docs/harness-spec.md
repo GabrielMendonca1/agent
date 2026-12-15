@@ -1,5 +1,7 @@
 # Spec — evolução do harness (5 movimentos)
 
+> Plano histórico de novembro de 2026. Não descreve o [Agent LTS](lts.md).
+
 Estado: aprovada em 2026-11-25 com as decisões abaixo; implementação começa pelo item 0. Base: `main` em `c11f098`. Fatos levantados no código (arquivo:linha) em 2026-11-25.
 
 Ordem de execução proposta: **0 → 1 → 2 → 3 → 4**. A suíte de evals entra primeiro numa versão mínima, porque medir os ganhos de 1 a 4 exige uma linha de base de antes das mudanças.

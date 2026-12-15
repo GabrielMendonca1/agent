@@ -2,25 +2,23 @@
 
 Um consumidor externo localiza a instalação por caminho, em tempo de execução. Não importa código deste repositório, não escreve no store nem no settings do Pi. O consumidor de referência hoje é o Superagent (`~/Projects/superagent`, `src/infra/mark-release.ts`, `scripts/lib/superagent-loader.mjs`).
 
-## Hoje (instalação Mark) e Agent
+## Mark (legado) e Agent LTS
 
-A coluna "Hoje" descreve o que o Superagent lê agora, numa instalação feita com os nomes antigos. A coluna "Agent" é o que uma instalação feita por este repositório produz.
-
-| Item | Hoje | Agent |
+| Item | Mark | Agent |
 |---|---|---|
 | Store | `~/.local/share/pi-overlay` | `~/.local/share/agent` |
 | Configuração do runtime | `<store>/mark-ii/config.json` | `<store>/runtime/config.json` |
 | Releases do runtime | `<store>/mark-ii/releases/` | `<store>/runtime/releases/` |
 | Raiz da release | `<store>/mark-ii/releases/<artifactId>/mark` | `<store>/runtime/releases/<artifactId>/agent` |
-| Extensões de worker | `<raiz>/extensions/brain-live/…` | `<raiz>/extensions/brain-live/…` (na árvore: `agent/extensions/brain-live`) |
+| Extensões | `<raiz>/extensions/brain-live/…` | `<raiz>/extensions/agent/` e `<raiz>/extensions/brain-live/` |
 | Skills da release | `<raiz>/skills` | `<raiz>/skills` |
 | Raiz do Pi (SDK) | `<store>/current/lib/node_modules/@earendil-works/pi-coding-agent` | igual, com o store novo |
 | Override da raiz do Pi | `MARK_JUICE_PI_ROOT` | `AGENT_PI_ROOT` (v3); `AGENT_JUICE_PI_ROOT` somente legado |
-| Tools exigidas | `checks`, `plan`, `subagent`, `jobs` | inalteradas |
+| Tools diretas | `checks`, `plan`, `subagent`, `jobs` | `read`, `write`, `edit`, `bash`, `codemode` |
 
 ## Bootstrap Windows x64 nativo
 
-A chave pública oficial ainda não está provisionada: sem uma chave configurada, a instalação remota é recusada. Requisitos: Git for Windows disponível para o shell do Pi. Node não é exigido: o instalador usa o Node 24 portátil em `<store>\node\current` (`AGENT_USE_SYSTEM_NODE=1` usa Node >=22.19 do sistema). Repositório público não precisa de token; repositório privado exige `AGENT_RELEASE_TOKEN` (ou `GITHUB_TOKEN`). `gh` não é usado. Não usar o pacote Linux via WSL. Releases novas incluem `agent-<releaseId>-win32-x64.tar.gz`, o tarball darwin-arm64, `SHA256SUMS`, `SHA256SUMS.sig`, `latest.json`, `agent-distribution.mjs`, `install.sh` e `install.ps1`. A v0.1.0 tem apenas darwin-arm64; formato do tarball e campos existentes não mudaram.
+Os instaladores oficiais trazem a chave pública para verificar a assinatura Ed25519 de `SHA256SUMS`. A confiança no script inicial depende da origem HTTPS. Requisitos: Git for Windows disponível para o shell do Pi. Node não é exigido: o instalador usa o Node 24 portátil em `<store>\node\current` (`AGENT_USE_SYSTEM_NODE=1` usa Node >=22.19 do sistema). Repositório público não precisa de token; repositório privado exige `AGENT_RELEASE_TOKEN` (ou `GITHUB_TOKEN`). `gh` não é usado. Não usar o pacote Linux via WSL. Releases novas incluem `agent-<releaseId>-win32-x64.tar.gz`, o tarball darwin-arm64, `SHA256SUMS`, `SHA256SUMS.sig`, `latest.json`, `agent-distribution.mjs`, `install.sh` e `install.ps1`. A v0.1.0 tem apenas darwin-arm64; formato do tarball e campos existentes não mudaram.
 
 Comandos que um app pode executar, sem modificar política de execução nem PATH (forma com arquivo; `irm | iex` não recebe `--adopt-launcher` nem `--store`):
 
@@ -84,21 +82,11 @@ Para consumo estruturado, leia `active.json`; campos existentes permanecem inalt
 - `enabled`: `false` significa runtime desligado; o consumidor falha fechado.
 - `artifactId`: string `^[\w.-]+$`; nomeia o diretório em `releases/`.
 
-Configs v2 acompanham artefatos internos v3: não têm `juiceHome`. Configs v1 e artefatos v1/v2 são históricos e preservam o contrato de accounting histórico para rollback. `piRoot` e `resourceReceipt` pertencem ao updater; o consumidor não deve editá-los. O preload novo fica em `agent/core/runtime.mjs`, mas v3 usa `AGENT_RUNTIME_ENABLED=1` e `AGENT_PI_ROOT` absoluto, sem accounting. Filhos usam `AGENT_CHILD=1`. A tool `subagent` está sempre ligada na sessão principal; filhos não lançam subagentes. Não há modo de sessão nem variável para desligar. Preferências (só `supportModel`) ficam em `PI_CODING_AGENT_DIR` (default `~/.agent`).
+Configs v2 acompanham artefatos internos v3: não têm `juiceHome`. Configs v1 e artefatos v1/v2 são históricos e preservam o contrato de accounting histórico para rollback. `piRoot` e `resourceReceipt` pertencem ao updater; o consumidor não deve editá-los. O preload novo fica em `agent/core/runtime.mjs`, mas v3 usa `AGENT_RUNTIME_ENABLED=1` e `AGENT_PI_ROOT` absoluto, sem accounting. Filhos usam `AGENT_CHILD=1`.
 
-## Extensões de worker
+## Delegação no LTS
 
-Relativas a `<raiz>/extensions/brain-live`. Todas obrigatórias; falta de qualquer uma é erro.
-
-- `checks/`
-- `jobs/`
-- `subagent/`
-- `plan.ts`
-- `loop-guard.ts`
-- `compaction.ts`
-- `vault-runtime.ts`
-
-Depois do carregamento, as tools `checks`, `plan`, `subagent` e `jobs` precisam estar registradas e ativas. Os nomes das tools e dos arquivos acima não mudam no Agent.
+Não procure `subagent`, `jobs`, `plan` ou `checks` entre as ferramentas. Uma tarefa independente roda por [`tools.agent` dentro do `codemode`](setup.md#iniciar-outra-instância-do-agent); o filho não delega. `agent checks` é um comando de terminal. Consumidores que dependem das ferramentas antigas precisam migrar antes de exigir o LTS.
 
 ## O que o consumidor precisa trocar
 

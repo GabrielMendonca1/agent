@@ -1,5 +1,7 @@
 # Megamind Agent protocol
 
+> Historical protocol. For Agent LTS, see [the current integration](setup.md#o-que-vem-no-agent-lts) and [the mm client](../agent/extensions/agent/mm.ts).
+
 ## Enrollment and profile selection
 
 The app writes `~/.config/megamind/active.json` and one file per enrolled company under `~/.config/megamind/accounts/<account>/companies/<slug>.json`. Agent loads only the active account's files, using their `mcp_url`, `events_url`, and absolute `token_file`. With no explicit selection it chooses the first enrolled slug in sorted order. An empty enrollment, `{ "personal": true }`, or `{ "signed_out": true }` leaves Agent personal-only, without contacting a hub.

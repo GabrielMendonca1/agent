@@ -1,9 +1,5 @@
-README.md — O que é o Agent, instalação e links de referência.
-AGENTS.md — Regras do projeto: sem testes permanentes; verificação pelo portão de checks.
-docs/setup.md — Instalação, ativação, updater, rollback, custo sem prompt, atualização do Pi, avisos da TUI e subagentes (isolamento e auditoria).
-docs/rename-map.md — Mapa do rename Mark → Agent: o que mudou e o que ficou do Pi upstream.
-docs/consumer-contract.md — Contrato lido por consumidores externos (Superagent): valores antigos e novos lado a lado.
-overlay/README.md — Patches do overlay sobre o Pi oficial, camadas, launcher e frame da TUI.
-agent/core/PROTOCOL.md — Contrato do runtime em agent/core: preload, preferências, subagentes sempre ligados, receita e cache; ledger v1/v2 só como histórico.
-NOTICE — Atribuição ao Pi (earendil-works) e às skills de terceiros.
-docs/harness-spec.md — Spec dos 5 movimentos do harness (bench, checks nos filhos, continue, ontologia/idioma, handoff/skills); decisões (a)–(h) tomadas.
+README.md — Uso e caminhos de entrada.
+docs/lts.md — O que o harness decide e o que deixa para o modelo.
+docs/setup.md — Instalação, contexto, permissões, delegação, checks, atualização e rollback.
+overlay/README.md — Patches do Pi e manutenção do runtime.
+docs/rename-map.md e docs/consumer-contract.md — Compatibilidade com o Mark e consumidores externos.
