@@ -1,5 +1,5 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { isKeyRelease, matchesKey, Key } from "@earendil-works/pi-tui";
+import { type AutocompleteItem, type AutocompleteProvider, decodePrintableKey, isKeyRelease, matchesKey, Key } from "@earendil-works/pi-tui";
 
 import { isAutomaticSkill, loadAllSkillCategories } from "../../../core/skill-categories.mjs";
 
@@ -35,6 +35,14 @@ export interface SkillPickerSources {
 	isAutomaticSkill?: IsAutomaticSkill;
 }
 
+// Pi handles commands at the beginning of the prompt, including their arguments.
+// Elsewhere a slash at a word boundary opens the same menu, but only inserts text.
+function inlineSlash(lines: string[], line: number, col: number): string | undefined {
+	const before = lines[line].slice(0, col);
+	if (line === 0 && before.trimStart().startsWith("/")) return;
+	return /(?:^|\s)(\/[^\s/]*)$/u.exec(before)?.[1];
+}
+
 export class AgentEditor extends CustomEditor {
 	private readonly agentKeys: { matches(data: string, action: string): boolean };
 	/** Tema ATIVO do Pi (o `theme` do editor é um `EditorTheme`, sem `appearance`). */
@@ -57,6 +65,33 @@ export class AgentEditor extends CustomEditor {
 		this.agentKeys = keybindings;
 		this.appTheme = appTheme;
 		this.skillSources = skillSources;
+	}
+
+	setAutocompleteProvider(provider: AutocompleteProvider): void {
+		const inline = new WeakSet<AutocompleteItem>();
+		super.setAutocompleteProvider({
+			triggerCharacters: provider.triggerCharacters,
+			shouldTriggerFileCompletion: provider.shouldTriggerFileCompletion?.bind(provider),
+			async getSuggestions(lines, line, col, options) {
+				if (options.force) return provider.getSuggestions(lines, line, col, options);
+				// A space ends an inline token; don't open Pi's empty-prefix file list.
+				if (lines[line][col - 1] === " " && inlineSlash(lines, line, col - 1)) return null;
+				const token = inlineSlash(lines, line, col);
+				if (!token) return provider.getSuggestions(lines, line, col, options);
+				const result = await provider.getSuggestions([token], 0, token.length, options);
+				for (const item of result?.items ?? []) inline.add(item);
+				return result;
+			},
+			applyCompletion(lines, line, col, item, prefix) {
+				if (!inline.has(item)) return provider.applyCompletion(lines, line, col, item, prefix);
+				const before = lines[line].slice(0, col - prefix.length);
+				const after = lines[line].slice(col);
+				const completed = before + "/" + item.value;
+				const next = [...lines];
+				next[line] = completed + (after.startsWith(" ") ? "" : " ") + after;
+				return { lines: next, cursorLine: line, cursorCol: completed.length + 1 };
+			},
+		});
 	}
 
 	/** Estado atual do seletor (undefined = fechado). Para testes e para o render. */
@@ -222,6 +257,13 @@ export class AgentEditor extends CustomEditor {
 		}
 
 		super.handleInput(data);
+		// Pi reserves "/" and ignores it in provider.triggerCharacters. Also handle
+		// fast typing before the first asynchronous menu request has completed.
+		const typed = data.charCodeAt(0) >= 32 || decodePrintableKey(data) || matchesKey(data, Key.backspace);
+		if (typed && !this.isShowingAutocomplete() && !isKeyRelease(data)) {
+			const { line, col } = this.getCursor();
+			if (inlineSlash(this.getLines(), line, col)) this["tryTriggerAutocomplete"]?.();
+		}
 		// A digitação/paste acabou de mudar o texto. Abrir/filtrar já neste quadro,
 		// não só na próxima tecla (que poderia ser Enter e enviar sem seleção).
 		try { this.handleSkillPicker(""); } catch { /* editor nativo segue funcional */ }

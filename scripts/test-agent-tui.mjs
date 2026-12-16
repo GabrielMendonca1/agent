@@ -111,6 +111,18 @@ try {
     assert.doesNotMatch(screen(), /┌─|└─|Dicas/);
   }
   assert.equal(fake.messages().length, 0, 'startup não consulta modelo');
+  if (tuiMode === 'fullscreen') {
+    const type = text => tmux('send-keys', '-t', session, '-l', text);
+    type('abcdefghi');
+    const rows = (await waitScreen(/abcdefghi/, 'rascunho para clique')).split('\n');
+    const y = rows.findIndex(line => line.includes('abcdefghi'));
+    const cell = `${rows[y].indexOf('abcdefghi') + 4};${y + 1}`; // SGR é 1-based, depois de abc
+    type(`\x1b[<0;${cell}M\x1b[<32;${cell}M\x1b[<0;${cell}m`);
+    type('X');
+    await waitScreen(/abcXdefghi/, 'clique move o cursor uma única vez', 3000);
+    tmux('send-keys', '-t', session, 'C-e', 'C-u');
+    await waitGone(/abcXdefghi/, 'limpa o rascunho');
+  }
   tmux('send-keys', '-t', session, '-l', 'oi');
   await waitScreen(/oi/, 'texto no editor nativo');
   tmux('send-keys', '-t', session, 'Enter');

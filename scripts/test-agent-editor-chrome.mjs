@@ -31,7 +31,7 @@ const jiti = createJiti(import.meta.url, { fsCache: false, moduleCache: true, al
 } });
 const { AgentEditor } = await jiti.import(join(repo, 'agent/extensions/agent/tui/editor.ts'));
 const { CustomEditor } = await jiti.import(join(piRoot, 'dist/index.js'));
-const { visibleWidth } = await jiti.import(dep('@earendil-works/pi-tui'));
+const { visibleWidth, CombinedAutocompleteProvider } = await jiti.import(dep('@earendil-works/pi-tui'));
 const theme = { fg: (_c, t) => t, borderColor: t => t, selectList: { selectedBg: t => t } };
 const tui = { terminal: { rows: 45 }, requestRender() {} };
 const keys = { matches: (data, action) => (action === 'tui.editor.cursorDown' && data === '\x1b[B') || (action === 'app.interrupt' && data === '\x1b') };
@@ -49,6 +49,42 @@ for (const padding of [0, 1, 2]) for (const width of [12, 40, 85, 120, 200]) for
 console.log('ok desenho nativo sem margem extra: vazio, multilinha, Unicode, padding, resize e cursor');
 editor.setText('apagar'); editor.handleInput('\x1b'); editor.handleInput('\x1b'); assert.equal(editor.getText(), '');
 console.log('ok Esc duplo limpa rascunho');
+
+const menu = new AgentEditor(tui, theme, keys);
+menu.setAutocompleteProvider(new CombinedAutocompleteProvider([{ name: 'model' }, { name: 'skill:teach' }], repo));
+const sent = [];
+menu.onSubmit = text => sent.push(text);
+async function type(text) {
+  for (const key of text) menu.handleInput(key);
+  await new Promise(resolve => setImmediate(resolve));
+}
+menu.setText('antes  depois');
+for (let i = 0; i < 7; i++) menu.handleInput('\x1b[D');
+await type('/');
+assert.ok(menu.isShowingAutocomplete(), 'barra abre o menu no meio do texto');
+await type('mod');
+menu.handleInput('\r');
+assert.equal(menu.getText(), 'antes /model depois');
+assert.deepEqual(sent, [], 'Enter no meio do texto não envia');
+menu.setText('metade ');
+await type('/');
+await type(' ');
+assert.equal(menu.isShowingAutocomplete(), false, 'espaço fecha o menu sem sugerir arquivos');
+menu.setText('linha 1\n');
+await type('/teach');
+assert.ok(menu.isShowingAutocomplete(), 'barra na segunda linha');
+menu.handleInput('\t');
+assert.equal(menu.getText(), 'linha 1\n/skill:teach ');
+for (const before of ['https:', 'src', 'a/b', '1', '/open ']) {
+  menu.setText(before);
+  await type('/');
+  assert.equal(menu.isShowingAutocomplete(), false, before);
+}
+menu.setText('');
+await type('/mod');
+menu.handleInput('\r');
+assert.deepEqual(sent, ['/model'], 'comando inicial ainda executa');
+console.log('ok barra no cursor, sem enviar rascunho ou interferir em URLs e caminhos');
 const skillEditor = new AgentEditor(tui, theme, keys, undefined, {
  commands: () => [{ name: 'skill:fixture', source: 'skill', description: 'Uma skill real' }],
  categories: () => [{ name: 'dev', skills: ['fixture'] }],
