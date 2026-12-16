@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { hasDeliveries, hubMessage, localMessage, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
+import { hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
 import { SECRET_PATTERNS } from "./lib/secret-scan.ts";
 
 // Megamind through mm, the local client. This session opens itself in mm (so partners and other
@@ -91,7 +91,18 @@ export default function (pi: ExtensionAPI) {
 
 	async function open(ctx: ExtensionContext) {
 		if (opened || stopped || !session) return;
-		await call("POST", "/v1/sessions", { session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm", ...(process.env.MEGAMIND_OPEN_COMMAND_ID ? { open_command_id: process.env.MEGAMIND_OPEN_COMMAND_ID } : {}), ...(process.env.MEGAMIND_ORIGIN_SESSION ? { origin_session_id: process.env.MEGAMIND_ORIGIN_SESSION } : {}), ...(ctx.sessionManager.getSessionName?.() ? { label: ctx.sessionManager.getSessionName() } : {}) });
+		const signal = localAbort?.signal;
+		const hint = await sessionSpaceHint(process.env.MEGAMIND_SPACE, () => call("GET", "/v1/status", undefined, 1500));
+		signal?.throwIfAborted();
+		const label = ctx.sessionManager.getSessionName?.();
+		await call("POST", "/v1/sessions", {
+			session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm",
+			...(process.env.MEGAMIND_OPEN_COMMAND_ID ? { open_command_id: process.env.MEGAMIND_OPEN_COMMAND_ID } : {}),
+			...(process.env.MEGAMIND_ORIGIN_SESSION ? { origin_session_id: process.env.MEGAMIND_ORIGIN_SESSION } : {}),
+			...(label ? { label } : {}),
+			...hint,
+		});
+		signal?.throwIfAborted();
 		opened = true;
 		connect();
 	}
@@ -194,11 +205,18 @@ export default function (pi: ExtensionAPI) {
 		connect();
 		if (hasDeliveries(api.version)) void deliveryLoop();
 		else {
-			void open(ctx).catch(() => {});
 			void localLoop();
 			timers.push(setInterval(() => void hubPoll(), HUB_EVERY_MS).unref());
 		}
 		timers.push(setInterval(() => { if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {}); }, HEARTBEAT_MS).unref());
+	});
+
+	// The caller is always this session, never an id returned by space_work_list.
+	pi.on("tool_call", (event) => {
+		if (event.toolName !== "mcp__megamind__space_work" && event.toolName !== "mcp__megamind__space_work_list") return;
+		if (!session || stopped || event.input.session_id !== session) {
+			return { block: true, reason: "Use this session's session_id for Space work." };
+		}
 	});
 
 	pi.on("before_agent_start", ({ systemPromptOptions }) => {

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { CLOSED_LINES, OPEN_LINE, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
 import { addUsage, meterLine } from "../agent/extensions/agent/lib/meter-line.mjs";
 import { harnessPrompt } from "../agent/extensions/agent/lib/harness-prompt.mjs";
-import { hasDeliveries, hubMessage, localMessage, transcriptText, transcriptTurns } from "../agent/extensions/agent/lib/mm-items.mjs";
+import { hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "../agent/extensions/agent/lib/mm-items.mjs";
 import { skillsLine } from "../agent/extensions/agent/lib/skills-line.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -84,6 +84,18 @@ try {
 	assert.equal(localMessage({ id: "L9", label: "[megamind] local message · id L9", body: "hi" }).text, "[megamind] local message · id L9\n\nhi");
 	assert.equal(hubMessage({ kind: "message", id: "m2", body: "fyi", wake: false }, "arca").wake, false);
 	assert.notEqual(hubMessage({ kind: "request_update", id: "u", request: "r1", status: "done" }, "omni").key, hubMessage({ kind: "request_update", id: "u", request: "r1", status: "accepted" }, "omni").key);
+	// Only an explicit launch target and a capable local mm may change registration.
+	const feature = "space_sessions_v1";
+	const space = "team:abc123456789012";
+	const capable = async () => ({ features: [feature] });
+	assert.deepEqual(await sessionSpaceHint(space, capable), { space });
+	for (const invalid of [undefined, "", "wrong", space + "x", space + "\n", space.toUpperCase(), "x".repeat(41) + ":abc123456789012"]) {
+		assert.equal(await sessionSpaceHint(invalid, () => assert.fail("no status request without a valid launch target")), undefined);
+	}
+	for (const status of [undefined, { features: feature }, { companies: [await capable()] }, { features: [feature + "0"] }]) {
+		assert.equal(await sessionSpaceHint(space, async () => status), undefined);
+	}
+	assert.equal(await sessionSpaceHint(space, async () => { throw new Error("offline"); }), undefined);
 	const local = localMessage({ id: "L1", from_label: "pi · app", from_harness: "pi", from_session_id: "s2", body: "ping", ask: true });
 	assert.match(local.text, /^\[megamind\] local message from session pi · app \(pi, s2\) \[agent, this computer\] · reply awaited/);
 	assert.equal(localMessage({ id: "L2", control: { kind: "transcript" } }), undefined);

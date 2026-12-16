@@ -6,7 +6,7 @@ Agree once on the result, how to verify it, scope, exclusions, budget and allowe
 
 ## One record, one owner
 
-For coordinated work, use the project's Megamind board. Use a short stable task slug; pair it with the agreed plan revision when a plan exists. A plan is optional. One coordinating session owns the current summary. A handoff names its successor explicitly.
+Use the project's Megamind board only when separately authorized for that audience. For a Space snapshot alone, follow [SKILL.md](SKILL.md) instead; skip the board and checkpoint. Use a short stable task slug; pair it with the agreed plan revision when a plan exists. A plan is optional. One coordinating session owns the current summary. A handoff names its successor explicitly.
 
 ```text
 Task: scheduled-send     Plan: scheduled-send@v2 (approved, repo-relative path or shared reference)

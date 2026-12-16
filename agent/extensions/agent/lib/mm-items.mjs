@@ -1,7 +1,13 @@
-// What arrives from Megamind, turned into one labelled message for the model.
-// Pure functions: the extension does the I/O, the gate tests these.
+// Megamind session binding and message formatting. The extension supplies the I/O.
 
 const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
+// A launch hint, not proof of membership. Older mm must receive the original registration.
+export async function sessionSpaceHint(space, getStatus) {
+	if (!space || !/^[a-z0-9-]{1,40}:[a-z0-9]{15}$/.test(space)) return;
+	const status = await getStatus().catch(() => undefined);
+	if (Array.isArray(status?.features) && status.features.includes("space_sessions_v1")) return { space };
+}
 
 /** Hub item (read through mm) -> labelled message, or undefined for items the model never sees. */
 export function hubMessage(raw, company) {
