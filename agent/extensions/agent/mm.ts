@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
 import { SECRET_PATTERNS } from "./lib/secret-scan.ts";
@@ -12,7 +13,7 @@ import { SECRET_PATTERNS } from "./lib/secret-scan.ts";
 // older mm is read the old way (local inbox long poll plus a hub read every 15 s).
 
 type Api = { url: string; token: string; version?: string };
-type Delivery = { key: string; text: string; wake: boolean; interrupt: boolean };
+type Delivery = { key: string; text: string; wake: boolean; interrupt: boolean; ownerText?: string; queue?: boolean };
 
 const HUB_EVERY_MS = 15_000;
 const HEARTBEAT_MS = 30_000;
@@ -78,14 +79,23 @@ export default function (pi: ExtensionAPI) {
 		pi.registerMcpServer("megamind", { url: api.url + "/mcp", headers: { Authorization: "Bearer " + api.token }, exposure: "codemode" } as any);
 	}
 
-	function deliver(d: Delivery | undefined): boolean {
+	async function deliver(d: Delivery | undefined) {
 		if (!d || delivered.has(d.key)) return false;
-		delivered.add(d.key);
 		const ctx = ctxRef;
-		if (d.interrupt && ctx && !ctx.isIdle()) ctx.abort();
+		if (d.interrupt && ctx && !ctx.isIdle()) {
+			// abort() only signals Pi. A steer before the run settles gets stuck
+			// in the aborted run's queue. Hold the delivery (and its ack) until idle.
+			const signal = localAbort?.signal;
+			ctx.abort();
+			while (!ctx.isIdle()) await delay(20, undefined, { signal });
+			signal?.throwIfAborted();
+		}
+		const deliverAs = busy && !d.queue ? "steer" : "followUp";
 		const message = { customType: "megamind", content: d.text, display: true, details: { key: d.key } };
 		if (!d.wake) pi.sendMessage(message, { deliverAs: "nextTurn" });
-		else pi.sendMessage(message, { triggerTurn: true, deliverAs: busy ? "steer" : "followUp" });
+		else if (d.ownerText !== undefined) pi.sendUserMessage(d.ownerText, { deliverAs, expandPromptTemplates: false });
+		else pi.sendMessage(message, { triggerTurn: true, deliverAs });
+		delivered.add(d.key);
 		return true;
 	}
 
@@ -115,7 +125,15 @@ export default function (pi: ExtensionAPI) {
 				const page = await call("GET", "/v1/sessions/" + session + "/deliveries?wait_s=25&waiter=1&notices=1", undefined, 35_000);
 				for (const notice of Array.isArray(page?.notices) ? page.notices : []) if (typeof notice === "string") ctxRef?.ui.notify(notice, "info");
 				for (const item of Array.isArray(page?.items) ? page.items : []) {
-					if (typeof item?.key === "string" && typeof item?.text === "string") deliver({ key: item.key, text: item.text, wake: item.wake !== false, interrupt: item.steer === "interrupt" });
+					if (typeof item?.key !== "string" || typeof item.text !== "string") continue;
+					// Only mm can originate local owner input. Never infer authority
+					// from the label, the message text, or a hub's raw payload.
+					const owner = item.source === "local" && item.raw?.from_harness === "owner" && !item.raw.from_session_id;
+					await deliver({
+						key: item.key, text: item.text, wake: item.wake !== false,
+						interrupt: item.steer === "interrupt", queue: item.steer === "queue",
+						ownerText: owner && typeof item.raw.body === "string" ? item.raw.body : undefined,
+					});
 				}
 				if (typeof page?.token === "string" && page.token) await call("POST", "/v1/sessions/" + session + "/deliveries/ack", { token: page.token });
 			} catch (error: any) {
@@ -149,7 +167,7 @@ export default function (pi: ExtensionAPI) {
 						const branch = ctxRef?.sessionManager.getBranch() ?? [];
 						const text = redact(transcriptText(branch.map((e: any) => e?.message).filter(Boolean), item.control.max_chars || 24_000));
 						await call("POST", "/v1/local/transcript/" + item.control.request_id + "/result", { text }).catch(() => {});
-					} else deliver(localMessage(item));
+					} else await deliver(localMessage(item));
 				}
 				if (items.length) await call("POST", "/v1/sessions/" + session + "/inbox/ack", { cursor: page.cursor });
 			} catch (error: any) {
@@ -174,7 +192,7 @@ export default function (pi: ExtensionAPI) {
 					const page = await tool("read", { session_id: session, cursor: "", company });
 					const items: any[] = Array.isArray(page?.items) ? page.items : [];
 					if (!items.length || typeof page?.cursor !== "string" || !page.cursor) continue;
-					for (const item of items) deliver(hubMessage(item, company));
+					for (const item of items) await deliver(hubMessage(item, company));
 					await tool("acknowledge", { session_id: session, cursor: page.cursor, company });
 				} catch {}
 			}
