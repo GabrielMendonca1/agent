@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { dirname, join } from "node:path";
+import { getAgentDir, stripFrontmatter, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isAutomaticSkill } from "../../core/skill-categories.mjs";
 import { harnessPrompt } from "./lib/harness-prompt.mjs";
 import { skillsLine } from "./lib/skills-line.mjs";
@@ -14,15 +14,24 @@ export default function (pi: ExtensionAPI) {
 		return;
 	}
 
-	// Pi expands `/skill:name` only at the start of a message. People also write it mid-sentence
-	// ("fix it, then run /skill:impeccable"); move a known skill there so it still loads.
+	// Pi expands only a `/skill:name` that opens the message. Expand every known skill mentioned
+	// anywhere ("fix it, then run /skill:impeccable"), in the same block format Pi uses.
 	pi.on("input", event => {
-		if (event.text.startsWith("/")) return { action: "continue" };
-		const skills = new Set(pi.getCommands().filter(c => c.source === "skill").map(c => c.name));
-		const match = [...event.text.matchAll(/(^|\s)\/(skill:[\w-]+)(?=\s|$|[,.;:!?)])/g)].find(m => skills.has(m[2]));
-		if (!match) return { action: "continue" };
-		const rest = (event.text.slice(0, match.index) + match[1] + event.text.slice(match.index! + match[0].length)).replace(/[ \t]{2,}/g, " ").trim();
-		return { action: "transform", text: `/${match[2]} ${rest}`.trim(), images: event.images };
+		if (event.text.startsWith("/") && !event.text.startsWith("/skill:")) return { action: "continue" };
+		const skills = new Map(pi.getCommands().filter(c => c.source === "skill").map(c => [c.name.slice(6), c.sourceInfo.path]));
+		const found: string[] = [];
+		const rest = event.text.replace(/(^|\s)\/skill:([\w-]+)(?=\s|$|[,.;:!?)])/g, (all, space, name, offset) => {
+			if (!skills.has(name)) return all;
+			if (!found.includes(name)) found.push(name);
+			return offset === 0 ? "" : `${space}${name}`; // keep the sentence readable: "then run impeccable"
+		}).replace(/[ \t]{2,}/g, " ").trim();
+		if (!found.length) return { action: "continue" };
+		const blocks = found.map(name => {
+			const path = skills.get(name)!;
+			const body = stripFrontmatter(readFileSync(path, "utf8")).trim();
+			return `<skill name="${name}" location="${path}">\nReferences are relative to ${dirname(path)}.\n\n${body}\n</skill>`;
+		});
+		return { action: "transform", text: [...blocks, rest].filter(Boolean).join("\n\n"), images: event.images };
 	});
 
 	let checks = false;
