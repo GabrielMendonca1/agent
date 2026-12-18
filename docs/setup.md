@@ -9,7 +9,7 @@ O [prompt base](../agent/extensions/agent/lib/harness-prompt.md) precede o `SYST
 | `agent/prompt.ts` | Troca o prompt padrão do Pi pelo do harness, anuncia as skills disponíveis e liga o `codemode`. |
 | `agent/meter.ts` | Depois de cada turno, uma linha com tamanho do contexto, tokens, custo, tempo e o saldo do orçamento. Orçamento opcional: `--budget <usd>`, `AGENT_BUDGET_USD` ou `/budget <usd>`. |
 | `agent/boundary.ts` | Aberta por padrão: os comandos rodam com as credenciais do usuário e acesso total à máquina. `AGENT_LTS_SANDBOX=on` restringe escrita e credenciais. No macOS, `bash` roda no sandbox do sistema; nos outros sistemas, fica indisponível nesse modo. `/grant credentials` libera credenciais e `/revoke` desfaz as concessões. Timeout padrão do `bash`: 120 s. |
-| `agent/child.ts` | `tools.agent` no `codemode`: inicia outra instância do Agent para uma tarefa, sem contexto do projeto ou histórico. |
+| `agent/child.ts` | `tools.agent` no `codemode`: inicia outra instância do Agent para uma tarefa, sem contexto do projeto ou histórico. `tools.computer`: executor de computer use (ver abaixo). |
 | `agent/mm.ts` | Conecta a sessão à API local do `mm` quando disponível. O modelo acessa o servidor MCP `megamind` pelo `codemode`. |
 | `agent/accounts.ts` | `/accounts`: contas por provider no perfil local. [Seleção, espelhamento e cotas (EN)](accounts.md). |
 | `agent/tui/` | TUI: editor e rodapé nativos, seletor `/skill`, cards de tools, temas claro/escuro. |
@@ -50,6 +50,27 @@ return await Promise.all(["segurança", "desempenho"].map(async foco => {
 Com a primeira linha, o `codemode` devolve um ID e o pai pode continuar trabalhando. Quando o script termina, só a saída escolhida pelo script chega como mensagem de acompanhamento. Ela não interrompe uma chamada em curso. Encerrar a sessão cancela o trabalho pendente sem desfazer ações concluídas. Para esperar o resultado no próprio script (recomendado em `-p`), omita a primeira linha.
 
 O retorno é `{ model, text, truncated, metrics }`. Retorne apenas `text` se o pai não precisar das métricas. Cada execução registra `agent-run` no histórico do pai, sem copiar a tarefa nem os anexos nesse registro. `totalMs` inclui os anexos e o encerramento; `startupMs` vai da criação do processo até o início da tarefa; `firstTokenMs` vai do começo da chamada ao primeiro delta de saída. `toolsMs` mede o tempo com ferramentas em execução sem duplicar intervalos paralelos. `tokensPerSecond` usa os tokens de saída e a duração das respostas do modelo. `cacheHitPct` é a porcentagem dos tokens de entrada lidos de cache; `costUsd` é o custo informado pelo Pi. O meter do pai contabiliza os tokens e o custo. Cada filho recebe o saldo disponível ao iniciar; chamadas paralelas não reservam saldo entre si.
+
+### Usar o computador: `tools.computer`
+
+O agente passa um objetivo e recebe uma resposta curta. Um executor faz os cliques no Chrome do usuário (`browser.mjs`), em apps do Mac (`cua-driver`) ou em telas só de pixels:
+
+```js
+const r = await tools.computer({ task: "No WhatsApp, abra a conversa com João e traga as 3 últimas mensagens", surface: "desktop" })
+// { status: "done" | "needs_user" | "blocked" | "failed", result, model, resumeId?, costUsd, totalMs }
+```
+
+- **Manual.** O executor segue `skills/system/computer-use/executor.md`. O agente principal lê apenas o `SKILL.md` curto, e as capturas de página ou janela ficam no contexto do executor.
+- **Modelo.** Diferente do `tools.agent`, o `tools.computer` escolhe o modelo sozinho: a melhor família para a superfície, na versão mais nova entre as contas logadas que aceitam imagem.
+  - `web`: Astra → Opus → Luna (`max`).
+  - `desktop`: Fable → Astra → Opus.
+  - `auto` (padrão): Astra → Fable → Opus.
+  - Sem nenhuma dessas famílias, usa o modelo do pai.
+  - Com duas contas, o executor pode rodar na outra conta. O `model` do retorno mostra qual foi usado.
+  - Para fixar um modelo, use `model` na chamada ou `AGENT_COMPUTER_MODEL`.
+  - A ordem vem do Odysseys2 (web) e do OSWorld 2.0 (desktop), dez/2026; revise quando os rankings mudarem.
+- **Retomada.** `needs_user` e `blocked` devolvem `resumeId`. `tools.computer({ resume, task: "<resposta do usuário>" })` continua a mesma conversa, com a mesma aba e o mesmo modelo. As conversas do executor ficam em `~/.agent/computer/<id>` e são apagadas depois de 7 dias.
+- **Limites.** As regras de confirmação estão no manual do executor. Elas não são uma barreira de permissão: o executor tem `bash` com as permissões do usuário, como o pai.
 
 ## Instalação por artefato
 

@@ -1,3 +1,6 @@
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
@@ -35,6 +38,51 @@ function resolveModel(available: Model<Api>[], requested: string, currentProvide
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
+const computerSkill = join(here, "../../skills/system/computer-use");
+
+// Computer-use executor: best family for the surface, newest version the user's accounts have.
+// Order from Odysseys2 (web) and OSWorld 2.0 (desktop), Dec 2026. Revise when the rankings change.
+const FAMILIES: Record<string, [RegExp, string][]> = {
+	web: [[/^gpt-\d+(?:\.\d+)?-astra$/, "high"], [/^claude-opus-\d+(?:-\d+)?$/, "high"], [/^gpt-\d+(?:\.\d+)?-luna$/, "max"]],
+	desktop: [[/^claude-fable-\d+(?:-\d+)?$/, "high"], [/^gpt-\d+(?:\.\d+)?-astra$/, "high"], [/^claude-opus-\d+(?:-\d+)?$/, "high"]],
+	auto: [[/^gpt-\d+(?:\.\d+)?-astra$/, "high"], [/^claude-fable-\d+(?:-\d+)?$/, "high"], [/^claude-opus-\d+(?:-\d+)?$/, "high"]],
+};
+function computerModel(available: Model<Api>[], surface: string, current?: Model<Api>) {
+	const seeing = available.filter(m => m.input.includes("image"));
+	for (const [family, reasoning] of FAMILIES[surface]) {
+		const matches = seeing.filter(m => family.test(m.id))
+			.sort((a, b) => b.id.localeCompare(a.id, "en", { numeric: true }) || Number(b.provider === current?.provider) - Number(a.provider === current?.provider));
+		if (matches[0]) return { model: matches[0], reasoning };
+	}
+	return current ? { model: current, reasoning: current.reasoning ? "high" : "off" } : undefined;
+}
+
+// Executor transcripts hold page content: keep them a week for resume and audit, then drop them.
+function pruneComputerDirs(base: string) {
+	const cutoff = Date.now() - 7 * 86_400_000;
+	try {
+		for (const entry of readdirSync(base)) {
+			const path = join(base, entry);
+			if (statSync(path).mtimeMs < cutoff) rmSync(path, { recursive: true, force: true });
+		}
+	} catch {} // no executor runs yet
+}
+
+function parseComputer(text: string) {
+	const lines = text.trim().split("\n").reverse();
+	for (const line of lines) {
+		const m = /\{.*"status"\s*:.*\}/.exec(line);
+		if (!m) continue;
+		try {
+			const j = JSON.parse(m[0]);
+			if (["done", "needs_user", "blocked", "failed"].includes(j.status)) {
+				const result = [j.result, j.pending && `Pending: ${typeof j.pending === "string" ? j.pending : JSON.stringify(j.pending)}`].filter(Boolean).join("\n");
+				return { status: j.status as string, result: result || text.slice(0, 4000) };
+			}
+		} catch {}
+	}
+	return { status: "done", result: text.trim().slice(-4000) };
+}
 
 // Use nested reads so grants, redactions, cancellation and image resizing still apply.
 async function attachments(ctx: ExtensionToolContext, files: string[], images: string[]) {
@@ -66,10 +114,10 @@ type Job = {
 
 // Disable discovery before startup, not just the final text: a project extension
 // could also inject messages, tools or instructions after the prompt is built.
-function childArgs(root: string, model: string, reasoning: string, active: string[]) {
+function childArgs(root: string, model: string, reasoning: string, active: string[], session: string[] = ["--no-session"]) {
 	const tools = ["read", "write", "edit", "bash", "codemode"].filter(name => active.includes(name));
 	return [
-		join(root, "dist/cli.js"), "--mode", "rpc", "--no-session", "--model", model, "--thinking", reasoning,
+		join(root, "dist/cli.js"), "--mode", "rpc", ...session, "--model", model, "--thinking", reasoning,
 		"--no-context-files", "--no-skills", "--no-prompt-templates", "--no-mcp", "--no-extensions",
 		"--system-prompt", "", "--append-system-prompt", "",
 		"-e", "builtin:codemode", "-e", join(here, "prompt.ts"), "-e", join(here, "boundary.ts"), "-e", join(here, "meter.ts"),
@@ -88,7 +136,7 @@ export default function (pi: ExtensionAPI) {
 	pi.events.on("codemode:job", data => {
 		const { status, result, sessionId: owner, jobId } = data as Job;
 		if (lifetime.signal.aborted || sessionId !== owner || status === "cancelled") return;
-		if (!result?.details?.calls?.some(call => call.name === "agent")) return;
+		if (!result?.details?.calls?.some(call => call.name === "agent" || call.name === "computer")) return;
 		pi.sendMessage({
 			customType: "agent-result", display: true,
 			content: [{ type: "text", text: `Background codemode ${jobId} (${status}). Tool output:` }, ...result.content],
@@ -134,6 +182,63 @@ export default function (pi: ExtensionAPI) {
 			if (!lifetime.signal.aborted) pi.appendEntry("agent-run", { toolCallId, model: name, reasoning, metrics, usage, failed: !!error });
 			if (error) return { isError: true, content: [{ type: "text", text: `Agent ${name}: ${error}` }], details: undefined, usage };
 			return { content: [{ type: "text", text }], structuredContent: { model: name, text, truncated, metrics }, details: undefined, usage };
+		},
+	});
+
+	pi.registerTool({
+		name: "computer", label: "Computer", exposure: "codemode", executionMode: "parallel",
+		description: "Operate the user's computer (their Chrome, Mac apps, remote desktops) to reach one outcome. An executor on the best computer-use model the user's accounts have does the clicking and returns a short answer. On needs_user or blocked, resume with the same resumeId and the user's reply as task.",
+		parameters: Type.Object({
+			task: Type.String({ minLength: 1, description: "One outcome with the names, values and limits it needs, or the user's reply when resuming." }),
+			surface: Type.Optional(Type.String({ enum: ["web", "desktop", "auto"], description: "web for sites; desktop for Mac apps, WhatsApp, AnyDesk. Default auto." })),
+			resume: Type.Optional(Type.String({ pattern: "^[a-z0-9]{8,32}$", description: "resumeId from an earlier needs_user or blocked result." })),
+			model: Type.Optional(Type.String({ minLength: 1, description: "Override the executor model (provider/model or alias)." })),
+		}),
+		outputSchema: Type.Object({
+			status: Type.String(), result: Type.String(), model: Type.String(), resumeId: Type.Optional(Type.String()),
+			costUsd: Type.Number(), totalMs: Type.Number(),
+		}),
+		async execute(toolCallId, params, signal, _update, ctx) {
+			const start = performance.now();
+			const root = process.env.AGENT_PI_ROOT;
+			if (!root) throw new Error("Start the parent with Agent so the executor can use the same runtime.");
+			const base = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".agent"), "computer");
+			const id = params.resume ?? randomBytes(8).toString("hex");
+			const dir = join(base, id);
+			let model: Model<Api> | undefined, reasoning: string;
+			if (params.resume) {
+				let saved: { model: string; reasoning: string };
+				try { saved = JSON.parse(readFileSync(join(dir, "executor.json"), "utf8")); } catch { throw new Error(`Unknown or expired resumeId: ${id}`); }
+				model = resolveModel(ctx.modelRegistry.getAvailable(), saved.model, ctx.model?.provider);
+				reasoning = saved.reasoning;
+			} else {
+				pruneComputerDirs(base);
+				const override = params.model ?? process.env.AGENT_COMPUTER_MODEL;
+				const picked = override
+					? { model: resolveModel(ctx.modelRegistry.getAvailable(), override, ctx.model?.provider), reasoning: "high" }
+					: computerModel(ctx.modelRegistry.getAvailable(), params.surface ?? "auto", ctx.model);
+				if (!picked) throw new Error("No model selected.");
+				model = picked.model;
+				reasoning = picked.model.reasoning ? picked.reasoning : "off";
+				mkdirSync(dir, { recursive: true, mode: 0o700 });
+				writeFileSync(join(dir, "executor.json"), JSON.stringify({ model: fullName(model), reasoning }) + "\n", { mode: 0o600 });
+			}
+			const name = fullName(model);
+			const session = ["--session-dir", dir, ...(params.resume ? ["--continue"] : [])];
+			const args = childArgs(root, name, reasoning, pi.getActiveTools(), session);
+			const manual = readFileSync(join(computerSkill, "executor.md"), "utf8").replaceAll("<skill dir>", computerSkill);
+			const message = params.resume
+				? `The user replied:\n${params.task}\n\nContinue the task and end with the JSON status line.`
+				: `${manual}\n\n---\nSkill dir: ${computerSkill}\nWorking directory: ${ctx.cwd}\nCurrent time: ${new Date().toString()}\n\nTask:\n${params.task}`;
+			const abort = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+			const env: Record<string, string> = { AGENT_CHILD: "1", AGENT_NO_DELEGATE: "1", AGENT_COMPUTER_ID: id };
+			pi.events.emit("agent:child-env", env);
+			const { text, usage, error, metrics } = await runChild({ args, cwd: ctx.cwd, env, message, images: [], signal: abort, start });
+			if (!lifetime.signal.aborted) pi.appendEntry("agent-run", { toolCallId, model: name, reasoning, metrics, usage, failed: !!error, computer: id });
+			const { status, result } = error ? { status: "failed", result: `Executor ${name}: ${error}` } : parseComputer(text);
+			const open = status === "needs_user" || status === "blocked" || !!error;
+			const out = { status, result, model: name, ...(open ? { resumeId: id } : {}), costUsd: metrics.costUsd, totalMs: metrics.totalMs };
+			return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out, details: undefined, usage };
 		},
 	});
 }
