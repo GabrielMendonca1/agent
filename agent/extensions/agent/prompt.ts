@@ -14,6 +14,17 @@ export default function (pi: ExtensionAPI) {
 		return;
 	}
 
+	// Pi expands `/skill:name` only at the start of a message. People also write it mid-sentence
+	// ("fix it, then run /skill:impeccable"); move a known skill there so it still loads.
+	pi.on("input", event => {
+		if (event.text.startsWith("/")) return { action: "continue" };
+		const skills = new Set(pi.getCommands().filter(c => c.source === "skill").map(c => c.name));
+		const match = [...event.text.matchAll(/(^|\s)\/(skill:[\w-]+)(?=\s|$|[,.;:!?)])/g)].find(m => skills.has(m[2]));
+		if (!match) return { action: "continue" };
+		const rest = (event.text.slice(0, match.index) + match[1] + event.text.slice(match.index! + match[0].length)).replace(/[ \t]{2,}/g, " ").trim();
+		return { action: "transform", text: `/${match[2]} ${rest}`.trim(), images: event.images };
+	});
+
 	let checks = false;
 	pi.on("session_start", (_event, ctx) => {
 		checks = existsSync(join(ctx.cwd, ".pi", "checks.json"));
