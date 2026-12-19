@@ -155,6 +155,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		outputSchema: Type.Object({
 			model: Type.String(), text: Type.String(), truncated: Type.Boolean(),
+			exit: Type.String({ description: "done, budget, time-limit, length, error, aborted or incomplete" }),
 			metrics: Type.Object({
 				totalMs: Type.Number(), startupMs: Type.Number(), firstTokenMs: Type.Number(), toolsMs: Type.Number(),
 				tokensPerSecond: Type.Number(), cacheHitPct: Type.Number(), costUsd: Type.Number(),
@@ -176,12 +177,14 @@ export default function (pi: ExtensionAPI) {
 			// The shell's startup env does not know about /grant, /revoke or /budget.
 			const env: Record<string, string> = { AGENT_CHILD: "1", AGENT_NO_DELEGATE: "1" };
 			pi.events.emit("agent:child-env", env);
-			const { text, truncated, usage, error, metrics } = await runChild({
+			const { text, truncated, exit, usage, error, metrics } = await runChild({
 				args, cwd: ctx.cwd, env, message: params.prompt + suffix, images: pictures, signal: abort, start,
 			});
-			if (!lifetime.signal.aborted) pi.appendEntry("agent-run", { toolCallId, model: name, reasoning, metrics, usage, failed: !!error });
-			if (error) return { isError: true, content: [{ type: "text", text: `Agent ${name}: ${error}` }], details: undefined, usage };
-			return { content: [{ type: "text", text }], structuredContent: { model: name, text, truncated, metrics }, details: undefined, usage };
+			if (!lifetime.signal.aborted) pi.appendEntry("agent-run", { toolCallId, model: name, reasoning, metrics, usage, failed: !!error, exit });
+			if (error) return { isError: true, content: [{ type: "text", text: `Agent ${name} (${exit}): ${error}` }], details: undefined, usage };
+			// A child stopped by a limit still answers once; say so, or its summary reads like a finished task.
+			const shown = exit === "done" ? text : `[Agent stopped: ${exit}]\n${text}`;
+			return { content: [{ type: "text", text: shown }], structuredContent: { model: name, text, truncated, exit, metrics }, details: undefined, usage };
 		},
 	});
 
@@ -233,8 +236,8 @@ export default function (pi: ExtensionAPI) {
 			const abort = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
 			const env: Record<string, string> = { AGENT_CHILD: "1", AGENT_NO_DELEGATE: "1", AGENT_COMPUTER_ID: id };
 			pi.events.emit("agent:child-env", env);
-			const { text, usage, error, metrics } = await runChild({ args, cwd: ctx.cwd, env, message, images: [], signal: abort, start });
-			if (!lifetime.signal.aborted) pi.appendEntry("agent-run", { toolCallId, model: name, reasoning, metrics, usage, failed: !!error, computer: id });
+			const { text, usage, error, exit, metrics } = await runChild({ args, cwd: ctx.cwd, env, message, images: [], signal: abort, start });
+			if (!lifetime.signal.aborted) pi.appendEntry("agent-run", { toolCallId, model: name, reasoning, metrics, usage, failed: !!error, exit, computer: id });
 			const { status, result } = error ? { status: "failed", result: `Executor ${name}: ${error}` } : parseComputer(text);
 			const open = status === "needs_user" || status === "blocked" || !!error;
 			const out = { status, result, model: name, ...(open ? { resumeId: id } : {}), costUsd: metrics.costUsd, totalMs: metrics.totalMs };

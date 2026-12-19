@@ -1,7 +1,7 @@
 // One status line per turn: facts only, no advice.
 const short = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n)));
 
-export function meterLine({ turn, context, input, cached, output, cost, minutes, budget }) {
+export function meterLine({ turn, context, input, cached, output, cost, minutes, budget, timeLimit }) {
 	const parts = [
 		`turn ${turn}`,
 		`context ${context == null ? "?" : short(context)} tokens`,
@@ -10,6 +10,7 @@ export function meterLine({ turn, context, input, cached, output, cost, minutes,
 		`${Math.round(minutes)} min elapsed`,
 	];
 	if (budget != null) parts.push(`budget $${Math.max(0, budget - cost).toFixed(2)} left`);
+	if (timeLimit != null) parts.push(`time limit ${Math.max(0, Math.round(timeLimit - minutes))} min left`);
 	return `[harness] ${parts.join(" | ")}`;
 }
 

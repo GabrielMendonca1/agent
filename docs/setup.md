@@ -7,12 +7,12 @@ O [prompt base](../agent/extensions/agent/lib/harness-prompt.md) precede o `SYST
 | Extensão | O que faz |
 |---|---|
 | `agent/prompt.ts` | Troca o prompt padrão do Pi pelo do harness, anuncia as skills disponíveis e liga o `codemode`. |
-| `agent/meter.ts` | Depois de cada turno, uma linha com tamanho do contexto, tokens, custo, tempo e o saldo do orçamento. Orçamento opcional: `--budget <usd>`, `AGENT_BUDGET_USD` ou `/budget <usd>`. |
-| `agent/boundary.ts` | Aberta por padrão: os comandos rodam com as credenciais do usuário e acesso total à máquina. `AGENT_LTS_SANDBOX=on` restringe escrita e credenciais. No macOS, `bash` roda no sandbox do sistema; nos outros sistemas, fica indisponível nesse modo. `/grant credentials` libera credenciais e `/revoke` desfaz as concessões. Timeout padrão do `bash`: 120 s. |
+| `agent/meter.ts` | Depois de cada turno, uma linha com tamanho do contexto, tokens, custo, tempo e o que resta do orçamento ou do tempo. Orçamento opcional: `--budget <usd>`, `AGENT_BUDGET_USD` ou `/budget <usd>`. Limite de tempo opcional por execução (do prompt até o agente parar): `--time-limit <min>` ou `AGENT_TIME_LIMIT_MIN`. Os dois são conferidos a cada chamada de ferramenta: a primeira recusa deixa o modelo dizer onde parou, a segunda encerra; com TUI, o Agent pergunta se deve estender. |
+| `agent/boundary.ts` | Aberta por padrão: os comandos rodam com as credenciais do usuário e acesso total à máquina. `AGENT_LTS_SANDBOX=on` restringe escrita e credenciais. No macOS, `bash` roda no sandbox do sistema; nos outros sistemas, fica indisponível nesse modo. `/grant credentials` libera credenciais e `/revoke` desfaz as concessões. Timeout padrão do `bash`: 120 s. Saída acima de 2000 linhas ou 50 KB chega ao modelo como as primeiras 200 linhas (até 10 KB), uma linha marcando o trecho omitido e o fim, dentro dos mesmos limites; a saída completa continua no arquivo indicado, e scripts do `codemode` recebem `output` como antes. Os comandos recebem `TQDM_DISABLE=1` e `PIP_PROGRESS_BAR=off`, salvo valor do usuário. |
 | `agent/child.ts` | `tools.agent` no `codemode`: inicia outra instância do Agent para uma tarefa, sem contexto do projeto ou histórico. `tools.computer`: executor de computer use (ver abaixo). |
 | `agent/mm.ts` | Conecta a sessão à API local do `mm` quando disponível. O modelo acessa o servidor MCP `megamind` pelo `codemode`. |
 | `agent/accounts.ts` | `/accounts`: contas por provider no perfil local. [Seleção, espelhamento e cotas (EN)](accounts.md). |
-| `agent/tui/` | TUI: editor e rodapé nativos, seletor `/skill`, cards de tools, temas claro/escuro. |
+| `agent/tui/` | TUI: editor e rodapé nativos, seletor `/skill`, cards de tools, temas claro/escuro. Com a saída das tools recolhida, cada tool é uma linha (`● Read(src/a.ts)`; erro mantém a linha `⎿ Erro:`) e as tools seguidas formam uma lista sem espaço entre elas. Texto entre elas, ou pensamento visível, mantém o espaçamento de sempre; com o pensamento escondido (Ctrl+T), ele vira uma linha `✻ …` dentro da lista. Ctrl+O mostra os cards completos. O resumo final conta as ações: "alterou 2 arquivos, rodou 3 comandos e fez 2 outras ações". |
 | `agent/whimsical.ts` | Frases enquanto o modelo pensa; `"-whimsical"` em `extensions[]` desliga. |
 | `brain-live/cache-keeper.ts` | Mantém o cache Anthropic quente com a sessão ociosa e mostra `/cache` (ver [Custo](#custo-o-que-roda-sem-prompt)). |
 
@@ -49,7 +49,7 @@ return await Promise.all(["segurança", "desempenho"].map(async foco => {
 
 Com a primeira linha, o `codemode` devolve um ID e o pai pode continuar trabalhando. Quando o script termina, só a saída escolhida pelo script chega como mensagem de acompanhamento. Ela não interrompe uma chamada em curso. Encerrar a sessão cancela o trabalho pendente sem desfazer ações concluídas. Para esperar o resultado no próprio script (recomendado em `-p`), omita a primeira linha.
 
-O retorno é `{ model, text, truncated, metrics }`. Retorne apenas `text` se o pai não precisar das métricas. Cada execução registra `agent-run` no histórico do pai, sem copiar a tarefa nem os anexos nesse registro. `totalMs` inclui os anexos e o encerramento; `startupMs` vai da criação do processo até o início da tarefa; `firstTokenMs` vai do começo da chamada ao primeiro delta de saída. `toolsMs` mede o tempo com ferramentas em execução sem duplicar intervalos paralelos. `tokensPerSecond` usa os tokens de saída e a duração das respostas do modelo. `cacheHitPct` é a porcentagem dos tokens de entrada lidos de cache; `costUsd` é o custo informado pelo Pi. O meter do pai contabiliza os tokens e o custo. Cada filho recebe o saldo disponível ao iniciar; chamadas paralelas não reservam saldo entre si.
+O retorno é `{ model, text, truncated, exit, metrics }`. `exit` diz como o filho terminou: `done` (respondeu), `budget` ou `time-limit` (o meter parou o filho; o texto vem prefixado com `[Agent stopped: …]`), `length`, `error`, `aborted` ou `incomplete`. O bench registra o mesmo campo por tentativa (`exitReason`). Retorne apenas `text` se o pai não precisar das métricas. Cada execução registra `agent-run` no histórico do pai, sem copiar a tarefa nem os anexos nesse registro. `totalMs` inclui os anexos e o encerramento; `startupMs` vai da criação do processo até o início da tarefa; `firstTokenMs` vai do começo da chamada ao primeiro delta de saída. `toolsMs` mede o tempo com ferramentas em execução sem duplicar intervalos paralelos. `tokensPerSecond` usa os tokens de saída e a duração das respostas do modelo. `cacheHitPct` é a porcentagem dos tokens de entrada lidos de cache; `costUsd` é o custo informado pelo Pi. O meter do pai contabiliza os tokens e o custo. Cada filho recebe o saldo e o tempo restantes ao iniciar; chamadas paralelas não reservam saldo entre si.
 
 ### Usar o computador: `tools.computer`
 
@@ -361,6 +361,8 @@ Todos precisam passar antes de publicar. Endpoints de inferência dos checks sã
 
 ## Desenvolvimento por checkout (legado)
 
+Para ver uma mudança do checkout sem instalar: `node scripts/agent-preview.mjs [args do agent]`. Roda o Pi e as contas instalados com o preload e as extensões do checkout; só o `settings.json` vai para um perfil temporário, apagado na saída. Sessões abertas e o `agent` normal não mudam.
+
 Requer Git, npm e Node >=22.19. `node scripts/agent-update.mjs --prepare` constrói/testa sem ativar; `--promote <ID>` exige o recibo local host-bound intacto. `node scripts/agent-update.mjs` constrói e ativa; `--agent-enable` liga o runtime novo. O caminho legado sem runtime ainda pode copiar recursos e defaults ausentes e editar `.zshrc`/`.bashrc`; não o use como teste de distribuição no HOME real.
 
 ### Skills
@@ -460,8 +462,8 @@ Chamadas pagas que não saem de uma mensagem sua. Todas usam a sua conta ou chav
 | Recurso | Gatilho | Padrão | Desligar |
 |---|---|---|---|
 | Cache-keeper | Sessão ociosa, modelo Anthropic com `cache_control`. Reenvia o último payload com saída limitada, a 90% do TTL: a cada 54 min (TTL 1h) ou 4 min 30 s (TTL 5 min). | Ligado. | `AGENT_CACHE_KEEPER=0` |
-| Compactação ociosa | Contexto ≥ 200k tokens e o aquecimento acabou, nunca antes de 54 min parado; agente ocioso, sem fila e editor vazio. Resume no modelo selecionado. | Desligada. | Liga com `AGENT_IDLE_COMPACT=1`. |
-| Compactação por limiar | A do Pi, ao chegar no limite do contexto. Com cache quente o cache keeper pode adiá-la por alguns turnos, nunca além do limite duro. | Ligada. | Não há variável. |
+| Compactação ociosa | Contexto ≥ 300k tokens e o aquecimento acabou, nunca antes de 54 min parado; agente ocioso, sem fila e editor vazio. Resume no modelo selecionado. | Ligada. | `AGENT_IDLE_COMPACT=0` |
+| Compactação por limiar | A do Pi, ao chegar no limite do contexto (janela − 16k). Com cache quente o cache keeper pode adiá-la por alguns turnos, nunca além do limite duro. Na sessão interativa ela vem antes, em 400k tokens: cada turno relê o contexto inteiro. Execuções de uma vez só (`agent -p`, `--mode json`/`rpc` e os filhos de `tools.agent`/`tools.computer`) são temporárias e ficam no ponto do Pi. | Ligada. | `AGENT_COMPACT_AT=<tokens>` muda o ponto em qualquer processo (`250k`, `1M`); `0` volta ao ponto do Pi. |
 
 O aquecedor nativo do Pi (`cacheWarming`) fica parado, inclusive com `AGENT_CACHE_KEEPER=0`; a lane OAuth Anthropic não usa message threads (cada request leva system, tools e a conversa inteira).
 

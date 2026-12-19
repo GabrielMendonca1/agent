@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { exitTracker } from "./exit-reason.mjs";
 
 // RPC stream times use one monotonic clock. Count concurrent or nested tools once.
 function timings(start, spawned) {
@@ -40,6 +41,7 @@ function timings(start, spawned) {
 export async function runChild({ args, cwd, env, message, images, signal, start }) {
 	signal.throwIfAborted();
 	const times = timings(start, performance.now());
+	const ended = exitTracker();
 	const child = spawn(process.execPath, args, {
 		cwd, stdio: "pipe", windowsHide: true,
 		env: { ...process.env, ...env },
@@ -67,6 +69,7 @@ export async function runChild({ args, cwd, env, message, images, signal, start 
 			let event;
 			try { event = JSON.parse(line); } catch { continue; }
 			times.record(event);
+			ended.record(event);
 			if (event.type === "response" && event.id === "task") {
 				if (!event.success || event.data?.disposition === "handled") {
 					error = event.error || "Expected an Agent task, not an extension command.";
@@ -91,9 +94,10 @@ export async function runChild({ args, cwd, env, message, images, signal, start 
 		const status = await exit;
 		if (signal.aborted) error = "Cancelled.";
 		if (status !== 0 || !settled) error ??= `Process exited before completion (${status}).`;
-		if (!["stop", "length"].includes(last?.stopReason)) error ??= last?.errorMessage || "No final Agent response.";
+		const reason = ended.reason();
+		if (!["stop", "length"].includes(last?.stopReason)) error ??= last?.errorMessage || (["budget", "time-limit"].includes(reason) ? `Stopped at its ${reason === "budget" ? "budget" : "time limit"} before a final answer.` : "No final Agent response.");
 		const text = last?.content.filter(b => b.type === "text").map(b => b.text).join("\n") ?? "";
-		return { text, truncated: last?.stopReason === "length", usage, error, metrics: times.finish(usage) };
+		return { text, truncated: last?.stopReason === "length", exit: reason, usage, error, metrics: times.finish(usage) };
 	} finally {
 		signal.removeEventListener("abort", stop);
 		stop();

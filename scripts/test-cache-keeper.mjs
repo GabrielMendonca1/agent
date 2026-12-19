@@ -564,11 +564,11 @@ for (const stop of ['agent_start', 'session_shutdown']) {
 }
 
 // I — compactação ociosa (pura): mínimo, instante e decisão no disparo.
-assert.equal(policy.idleCompactMinTokens(undefined), 200_000);
+assert.equal(policy.idleCompactMinTokens(undefined), 300_000);
 assert.equal(policy.idleCompactMinTokens('150k'), 150_000);
 assert.equal(policy.idleCompactMinTokens('1M'), 1_000_000);
 assert.equal(policy.idleCompactMinTokens('50000'), 100_000, 'piso de 100K');
-assert.equal(policy.idleCompactMinTokens('lixo'), 200_000);
+assert.equal(policy.idleCompactMinTokens('lixo'), 300_000);
 assert.equal(policy.idleCompactionAt({ coldAt: 10_000, idleSince: 0 }), 3_240_000, 'nunca antes de 54 min parado');
 assert.equal(policy.idleCompactionAt({ coldAt: 9_000_000, idleSince: 0 }), 9_000_000, 'fim da janela de aquecimento');
 const idleOk = { tokens: 250_000, minTokens: 200_000, idle: true };

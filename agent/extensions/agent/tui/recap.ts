@@ -74,7 +74,24 @@ function completion(answer: AssistantMessage | undefined, aborted: boolean, tool
 	return { status: "concluído", summary: takeaway(text) ?? fallback };
 }
 
-function render(theme: Theme, width: number, start: number, end: number, { status, summary }: { status: string; summary: string }) {
+/** "alterou 4 arquivos, rodou 4 comandos e fez 3 outras ações" for the tool calls of one run. */
+export function actionCounts(calls: Array<{ name: string; arguments?: any }>): string {
+	const files = new Set<string>();
+	let commands = 0, other = 0;
+	for (const call of calls) {
+		const path = call.arguments?.path ?? call.arguments?.file_path;
+		if ((call.name === "edit" || call.name === "write") && typeof path === "string") files.add(path);
+		else if (call.name === "bash" || call.name === "powershell") commands++;
+		else other++;
+	}
+	const parts: string[] = [];
+	if (files.size) parts.push(`alterou ${files.size} ${files.size === 1 ? "arquivo" : "arquivos"}`);
+	if (commands) parts.push(`rodou ${commands} ${commands === 1 ? "comando" : "comandos"}`);
+	if (other) parts.push(parts.length ? `fez ${other} ${other === 1 ? "outra ação" : "outras ações"}` : `fez ${other} ${other === 1 ? "ação" : "ações"}`);
+	return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} e ${parts.at(-1)}` : parts[0] ?? "";
+}
+
+function render(theme: Theme, width: number, start: number, end: number, { status, summary }: { status: string; summary: string }, actions = "") {
 	if (width < 1) return [];
 	const margin = " ".repeat(Math.min(2, Math.max(0, width - 3)));
 	const inner = width - margin.length;
@@ -91,7 +108,7 @@ function render(theme: Theme, width: number, start: number, end: number, { statu
 	const label = theme.style("resumo:", { fg: "muted", bold: true });
 	return [
 		"", // afterTranscript supplies the first two of the original three blank lines.
-		...hanging(theme.fg("dim", "⧗ "), theme.fg("dim", `Trabalhou por ${duration} · ${status} ${time}`)),
+		...hanging(theme.fg("dim", "⧗ "), theme.fg("dim", `Trabalhou por ${duration}${actions ? ` · ${actions}` : ""} · ${status} ${time}`)),
 		"", "",
 		...hanging(`${theme.fg("dim", "∴")} `, `${label} ${theme.style(summary, { fg: "muted", italic: true })}`),
 		"",
@@ -105,6 +122,7 @@ function lastRun(ctx: ExtensionContext, started?: number, aborted = false) {
 	let answer: AssistantMessage | undefined;
 	let ended: number | undefined;
 	let tools = 0;
+	const calls: Array<{ name: string; arguments?: any }> = [];
 	for (let e = session.getLeafEntry(); e; e = e.parentId ? session.getEntry(e.parentId) : undefined) {
 		if (e.type !== "message") continue;
 		if (e.message.role === "user") {
@@ -112,9 +130,10 @@ function lastRun(ctx: ExtensionContext, started?: number, aborted = false) {
 			if (!card) return;
 			const start = started ?? Date.parse(e.timestamp);
 			const end = started === undefined && ended !== undefined ? ended : Date.now();
-			if (Number.isFinite(start) && Number.isFinite(end)) return { start, end, card };
+			if (Number.isFinite(start) && Number.isFinite(end)) return { start, end, card, actions: actionCounts(calls) };
 			return;
 		}
+		if (e.message.role === "assistant") for (const b of e.message.content) if (b.type === "toolCall") calls.push(b);
 		if (e.message.role === "toolResult") tools++;
 		if (ended === undefined && (e.message.role === "assistant" || e.message.role === "toolResult")) {
 			ended = Date.parse(e.timestamp);
@@ -133,7 +152,7 @@ export default function recap(pi: ExtensionAPI) {
 		if (!run) return ctx.ui.setWidget(key, undefined);
 		ctx.ui.setWidget(key, (_tui, theme) => ({
 			invalidate() {},
-			render: width => render(theme, width, run.start, run.end, run.card),
+			render: width => render(theme, width, run.start, run.end, run.card, run.actions),
 		}), { placement: "afterTranscript" });
 	}
 	pi.on("session_start", (_, ctx) => { started = undefined; show(ctx); });

@@ -59,6 +59,14 @@ export function userEnv(env) {
 	return copy;
 }
 
+// Progress bars keep redrawing into a pipe and fill the output the model reads. A value the user set wins.
+export const QUIET_ENV = Object.freeze({ TQDM_DISABLE: "1", PIP_PROGRESS_BAR: "off" });
+export function quietEnv(env) {
+	const copy = { ...env };
+	for (const [k, v] of Object.entries(QUIET_ENV)) if (copy[k] === undefined) copy[k] = v;
+	return copy;
+}
+
 export function scrubEnv(env, credentials) {
 	if (credentials) return { ...env };
 	return Object.fromEntries(Object.entries(env).filter(([name]) => !TOKEN_ENV.test(name)));

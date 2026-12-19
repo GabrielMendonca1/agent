@@ -119,7 +119,7 @@ export function compactionDecision({ reason, warm, tokens, contextWindow, ttlSec
  * pulado ou sem acerto). Na volta, o turno escreve o resumo S no cache em vez do contexto L inteiro.
  * Nunca antes de `floorS` parado: quem volta logo não perde o histórico literal.
  */
-export const IDLE_COMPACT_DEFAULT_MIN_TOKENS = 200_000;
+export const IDLE_COMPACT_DEFAULT_MIN_TOKENS = 300_000; // Agent: 300K (decisão de 18/12); o Claude Code usa 200K
 export const IDLE_COMPACT_FLOOR_TOKENS = 100_000;
 export const IDLE_COMPACT_FLOOR_S = 3240; // 90% de 1 h, o mesmo ponto do Claude Code
 

@@ -56,13 +56,15 @@ ${report.arms.flatMap(a => Object.entries(a.byTask).map(([task, m]) => `| ${task
 
 ## Runs and traces
 
-| Task | Model | Trial | Pass | USD | Requests | Seconds | Tools | Trace |
-|---|---|---:|---|---:|---:|---:|---|---|
-${runs.map(r => `| ${r.task} | ${r.model} | ${r.trial} | ${r.pass} | ${fmt(r.costUsd)} | ${r.requests} | ${fmt(r.wallSeconds, 1)} | ${Object.entries(r.tools).map(([k, v]) => `${k}:${v}`).join(', ')} | ${r.jsonlPath} |`).join('\n')}
+Exit: how the agent ended (done, budget, time-limit, length, error, aborted, incomplete); incomplete means the stream ended early, for example after a task timeout.
+
+| Task | Model | Trial | Pass | Exit | USD | Requests | Seconds | Tools | Trace |
+|---|---|---:|---|---|---:|---:|---:|---|---|
+${runs.map(r => `| ${r.task} | ${r.model} | ${r.trial} | ${r.pass} | ${r.exitReason ?? 'n/a'} | ${fmt(r.costUsd)} | ${r.requests} | ${fmt(r.wallSeconds, 1)} | ${Object.entries(r.tools).map(([k, v]) => `${k}:${v}`).join(', ')} | ${r.jsonlPath} |`).join('\n')}
 
 ## Failure traces
 
-${runs.filter(r => !r.pass).map(r => `### ${r.task} / ${r.model} / ${r.trial}\n\n${r.failure}\n\nFinal assistant (bounded, redacted):\n\n\`\`\`text\n${r.finalText.replaceAll('```', "'''")}\n\`\`\`\n\nTool errors:\n\n\`\`\`text\n${r.toolErrors.join('\n').replaceAll('```', "'''")}\n\`\`\`\n`).join('\n') || 'None.\n'}
+${runs.filter(r => !r.pass).map(r => `### ${r.task} / ${r.model} / ${r.trial}\n\n${r.failure} (agent exit: ${r.exitReason ?? 'n/a'})\n\nFinal assistant (bounded, redacted):\n\n\`\`\`text\n${r.finalText.replaceAll('```', "'''")}\n\`\`\`\n\nTool errors:\n\n\`\`\`text\n${r.toolErrors.join('\n').replaceAll('```', "'''")}\n\`\`\`\n`).join('\n') || 'None.\n'}
 ## Interpretation
 
 JSON includes parent token categories, toolsAdded, codemode calls and static tools. occurrences (nestedEstimate), and tool usage. nestedCalls=null means no reliable observed nested-call telemetry; estimates are not execution counts. Traces, parent sessions and failed fixtures stay local; successful fixtures are deleted. No retries or result replacement. Fewer than 3 trials are descriptive, not evidence of a stable winner.

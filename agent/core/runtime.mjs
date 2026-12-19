@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { artifactPin, installSettingsPin, installSkillTwinFilter } from './artifact-pin.mjs';
 import { runtimeEnabled } from './client.mjs';
 import { CALL_KIND } from './cache-policy.mjs';
+import { compactAt, installCompactAt } from './compact-at.mjs';
 
 const installed = Symbol.for('agent.runtime.v2');
 export function installAgentRuntime(ModelRuntime) {
@@ -46,6 +47,11 @@ if (runtimeEnabled()) {
   const { ModelRuntime } = await import(pathToFileURL(join(root, 'dist/core/model-runtime.js')).href);
   if (typeof ModelRuntime !== 'function') throw new Error('Agent: ModelRuntime export missing');
   installAgentRuntime(ModelRuntime);
+  const compactTokens = compactAt();
+  if (compactTokens) {
+    const { SettingsManager } = await import(pathToFileURL(join(root, 'dist/core/settings-manager.js')).href);
+    installCompactAt(SettingsManager, compactTokens);
+  }
   // Later settings reads (/new, /resume, /reload, children) stay on this artifact after a deploy.
   const pin = artifactPin(import.meta.url);
   if (pin) {

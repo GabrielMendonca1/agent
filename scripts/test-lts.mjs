@@ -2,12 +2,16 @@
 // Gate for the LTS harness: the prompt, the meter, the boundary rules and the skills line.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLOSED_LINES, OPEN_LINE, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
+import { CLOSED_LINES, OPEN_LINE, fileDenial, parseGrants, quietEnv, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
+import { budgetRefusal, exitTracker, timeRefusal } from "../agent/extensions/agent/lib/exit-reason.mjs";
 import { addUsage, meterLine } from "../agent/extensions/agent/lib/meter-line.mjs";
+import { runChild } from "../agent/extensions/agent/lib/run-child.mjs";
+import { compactAt, withCompactAt } from "../agent/core/compact-at.mjs";
+import { headAndTail } from "../agent/extensions/agent/lib/shell-output.mjs";
 import { harnessPrompt } from "../agent/extensions/agent/lib/harness-prompt.mjs";
 import { hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "../agent/extensions/agent/lib/mm-items.mjs";
 import { skillsLine } from "../agent/extensions/agent/lib/skills-line.mjs";
@@ -22,6 +26,59 @@ try {
 	assert.deepEqual(total, { input: 50000, cached: 48000, output: 950, cost: 1.416 });
 	assert.equal(meterLine({ turn: 3, context: 48200, ...total, minutes: 6.6 }), "[harness] turn 3 | context 48.2k tokens | total in 50.0k (cached 48.0k) out 950 | $1.42 | 7 min elapsed");
 	assert.match(meterLine({ turn: 3, context: null, ...total, minutes: 0, budget: 5 }), /context \? tokens.*\| budget \$3\.58 left$/);
+	assert.match(meterLine({ turn: 1, context: 1, ...total, minutes: 4.2, timeLimit: 10 }), /\| time limit 6 min left$/);
+
+	// How a run ended, from its events: a limit refusal wins over the answer the model gives after it.
+	const ended = (...events) => { const t = exitTracker(); for (const e of events) t.record(e); return t.reason(); };
+	const said = (stopReason, extra = {}) => ({ type: "message_end", message: { role: "assistant", stopReason, content: [], ...extra } });
+	const refused = (text) => ({ type: "message_end", message: { role: "toolResult", content: [{ type: "text", text }] } });
+	assert.equal(ended(said("toolUse"), said("stop"), { type: "agent_end" }), "done");
+	assert.equal(ended(said("stop")), "incomplete", "no agent_end: the stream was cut");
+	assert.equal(ended(said("toolUse"), refused(budgetRefusal(2)), said("stop"), { type: "agent_end" }), "budget");
+	assert.equal(ended(refused(timeRefusal(7.25)), { type: "agent_settled" }), "time-limit");
+	assert.equal(ended(said("length"), { type: "agent_end" }), "length");
+	assert.equal(ended(said("error", { errorMessage: "overloaded" }), { type: "agent_end" }), "error");
+	assert.equal(ended(refused("ordinary failure mentioning Budget reached: inside")), "incomplete");
+	assert.match(timeRefusal(7.25), /^Time limit reached: the limit of 7\.3 min/);
+	// A child stopped by its time limit still returns its last answer, marked with the reason.
+	const rpc = join(temp, "fake-rpc.mjs");
+	writeFileSync(rpc, `process.stdin.once("data", () => { const w = (e) => process.stdout.write(JSON.stringify(e) + "\\n");
+		w({ type: "response", id: "task", success: true }); w({ type: "agent_start" });
+		w(${JSON.stringify(refused(timeRefusal(5)))});
+		w({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "where I stopped" }] } });
+		w({ type: "agent_settled", aborted: false }); }); process.stdin.on("end", () => process.exit(0));`);
+	const child = await runChild({ args: [rpc], cwd: temp, env: {}, message: "x", images: [], signal: new AbortController().signal, start: performance.now() });
+	assert.deepEqual([child.exit, child.text, child.error], ["time-limit", "where I stopped", undefined]);
+
+	// Interactive sessions compact at 400K; one-shot runs (print, json, rpc, children) keep Pi's point.
+	const node = ["node", "cli.js"];
+	assert.equal(compactAt({}, node), 400_000);
+	assert.equal(compactAt({}, [...node, "--resume"]), 400_000);
+	assert.equal(compactAt({}, [...node, "-p", "oi"]), undefined);
+	assert.equal(compactAt({}, [...node, "--mode", "json", "oi"]), undefined);
+	assert.equal(compactAt({}, [...node, "--mode", "rpc"]), undefined);
+	assert.equal(compactAt({ AGENT_CHILD: "1" }, node), undefined);
+	assert.equal(compactAt({ AGENT_COMPACT_AT: "250k" }, node), 250_000);
+	assert.equal(compactAt({ AGENT_COMPACT_AT: "0" }, [...node, "-p"]), undefined);
+	const pi = { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 };
+	assert.equal(withCompactAt(pi, { contextWindow: 1_000_000 }, 300_000).reserveTokens, 700_000);
+	assert.equal(withCompactAt(pi, { contextWindow: 200_000 }, 300_000), pi, "never later than Pi's own point");
+
+	// Long bash output keeps its first lines and its end within Pi's limits.
+	const seq = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => String(a + i));
+	const piText = seq(3001, 5000).join("\n") + "\n\n[Showing lines 3001-5000 of 5000. Full output: /tmp/x.log]\n\nCommand exited with code 2";
+	const both = headAndTail(piText, (path) => { assert.equal(path, "/tmp/x.log"); return seq(1, 200); }).split("\n");
+	assert.deepEqual([both[0], both[199], both[201], both.at(-5)], ["1", "200", "3201", "5000"]);
+	assert.equal(both[200], "[… lines 201-3200 of 5000 omitted. Full output: /tmp/x.log]");
+	assert.equal(both.at(-3), "[Showing lines 1-200 and 3201-5000 of 5000. Full output: /tmp/x.log]");
+	assert.equal(both.at(-1), "Command exited with code 2");
+	assert.equal(headAndTail("small output"), "small output");
+	assert.equal(headAndTail(piText, () => { throw new Error("gone"); }), piText);
+	const partial = "aaaa\n\n[Showing last 50.0KB of line 1 (line is 2.0MB). Full output: /tmp/y.log]";
+	assert.equal(headAndTail(partial, () => assert.fail("a single cut line has no head")), partial);
+	// Barely over the limit: the head still fits, and the marker names the two lines left out.
+	const near = seq(3, 2002).join("\n") + "\n\n[Showing lines 3-2002 of 2002. Full output: /tmp/z.log]";
+	assert.match(headAndTail(near, () => seq(1, 200)), /\n200\n\[… lines 201-202 of 2002 omitted\. Full output: \/tmp\/z\.log\]\n203\n/);
 
 	// Grants and environment.
 	assert.deepEqual(parseGrants("credentials, write:/srv/out"), { credentials: true, write: ["/srv/out"] });
@@ -107,6 +164,8 @@ try {
 	const env = userEnv({ NODE_OPTIONS: "--max-old-space-size=4096 --import=file:///s/core/runtime.mjs", AGENT_RUNTIME_ENABLED: "1", AGENT_PI_ROOT: "/p", HOME: "/h" });
 	assert.deepEqual(env, { NODE_OPTIONS: "--max-old-space-size=4096", HOME: "/h" });
 	assert.equal(userEnv({ NODE_OPTIONS: "--import /s/core/runtime.mjs" }).NODE_OPTIONS, undefined);
+	// Progress bars are off unless the user chose otherwise.
+	assert.deepEqual(quietEnv({ HOME: "/h", TQDM_DISABLE: "0" }), { HOME: "/h", TQDM_DISABLE: "0", PIP_PROGRESS_BAR: "off" });
 	console.log("lts: ok");
 } finally {
 	rmSync(temp, { recursive: true, force: true });

@@ -19,6 +19,7 @@
     {"name": "agent-installed", "cmd": "node scripts/test-agent-installed.mjs", "tags": ["integration", "agent"], "timeoutMs": 240000},
     {"name": "agent-skill-policy", "cmd": "node scripts/test-agent-skill-policy.mjs", "tags": ["fast", "agent"]},
     {"name": "agent-skill-picker", "cmd": "node scripts/test-agent-skill-picker.mjs", "tags": ["fast", "agent"]},
+    {"name": "agent-activity", "cmd": "node scripts/test-agent-activity.mjs", "tags": ["fast"]},
     {"name": "agent-editor-chrome", "cmd": "node scripts/test-agent-editor-chrome.mjs", "tags": ["fast"]},
     {"name": "agent-header-hints", "cmd": "node scripts/test-agent-header-hints.mjs", "tags": ["fast"]},
     {"name": "agent-headless", "cmd": "node scripts/test-agent-headless.mjs", "tags": ["fast"]},

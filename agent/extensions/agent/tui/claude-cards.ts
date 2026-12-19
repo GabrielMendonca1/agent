@@ -1,7 +1,13 @@
-/** Tool cards show one summary when collapsed and the complete result on expansion. */
+/**
+ * Tool cards: collapsed, a card is its one header line (`● Read(src/a.ts)`) and consecutive cards sit
+ * together like a list of actions (text, or visible thinking, in between keeps the usual spacing;
+ * hidden thinking becomes a `✻` line in the list); an error keeps its `⎿ Erro:` line. Ctrl+O expands every card to the
+ * summary and the full result, with the usual spacing.
+ */
 import { relative, isAbsolute } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
+import activity, { activityVersion, followersOf, followsTool, thinkingBefore, touchActivity } from "./activity";
 import { layoutFor } from "./claude-layout";
 import {
 	BULLET,
@@ -331,6 +337,57 @@ function statusOf(context: { isPartial: boolean; isError: boolean; executionStar
 	return "ok";
 }
 
+interface CardInfo {
+	name: string;
+	args: any;
+	cwd?: string;
+	status: CardStatus;
+	isError: boolean;
+	result?: ResultLike;
+}
+
+/** What each card last showed. The first card of a run of actions draws the whole run. */
+const cards = new Map<string, CardInfo>();
+
+/** Header line plus, on error, the `⎿ Erro:` line: one action in the collapsed list. */
+function actionLines(width: number, st: Styles, card: CardInfo, cardPad: number): string[] {
+	const lines = headerLines(width - cardPad, st, {
+		label: toolLabel(card.name),
+		args: callArgs(card.name, card.args, card.cwd),
+		status: card.status,
+		argStyle: COMMAND_TOOLS.has(card.name) ? "cmd" : "muted",
+	});
+	if (card.isError && card.result) {
+		const body = describeResult(card.name, card.args, card.result, st, { isError: true, cwd: card.cwd });
+		lines.push(...resultLines(width - cardPad, st, body, { expanded: false, isError: true }));
+	}
+	return indent(lines, cardPad);
+}
+
+/** `✻ first sentence of the thinking`, dim and italic: hidden thinking kept in the list. */
+function thinkingLines(width: number, st: Styles, text: string, cardPad: number): string[] {
+	const line = truncateToWidth(`✻ ${text}`, Math.max(8, width - cardPad));
+	return indent([paint(line, { ...st.dim, italic: true })], cardPad);
+}
+
+/** Redrawn whenever the activity changes: the run grows and its cards change status after the first one is drawn. */
+class Live implements Renderable {
+	#key = "";
+	#lines: string[] = [];
+	constructor(private readonly build: (width: number) => string[]) {}
+	render(width: number): string[] {
+		const key = `${width}:${activityVersion()}`;
+		if (key !== this.#key) {
+			this.#lines = this.build(width);
+			this.#key = key;
+		}
+		return this.#lines;
+	}
+	invalidate(): void {
+		this.#key = "";
+	}
+}
+
 /** Renderers no estilo Claude para QUALQUER tool. */
 export function claudeRenderers(): {
 	renderShell: "self";
@@ -341,6 +398,31 @@ export function claudeRenderers(): {
 		renderShell: "self",
 		renderCall(args: any, theme: ThemeLike, context: any) {
 			const name = String(context?.toolName ?? context?.state?.claudeToolName ?? "");
+			const id = String(context?.toolCallId ?? "");
+			const expanded = Boolean(context?.expanded);
+			const card: CardInfo = {
+				...cards.get(id), name, args, cwd: context?.cwd, status: statusOf(context),
+				isError: Boolean(context?.isError),
+			};
+			cards.set(id, card);
+			touchActivity();
+			if (!expanded) {
+				// A card inside a run is drawn by the run's first card; it shows nothing itself
+				// (an empty card also skips the blank line Pi puts above every card).
+				return new Live((width) => {
+					if (followsTool(id)) return [];
+					const st = stylesFor(theme);
+					const { cardPad, gapTool } = layoutFor();
+					const lines: string[] = Array.from({ length: gapTool }, () => "");
+					for (const each of [id, ...followersOf(id)]) {
+						const card = cards.get(each);
+						if (!card) continue;
+						for (const thought of thinkingBefore(each)) lines.push(...thinkingLines(width, st, thought, cardPad));
+						lines.push(...actionLines(width, st, card, cardPad));
+					}
+					return lines;
+				});
+			}
 			return new Lines((width) => {
 				const st = stylesFor(theme);
 				const { cardPad, gapTool } = layoutFor();
@@ -358,6 +440,13 @@ export function claudeRenderers(): {
 		},
 		renderResult(result: any, options: any, theme: ThemeLike, context: any) {
 			const name = String(context?.toolName ?? context?.state?.claudeToolName ?? "");
+			const id = String(context?.toolCallId ?? "");
+			const expanded = Boolean(options?.expanded ?? context?.expanded);
+			const known = cards.get(id);
+			if (known) cards.set(id, { ...known, result, isError: Boolean(context?.isError), status: statusOf(context) });
+			touchActivity();
+			// Collapsed, the header (and an error line) come from renderCall.
+			if (!expanded) return new Lines(() => []);
 			return new Lines((width) => {
 				const st = stylesFor(theme);
 				const { cardPad } = layoutFor();
@@ -368,7 +457,7 @@ export function claudeRenderers(): {
 				if (!body.summary && !body.preview?.length && !body.diff) return [];
 				return indent(
 					resultLines(width - cardPad, st, body, {
-						expanded: Boolean(options?.expanded ?? context?.expanded),
+						expanded,
 						isError: Boolean(context?.isError),
 					}),
 					cardPad,
@@ -381,6 +470,7 @@ export function claudeRenderers(): {
 export default function agentClaudeCards(pi: ExtensionAPI) {
 	if (!claudeStyleEnabled()) return;
 	if (typeof pi.registerToolRenderer !== "function") return;
+	activity(pi, () => cards.clear());
 	// Resolver oficial da TUI: Claude Code para todas as ferramentas,
 	// inclusive para bash. Só muda apresentação; shell-runtime mantém a execução.
 	pi.registerToolRenderer((toolName) => {

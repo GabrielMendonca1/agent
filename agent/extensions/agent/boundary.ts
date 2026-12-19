@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createBashTool, getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_TIMEOUT_S, canonical, fileDenial, parseGrants, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "./lib/boundary.mjs";
+import { DEFAULT_TIMEOUT_S, canonical, fileDenial, parseGrants, quietEnv, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "./lib/boundary.mjs";
+import { headAndTail } from "./lib/shell-output.mjs";
 import { localBash, localWorkEnabled } from "../../core/local-work.mjs";
 
 // The boundary limits what the agent may do, never how it works: bash runs under an OS
@@ -37,7 +38,7 @@ export default function (pi: ExtensionAPI) {
 	const native = {
 		...(typeof settings.shellPath === "string" ? { shellPath: settings.shellPath.replace(/^~(?=$|[\\/])/, homedir()) } : {}),
 		...(typeof settings.shellCommandPrefix === "string" ? { commandPrefix: settings.shellCommandPrefix } : {}),
-		spawnHook: (context: any) => ({ ...context, env: { ...userEnv(context.env ?? process.env), AGENT_WORKTREES: worktrees } }),
+		spawnHook: (context: any) => ({ ...context, env: { ...quietEnv(userEnv(context.env ?? process.env)), AGENT_WORKTREES: worktrees } }),
 	};
 	// Pi stops its shell group with SIGKILL. A managed command must give mm
 	// SIGTERM first, so it can cancel its own, separate workload group.
@@ -48,7 +49,7 @@ export default function (pi: ExtensionAPI) {
 				const { env } = native.spawnHook(context);
 				return { ...context, env, command: JSON.stringify([native.shellPath || "/bin/bash", "-c", context.command]) };
 			}
-			const env = { ...scrubEnv(userEnv(context.env ?? process.env), grants.credentials), AGENT_WORKTREES: worktrees };
+			const env = { ...quietEnv(scrubEnv(userEnv(context.env ?? process.env), grants.credentials)), AGENT_WORKTREES: worktrees };
 			if (process.platform !== "darwin") throw new Error("AGENT_LTS_SANDBOX=on has no sandbox for this platform yet.");
 			const profile = seatbeltProfile({ home, agentDirs, writable: roots(), credentials: grants.credentials, sshSock: process.env.SSH_AUTH_SOCK });
 			return { ...context, env, command: JSON.stringify(["/usr/bin/sandbox-exec", "-p", profile, "/bin/bash", "-c", context.command]) };
@@ -92,12 +93,22 @@ export default function (pi: ExtensionAPI) {
 	const timeout = { ...base.parameters.properties.timeout, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S})` };
 	const properties = { ...base.parameters.properties, timeout };
 	if (managed) properties.heavy = { type: "boolean", description: "Set true for a heavy build or test script. Direct Cargo builds/tests and Bun tests already share the local slot. Do not retry a deferred job. Leave false for light commands and agent checks." };
-	const execute = (id: string, params: any, ...rest: any[]) => {
+	// Long output reaches the model as its first and last lines; scripts still get structuredContent.
+	const execute = async (id: string, params: any, ...rest: any[]) => {
 		const request = { ...params, timeout: params?.timeout ?? DEFAULT_TIMEOUT_S };
 		const job = managed ? localBash(request, (off && native.shellPath) || "/bin/bash") : request;
-		return (job === request ? base : managed).execute(id, job, ...rest);
+		try {
+			const result = await (job === request ? base : managed).execute(id, job, ...rest);
+			const content = result.content?.map((block: any) => block.type === "text" ? { ...block, text: headAndTail(block.text) } : block);
+			return content ? { ...result, content } : result;
+		} catch (error) {
+			// Pi reports timeouts and aborts as errors whose message carries the output.
+			if (error instanceof Error) error.message = headAndTail(error.message);
+			throw error;
+		}
 	};
-	pi.registerTool({ ...base, execute, parameters: { ...base.parameters, properties }, label: "bash" });
+	const description = base.description.replace(/Output is truncated to last (\d+) lines or (\d+KB) \(whichever is hit first\)\./, "Output over $1 lines or $2 keeps its first 200 lines and its end, $1 lines or $2 in all.");
+	pi.registerTool({ ...base, description, execute, parameters: { ...base.parameters, properties }, label: "bash" });
 
 	if (off) return;
 	pi.on("tool_call", (event: any) => {

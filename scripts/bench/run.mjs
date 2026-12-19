@@ -10,6 +10,7 @@ import { tasks, sets, version } from './tasks.mjs';
 import { check } from './checkers.mjs';
 import { newStats, consume, redact } from './trace.mjs';
 import { summarize, saveReport } from './report.mjs';
+import { exitTracker } from '../../agent/extensions/agent/lib/exit-reason.mjs';
 
 function options(args) {
   const c = { models: ['anthropic/claude-opus-5-5'], trials: 1, tasks: [], out: resolve(`bench-${Date.now()}`), concurrency: 2, maxUsd: 5, dry: false, taskVersion: version };
@@ -140,9 +141,10 @@ async function real(config) {
     const id = `${String(index + 1).padStart(3, '0')}-${task.id}-t${trial}`;
     const jsonlPath = `traces/${id}.jsonl`;
     const stats = newStats();
+    const ended = exitTracker();
     const start = performance.now();
     const record = { task: task.id, model, trial, pass: false, ...stats,
-      wallSeconds: 0, exit: { code: null, signal: null }, timedOut: false, jsonlPath,
+      wallSeconds: 0, exit: { code: null, signal: null }, exitReason: null, timedOut: false, jsonlPath,
       failure: 'fixture initialization failed', fixturePath: null };
     let trace, timer, kill;
     try {
@@ -186,6 +188,7 @@ async function real(config) {
         try { event = JSON.parse(value); } catch { stats.malformedLines++; return; }
         const previous = stats.costUsd;
         consume(stats, event);
+        ended.record(event);
         spent += stats.costUsd - previous;
         if (stats.fatal) stop(stats.fatal);
         if (spent >= config.maxUsd) stop('soft budget exhausted');
@@ -209,14 +212,14 @@ async function real(config) {
       if (!stats.requests) stop('pi emitted no assistant usage in fixture (see private trace)');
       const verdict = await check(task, dir, { wallSeconds });
       const pass = verdict.pass && exit.code === 0 && !timedOut && !killed && !stopReason && stats.requests > 0;
-      Object.assign(record, stats, { pass, wallSeconds, exit, timedOut,
+      Object.assign(record, stats, { pass, wallSeconds, exit, exitReason: ended.reason(), timedOut,
         failure: pass ? null : timedOut ? 'task timeout' : stopReason || (killed ? 'process stopped' : launchError || verdict.reason || 'agent failed or no usage') });
       if (pass) {
         record.finalText = ''; // Only publish final assistant text for failures.
         await rm(dir, { recursive: true, force: true });
         record.fixturePath = null;
       }
-      console.log(`${id}: ${pass ? 'PASS' : 'FAIL'} $${stats.costUsd.toFixed(3)} ${stats.requests} requests ${wallSeconds.toFixed(1)}s; total $${spent.toFixed(3)}`);
+      console.log(`${id}: ${pass ? 'PASS' : 'FAIL'} (${record.exitReason}) $${stats.costUsd.toFixed(3)} ${stats.requests} requests ${wallSeconds.toFixed(1)}s; total $${spent.toFixed(3)}`);
       // A checkpoint keeps partial measurements if the next launch fails.
       await save();
     } catch (error) {

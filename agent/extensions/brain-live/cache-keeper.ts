@@ -96,8 +96,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   let lastDrop: ReturnType<typeof firstChangedSegment> | undefined;
   let deferredTurns = 0;
   // I — compactação ociosa: um disparo por pausa.
-  // LTS: the harness does not decide what to remember. Idle compaction runs only when asked for.
-  const idleEnabled = process.env.AGENT_IDLE_COMPACT === "1";
+  // On by default (the user's decision of 18/12): a long pause would otherwise rewrite the whole
+  // context into a cold cache. AGENT_IDLE_COMPACT=0 turns it off.
+  const idleEnabled = process.env.AGENT_IDLE_COMPACT !== "0";
   const idleMin = idleCompactMinTokens(process.env.AGENT_IDLE_COMPACT_MIN_TOKENS);
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let idleAt: number | undefined;
