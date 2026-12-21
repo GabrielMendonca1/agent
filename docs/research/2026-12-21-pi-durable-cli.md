@@ -36,6 +36,11 @@ O aviso aparece em três lugares e não bloqueia nada:
 
 No portão, `upstream-watch` roda `scripts/test-upstream-watch.mjs`, que usa só fixtures.
 
+Adicionado depois (2026-12-21):
+- `@earendil-works/djs` também é vigiado, com a mesma detecção, para pegar o merge do branch `djs-durable` mesmo quando ele chega por rebase ou squash.
+- O branch `djs-durable` é comparado com o head gravado em `scripts/upstream-watch.json`. Os estados são appeared, moved, gone e merged.
+- O workflow semanal `.github/workflows/upstream-watch.yml` falha o job com o código 3; com o código 2, deixa um aviso e passa.
+
 ## Os 11 patches se o CLI passar a rodar sobre o Pi Durable
 
 Fonte: README do `pi-durable` 1.10.0. O codemode do Durable retoma o script depois de restart: ele refaz a execução com um diário dos resultados. Ele também estaciona quando só espera calls estacionadas, mantém o `timeout_ms` e separa o resultado em três canais: `output` para o modelo, `structuredOutput` para scripts e `details` para a UI. As tools de base são `read`, `write`, `edit` e `bash`.

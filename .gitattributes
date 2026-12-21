@@ -7,3 +7,5 @@ overlay/manifest.json text eol=lf
 *.mjs text eol=lf
 *.sh text eol=lf
 *.ps1 text eol=lf
+docs/upstream/*.diff -whitespace
+docs/upstream/*.diff -text

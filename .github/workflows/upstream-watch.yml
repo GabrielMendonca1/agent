@@ -1,0 +1,47 @@
+name: Upstream watch
+
+# Weekly look at the official Pi repository (scripts/upstream-watch.mjs):
+#  - the CLI (packages/coding-agent) reaching @earendil-works/pi-durable or @earendil-works/djs
+#    at the newest release tag or the default branch;
+#  - the upstream branch djs-durable appearing, moving, disappearing or merging, against the
+#    heads recorded in scripts/upstream-watch.json.
+# Exit 3 (an alert) fails the job, so GitHub notifies. Exit 2 (could not check: network, a
+# repository GitHub could not serve) leaves a warning and passes; any other exit is a bug in the
+# script and fails. No secrets: the upstream is public.
+# After reviewing a branch alert: `node scripts/upstream-watch.mjs --accept` and commit the json.
+
+on:
+  schedule:
+    - cron: "17 9 * * 1" # Mondays 09:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check upstream
+        env:
+          ARCA_PI_CACHE: ${{ runner.temp }}/arca-pi
+        run: |
+          set +e
+          node scripts/upstream-watch.mjs
+          code=$?
+          set -e
+          case "$code" in
+            0) echo "Nothing new upstream." ;;
+            3) echo "Upstream alert: see the annotations and the job summary."; exit 1 ;;
+            2) echo "::warning title=upstream watch::could not check this week (exit 2); the job passes." ;;
+            *) echo "::error title=upstream watch::the script itself failed (exit $code)"; exit 1 ;;
+          esac

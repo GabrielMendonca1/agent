@@ -16,6 +16,23 @@ export const UPSTREAM_WATCH = [
 		review: ["tool-load-append", "codemode-background", "codemode-typed-results", "mcp-structured-content", "stream-markdown", "garime-frame", "pi-account-env"],
 		doc: "docs/research/2026-12-21-pi-durable-cli.md",
 	},
+	{
+		package: "@earendil-works/djs",
+		why: "pi-codemode runs scripts on djs instead of QuickJS (upstream branch djs-durable): the worker and runtime/execution.ts that codemode-background patches go away, and with them the outputSoFar marker of the pi-codemode release overlay",
+		review: ["codemode-background", "release overlay pi-codemode", "codemode-typed-results"],
+		doc: "docs/research/2026-12-21-pi-durable-cli.md",
+	},
+];
+
+// Upstream branches whose head is recorded in scripts/upstream-watch.json: a branch that appears,
+// moves, disappears or lands in main is reported. Landing is also caught by content, through the
+// dependency watch above, because upstream usually lands work rebased or squashed.
+export const UPSTREAM_BRANCH_WATCH = [
+	{
+		branch: "djs-durable",
+		why: "replaces pi-codemode's QuickJS VM and worker with djs; breaks codemode-background and the pi-codemode release overlay",
+		package: "@earendil-works/djs",
+	},
 ];
 
 const RUNTIME_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"];
@@ -167,4 +184,36 @@ export function warnUpstreamWatch(sourceDir, root, { log = console.warn, label =
 	}
 	for (const hit of hits) log(describeHit(hit));
 	return hits;
+}
+
+/**
+ * Each watched branch against its recorded head. `heads` maps branch -> sha from `git ls-remote`
+ * (absent: no such branch); `isAncestor(sha, ref)` answers ancestry in the clone. States: `absent`
+ * (no branch, none recorded), `same`, `appeared` (none recorded), `moved`, `gone` (recorded,
+ * no longer on the remote), `merged` (its head is in `mainRef`). Every state but absent/same alerts.
+ */
+export function branchWatchReport({ watch = UPSTREAM_BRANCH_WATCH, heads, baseline = {}, isAncestor = () => false, mainRef = "origin/main" }) {
+	return watch.map((entry) => {
+		const head = heads.get(entry.branch) ?? null;
+		const recorded = baseline[entry.branch] ?? null;
+		let state;
+		if (head && isAncestor(head, mainRef)) state = "merged";
+		else if (!head) state = recorded ? "gone" : "absent";
+		else if (!recorded) state = "appeared";
+		else state = head === recorded ? "same" : "moved";
+		return { ...entry, head, recorded, state, alert: !["absent", "same"].includes(state) };
+	});
+}
+
+export function describeBranch(report) {
+	const short = (sha) => (sha ? sha.slice(0, 10) : "none");
+	const what = {
+		absent: "does not exist",
+		same: `unchanged at ${short(report.head)}`,
+		appeared: `appeared at ${short(report.head)}`,
+		moved: `moved ${short(report.recorded)} -> ${short(report.head)}${report.newCommits ? ` (${report.newCommits} new commit(s))` : ""}`,
+		gone: `is gone (was ${short(report.recorded)}): merged under another history or deleted; check main for ${report.package}`,
+		merged: `is merged into main (head ${short(report.head)}): port what it breaks, then drop it from UPSTREAM_BRANCH_WATCH`,
+	}[report.state];
+	return `${report.alert ? "UPSTREAM WATCH: " : ""}branch ${report.branch} ${what}${report.alert ? `\n  ${report.why}` : ""}`;
 }

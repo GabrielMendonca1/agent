@@ -358,9 +358,11 @@ O estado do port mora no git dir do worktree (`arca-pi-port.json`), fora da árv
 
 O fluxo legado sem flags permanece disponível por compatibilidade. O novo fluxo é explícito: não alteramos automaticamente automações dos sócios nem afirmamos que um E2E externo foi executado pelo preparo.
 
-### Aviso de dependência do upstream (`pi-durable`)
+### Vigilância do upstream (`pi-durable`, `djs`)
 
-O updater (`--check`/`--prepare`/update) e o `port.mjs start` avisam em stderr, sem bloquear, quando `packages/coding-agent` passa a alcançar `@earendil-works/pi-durable`: dependência direta, transitiva por workspace interno, `devDependencies` (embutidas no bundle) ou `import` no fonte. `node scripts/upstream-watch.mjs` faz a mesma conferência na última tag e em `origin/main` sem checkout (sai 3 quando acha). Quais patches ficam obsoletos ou precisam ser refeitos: [docs/research/2026-12-21-pi-durable-cli.md](../docs/research/2026-12-21-pi-durable-cli.md).
+O updater (`--check`/`--prepare`/update) e o `port.mjs start` avisam em stderr, sem bloquear, quando `packages/coding-agent` passa a alcançar `@earendil-works/pi-durable` (CLI sobre o Pi Durable) ou `@earendil-works/djs` (o codemode trocando o QuickJS pelo djs, o que quebra o `codemode-background` e o release overlay `pi-codemode`). A dependência pode ser direta, transitiva por workspace interno, em `devDependencies` (embutidas no bundle) ou via `import` no fonte.
+
+`node scripts/upstream-watch.mjs` faz a mesma conferência na última tag e no branch padrão do upstream, sem checkout. Também compara o branch `djs-durable` com o head gravado em `scripts/upstream-watch.json` e avisa quando ele aparece, muda, some ou entra no main. Sai com 3 quando há alerta e com 2 quando não consegue conferir. Depois de revisar uma mudança de branch, rode `--accept` e faça commit do json. O workflow `.github/workflows/upstream-watch.yml` roda toda segunda-feira: o código 3 falha o job e gera notificação; o código 2 deixa um aviso e o job passa. Contexto e patches afetados: [docs/research/2026-12-21-pi-durable-cli.md](../docs/research/2026-12-21-pi-durable-cli.md).
 
 ### Whitespace dos patches
 
