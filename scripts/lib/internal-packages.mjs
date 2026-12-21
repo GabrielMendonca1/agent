@@ -4,7 +4,8 @@ import { join } from "node:path";
 // Run only after upstream checks/build: packaging metadata, not a source/lockfile change.
 // Pin the whole runtime closure at the consumer root, including indirect workspaces.
 // This is not a lock for external transitive dependencies.
-export function pinInternalPackages(sourceDir, officialPackage) {
+// `extra`: workspaces the Agent uses and the CLI does not depend on.
+export function pinInternalPackages(sourceDir, officialPackage, extra = []) {
 	const packages = new Map();
 	for (const entry of readdirSync(join(sourceDir, "packages"), { withFileTypes: true })) {
 		const file = join(sourceDir, "packages", entry.name, "package.json");
@@ -24,7 +25,7 @@ export function pinInternalPackages(sourceDir, officialPackage) {
 			if (packages.has(dependency)) visit(dependency);
 		}
 	}
-	visit(officialPackage);
+	for (const name of [officialPackage, ...extra]) visit(name);
 	for (const name of Object.keys(versions)) {
 		const { pkg, file } = packages.get(name);
 		for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {

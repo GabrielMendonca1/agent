@@ -2847,7 +2847,7 @@ async function build(options, currentAtStart) {
 			env: Object.fromEntries(inherited.map((key) => [key, undefined])),
 		});
 
-		const internalVersions = pinInternalPackages(sourceDir, manifest.officialPackage);
+		const internalVersions = pinInternalPackages(sourceDir, manifest.officialPackage, ["@earendil-works/pi-durable"]);
 		const tarball = packWorkspace(sourceDir, "packages/coding-agent", join(stageRoot, "artifacts"));
 		const packedFiles = run(tarCommand(), ["-tzf", tarball], { capture: true }).split(/\r?\n/).map((entry) => entry.trim().replaceAll("\\", "/")).filter(Boolean);
 		const packedEntrypoint = `package/${pkg.bin.pi}`;

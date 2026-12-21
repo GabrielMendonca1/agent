@@ -7,6 +7,7 @@ import { Type } from "typebox";
 import type { Api, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { runChild } from "./lib/run-child.mjs";
+import { durable, orphans, runWorker, workersDir } from "./lib/run-worker.mjs";
 
 const fullName = (m: Model<Api>) => `${m.provider}/${m.id}`;
 
@@ -114,8 +115,10 @@ type Job = {
 
 // Disable discovery before startup, not just the final text: a project extension
 // could also inject messages, tools or instructions after the prompt is built.
+export const delegated = (active: string[]) => ["read", "write", "edit", "bash", "codemode"].filter(name => active.includes(name));
+
 export function childArgs(root: string, model: string, reasoning: string, active: string[], session: string[] = ["--no-session"]) {
-	const tools = ["read", "write", "edit", "bash", "codemode"].filter(name => active.includes(name));
+	const tools = delegated(active);
 	return [
 		join(root, "dist/cli.js"), "--mode", "rpc", ...session, "--model", model, "--thinking", reasoning,
 		"--no-context-files", "--no-skills", "--no-prompt-templates", "--no-mcp", "--no-extensions",
@@ -132,7 +135,16 @@ export default function (pi: ExtensionAPI) {
 	// Codemode owns execution, cancellation, output bounds and worker slots. Return only
 	// the script's chosen output, never nested calls or the child's raw transcript.
 	let sessionId: string;
-	pi.on("session_start", (_event, ctx) => { sessionId = ctx.sessionManager.getSessionId(); });
+	pi.on("session_start", (_event, ctx) => {
+		sessionId = ctx.sessionManager.getSessionId();
+		if (!durable()) return;
+		// Delegated work outlives the session that asked for it. Pick it up where it is and hand over the answer.
+		for (const dir of orphans(sessionId)) void runWorker({ dir }).then(r => {
+			if (lifetime.signal.aborted) return;
+			rmSync(dir, { recursive: true, force: true });
+			pi.sendMessage({ customType: "agent-result", display: true, content: [{ type: "text", text: `An Agent you started before this session closed has finished (${r.exit}):\n${r.error ?? r.text}` }], details: { usage: r.usage } }, { triggerTurn: true, deliverAs: "followUp" });
+		});
+	});
 	pi.events.on("codemode:job", data => {
 		const { status, result, sessionId: owner, jobId } = data as Job;
 		if (lifetime.signal.aborted || sessionId !== owner || status === "cancelled") return;
@@ -141,6 +153,20 @@ export default function (pi: ExtensionAPI) {
 			customType: "agent-result", display: true,
 			content: [{ type: "text", text: `Background codemode ${jobId} (${status}). Tool output:` }, ...result.content],
 		}, { triggerTurn: true, deliverAs: "followUp" });
+	});
+
+	type Run = (signal: AbortSignal) => ReturnType<typeof runWorker>;
+	const wait = (run: Run, signal: AbortSignal) => run(signal);
+	// Pi aborts the tool both on Esc and on closing, and waits for it before it says which. So let go at
+	// once, and stop the run only if the session is still open a second later: then it was Esc.
+	const leave = (run: Run, signal: AbortSignal, dir: string) => new Promise<Awaited<ReturnType<Run>>>((resolve, reject) => {
+		const cancel = new AbortController();
+		run(cancel.signal).then(r => { if (cancel.signal.aborted) rmSync(dir, { recursive: true, force: true }); resolve(r); }, reject);
+		const release = () => {
+			setTimeout(() => { if (!lifetime.signal.aborted) cancel.abort(); }, 1000);
+			reject(new Error("Cancelled."));
+		};
+		if (signal.aborted) release(); else signal.addEventListener("abort", release, { once: true });
 	});
 
 	pi.registerTool({
@@ -157,8 +183,8 @@ export default function (pi: ExtensionAPI) {
 			model: Type.String(), text: Type.String(), truncated: Type.Boolean(),
 			exit: Type.String({ description: "done, budget, time-limit, length, error, aborted or incomplete" }),
 			metrics: Type.Object({
-				totalMs: Type.Number(), startupMs: Type.Number(), firstTokenMs: Type.Number(), toolsMs: Type.Number(),
-				tokensPerSecond: Type.Number(), cacheHitPct: Type.Number(), costUsd: Type.Number(),
+				totalMs: Type.Number(), cacheHitPct: Type.Number(), costUsd: Type.Number(),
+				startupMs: Type.Optional(Type.Number()), firstTokenMs: Type.Optional(Type.Number()), toolsMs: Type.Optional(Type.Number()), tokensPerSecond: Type.Optional(Type.Number()),
 			}),
 		}),
 		async execute(toolCallId, params, signal, _update, ctx) {
@@ -177,9 +203,13 @@ export default function (pi: ExtensionAPI) {
 			// The shell's startup env does not know about /grant, /revoke or /budget.
 			const env: Record<string, string> = { AGENT_CHILD: "1", AGENT_NO_DELEGATE: "1" };
 			pi.events.emit("agent:child-env", env);
-			const { text, truncated, exit, usage, error, metrics } = await runChild({
-				args, cwd: ctx.cwd, env, message: params.prompt + suffix, images: pictures, signal: abort, start,
-			});
+			const message = params.prompt + suffix, dir = join(workersDir(), randomBytes(8).toString("hex"));
+			// Only a saved, interactive session can come back for the answer; elsewhere the run ends with its parent.
+			const owner = ctx.hasUI && ctx.sessionManager.getSessionFile() ? { session: sessionId } : { parent: process.pid };
+			const { text, truncated, exit, usage, error, metrics } = durable()
+				? await (owner.session ? leave : wait)(signal => runWorker({ dir, env, signal, start, job: { turn: 1, model: name, reasoning, tools: delegated(pi.getActiveTools()), cwd: ctx.cwd, message, images: pictures, ...owner } }), abort, dir)
+				: await runChild({ args, cwd: ctx.cwd, env, message, images: pictures, signal: abort, start });
+			rmSync(dir, { recursive: true, force: true });
 			if (!lifetime.signal.aborted) pi.appendEntry("agent-run", { toolCallId, model: name, reasoning, metrics, usage, failed: !!error, exit });
 			if (error) return { isError: true, content: [{ type: "text", text: `Agent ${name} (${exit}): ${error}` }], details: undefined, usage };
 			// A child stopped by a limit still answers once; say so, or its summary reads like a finished task.
