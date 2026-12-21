@@ -39,7 +39,7 @@ No portão, `upstream-watch` roda `scripts/test-upstream-watch.mjs`, que usa só
 Adicionado depois (2026-12-21):
 - `@earendil-works/djs` também é vigiado, com a mesma detecção, para pegar o merge do branch `djs-durable` mesmo quando ele chega por rebase ou squash.
 - O branch `djs-durable` é comparado com o head gravado em `scripts/upstream-watch.json`. Os estados são appeared, moved, gone e merged.
-- O workflow semanal `.github/workflows/upstream-watch.yml` falha o job com o código 3; com o código 2, deixa um aviso e passa.
+- Sem job semanal no CI (decisão do Gabriel, 2026-12-21): o aviso aparece no `agent-update` e no `port.mjs start`.
 
 ## Os 11 patches se o CLI passar a rodar sobre o Pi Durable
 
