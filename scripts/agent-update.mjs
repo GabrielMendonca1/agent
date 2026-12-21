@@ -45,6 +45,7 @@ import { agentSetupFiles, syncAgentSetup } from "./lib/agent-setup.mjs";
 import { checkoutInfo, commitsAhead } from "./lib/overlay-stale.mjs";
 import { skillFiles, syncAgentSkills } from "./lib/skills.mjs";
 import { pinInternalPackages, verifyInstalledInternalPackages } from "./lib/internal-packages.mjs";
+import { warnUpstreamWatch } from "./lib/upstream-watch.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const manifestPath = join(repoRoot, "overlay", "manifest.json");
@@ -875,6 +876,7 @@ function installOverlayBundle(store) {
 		// The updater imports these at module load; a bundle without them cannot run `pi update` at all.
 		"scripts/lib/store-lock.mjs",
 		"scripts/lib/internal-packages.mjs",
+		"scripts/lib/upstream-watch.mjs",
 		"scripts/lib/layers.mjs",
 		"scripts/lib/skills.mjs",
 		"scripts/lib/extensions.mjs",
@@ -2800,6 +2802,8 @@ async function build(options, currentAtStart) {
 		const officialRemote = run("git", ["-C", sourceDir, "remote", "get-url", "origin"], { capture: true });
 		if (officialRemote !== manifest.officialRepository) fail(`Unexpected official remote: ${officialRemote}`);
 		verifyOfficialIdentity(sourceDir);
+		// Before the patches: what upstream ships, not what the overlay adds. Warns only.
+		warnUpstreamWatch(sourceDir, manifest.officialPackage);
 
 		for (const patch of patches) applyOverlayPatch(sourceDir, patch);
 		const { pkg, layout } = verifyOfficialIdentity(sourceDir);

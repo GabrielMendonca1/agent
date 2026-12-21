@@ -358,6 +358,10 @@ O estado do port mora no git dir do worktree (`arca-pi-port.json`), fora da árv
 
 O fluxo legado sem flags permanece disponível por compatibilidade. O novo fluxo é explícito: não alteramos automaticamente automações dos sócios nem afirmamos que um E2E externo foi executado pelo preparo.
 
+### Aviso de dependência do upstream (`pi-durable`)
+
+O updater (`--check`/`--prepare`/update) e o `port.mjs start` avisam em stderr, sem bloquear, quando `packages/coding-agent` passa a alcançar `@earendil-works/pi-durable`: dependência direta, transitiva por workspace interno, `devDependencies` (embutidas no bundle) ou `import` no fonte. `node scripts/upstream-watch.mjs` faz a mesma conferência na última tag e em `origin/main` sem checkout (sai 3 quando acha). Quais patches ficam obsoletos ou precisam ser refeitos: [docs/research/2026-12-21-pi-durable-cli.md](../docs/research/2026-12-21-pi-durable-cli.md).
+
 ### Whitespace dos patches
 
 `.gitattributes` limpa `whitespace` e `text` somente para `overlay/*.patch`: um patch é um diff cujas linhas de payload têm prefixos próprios, e normalizar EOL mudaria bytes presos por SHA-256. `git diff --check` continua válido para scripts, manifesto e este README.

@@ -25,6 +25,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { parseLayerNames, selectLayers } from "./lib/layers.mjs";
+import { warnUpstreamWatch } from "./lib/upstream-watch.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const manifestPath = join(repoRoot, "overlay", "manifest.json");
@@ -244,6 +245,9 @@ function start(options) {
 	const selection = selectLayers(overlayPatches(), { with: options.with, without: options.without });
 	git(["-C", clone, "worktree", "add", "--detach", worktree, ref]);
 	const baseCommit = gitOut(["-C", worktree, "rev-parse", "HEAD"]);
+	// Antes da série: se o CLI oficial passou a depender do Pi Durable, os patches citados no aviso
+	// podem ter ficado obsoletos ou precisar ser refeitos, não só rebaseados.
+	warnUpstreamWatch(worktree, manifest.officialPackage);
 	const state = {
 		ref,
 		version,
