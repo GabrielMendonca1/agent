@@ -8,6 +8,7 @@ import logo from "./logo";
 import pasteImage from "./paste-image";
 import recap from "./recap";
 import spinner from "./spinner";
+import swarm from "./swarm";
 import thinking from "./thinking";
 import toolDisplay from "./tool-display";
 
@@ -59,6 +60,7 @@ export default function agentTui(pi: ExtensionAPI) {
 	pasteImage(pi);
 	recap(pi);
 	spinner(pi);
+	swarm(pi);
 	thinking(pi);
 	toolDisplay(pi);
 }

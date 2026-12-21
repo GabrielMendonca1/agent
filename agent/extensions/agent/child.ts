@@ -11,7 +11,7 @@ import { runChild } from "./lib/run-child.mjs";
 const fullName = (m: Model<Api>) => `${m.provider}/${m.id}`;
 
 // Only resolve configured chat models. Never substitute a fuzzy match for a requested version.
-function resolveModel(available: Model<Api>[], requested: string, currentProvider?: string) {
+export function resolveModel(available: Model<Api>[], requested: string, currentProvider?: string) {
 	const name = requested.trim().toLowerCase();
 	const qualified = available.find(m => fullName(m).toLowerCase() === name);
 	if (qualified) return qualified;
@@ -114,7 +114,7 @@ type Job = {
 
 // Disable discovery before startup, not just the final text: a project extension
 // could also inject messages, tools or instructions after the prompt is built.
-function childArgs(root: string, model: string, reasoning: string, active: string[], session: string[] = ["--no-session"]) {
+export function childArgs(root: string, model: string, reasoning: string, active: string[], session: string[] = ["--no-session"]) {
 	const tools = ["read", "write", "edit", "bash", "codemode"].filter(name => active.includes(name));
 	return [
 		join(root, "dist/cli.js"), "--mode", "rpc", ...session, "--model", model, "--thinking", reasoning,

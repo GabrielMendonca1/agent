@@ -6,3 +6,4 @@ dist/
 # Estado local de sessão: handoff e goals não vão para o git.
 .agent/handoff*
 .pi/goals/
+.pi/swarm/
