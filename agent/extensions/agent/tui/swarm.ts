@@ -262,7 +262,7 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 			if (!lane.open) lane.tasks = pick(lane);
 			if (checklist && !lane.tasks.length) {
 				if (!missing.length) break;
-				await new Promise((r) => setTimeout(r, 60_000)); // tudo que falta depende de algo em andamento
+				await new Promise((r) => setTimeout(r, 1_000)); // tudo que falta depende de algo em andamento; pick() é só memória
 				continue;
 			}
 			// Um turno aberto foi interrompido: o worker continua o mesmo, sem mandar a mensagem de novo.
