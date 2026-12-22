@@ -215,56 +215,71 @@ interface ClaudeKeychain {
   [k: string]: unknown;
 }
 
-/** Item ausente (exit 44) e blob vazio; qualquer outra falha nao pode sobrescrever o item. */
-function readClaudeKeychain(): ClaudeKeychain {
-  if (platform !== "darwin") {
-    try {
-      return readJson<ClaudeKeychain>(claudePath, {});
-    } catch {
-      return {};
+/** Só ausência permite criar um item. Nunca trate falha de leitura como credencial vazia. */
+function readClaudeItem(service?: string): ClaudeKeychain | undefined {
+  let item: ClaudeKeychain;
+  try {
+    if (service === undefined) {
+      item = readJson<ClaudeKeychain>(claudePath, {});
+    } else {
+      const result = security(["find-generic-password", "-s", service, "-a", claudeKeychainAccount(), "-w"]);
+      if (result.code === KEYCHAIN_NOT_FOUND_EXIT) return undefined;
+      if (result.code !== 0) throw new Error();
+      item = JSON.parse(result.stdout);
     }
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error();
+    const oauth = item.claudeAiOauth;
+    if (oauth != null && (typeof oauth !== "object" || Array.isArray(oauth))) throw new Error();
+    if (oauth?.expiresAt !== undefined && !Number.isFinite(oauth.expiresAt)) throw new Error();
+  } catch {
+    throw new Error("leitura da credencial do Claude falhou; espelho preservado");
   }
-  const account = claudeKeychainAccount();
-  for (const service of claudeKeychainServices(inheritedConfigDir)) {
-    const result = security(["find-generic-password", "-s", service, "-a", account, "-w"]);
-    if (result.code === KEYCHAIN_NOT_FOUND_EXIT) continue;
-    if (result.code !== 0) throw new Error("leitura do Keychain do Claude falhou");
-    try {
-      return JSON.parse(result.stdout.trim()) as ClaudeKeychain;
-    } catch {
-      return {};
-    }
-  }
-  return {};
+  return item;
 }
 
-function pushClaude(cred: Credential): void {
-  if (!cred.access || !cred.refresh || typeof cred.expires !== "number") throw new Error("credencial anthropic incompleta");
-  const current = readClaudeKeychain();
-  const prev = current.claudeAiOauth ?? {};
-  // Chaves de identidade pertencem a quem as escreveu; so viajam quando e a mesma conta.
-  const sameAccount = prev.refreshToken === cred.refresh || prev.accessToken === cred.access;
-  const carried = sameAccount ? prev : { rateLimitTier: prev.rateLimitTier };
-  const out: ClaudeKeychain = {
-    ...current,
-    claudeAiOauth: {
-      ...carried,
-      accessToken: cred.access,
-      refreshToken: cred.refresh,
-      expiresAt: cred.expires,
-      scopes: prev.scopes ?? CLAUDE_DEFAULT_SCOPES,
-      subscriptionType: prev.subscriptionType ?? "max",
-    },
-  };
-  if (platform !== "darwin") {
-    writeJson(claudePath, out);
-    return;
-  }
-  const account = claudeKeychainAccount();
-  const contents = JSON.stringify(out);
-  for (const service of claudeKeychainServices(inheritedConfigDir)) {
-    const result = security(["add-generic-password", "-U", "-a", account, "-s", service, "-w", contents]);
-    if (result.code !== 0) throw new Error("gravacao no Keychain do Claude falhou");
+function claudeTargets(): (string | undefined)[] {
+  return platform === "darwin" ? claudeKeychainServices(inheritedConfigDir) : [undefined];
+}
+
+function pushClaude(cred: Credential, switchingAccount = false): void {
+  const { access, refresh, expires } = cred;
+  if (!access || !refresh || typeof expires !== "number" || !Number.isFinite(expires)) throw new Error("credencial anthropic incompleta");
+  if (expires <= Date.now()) throw new Error("credencial anthropic expirada; espelho preservado");
+
+  // Verifique todos os destinos antes de escrever: o item global e o do perfil podem divergir.
+  const targets = claudeTargets().map((service) => {
+    const current = readClaudeItem(service) ?? {};
+    const prev = current.claudeAiOauth ?? {};
+    if (prev.accessToken === access && prev.refreshToken === refresh && prev.expiresAt === expires) return;
+    // Só uma troca explícita entre contas pode selecionar uma sessão de duração menor.
+    if (!switchingAccount && typeof prev.expiresAt === "number" && prev.expiresAt >= expires) {
+      throw new Error("o Claude Code tem outra credencial com validade igual ou maior; espelho preservado");
+    }
+    // Chaves de identidade pertencem a quem as escreveu; só viajam quando é a mesma conta.
+    const sameAccount = prev.refreshToken === refresh || prev.accessToken === access;
+    const out: ClaudeKeychain = {
+      ...current,
+      claudeAiOauth: {
+        ...(sameAccount ? prev : { rateLimitTier: prev.rateLimitTier }),
+        accessToken: access,
+        refreshToken: refresh,
+        expiresAt: expires,
+        scopes: prev.scopes ?? CLAUDE_DEFAULT_SCOPES,
+        subscriptionType: prev.subscriptionType ?? "max",
+      },
+    };
+    return { service, out };
+  });
+  for (const target of targets) {
+    if (!target) continue;
+    if (expires <= Date.now()) throw new Error("credencial anthropic expirada; espelhamento interrompido");
+    const { service, out } = target;
+    if (service === undefined) {
+      writeJson(claudePath, out);
+    } else {
+      const result = security(["add-generic-password", "-U", "-a", claudeKeychainAccount(), "-s", service, "-w", JSON.stringify(out)]);
+      if (result.code !== 0) throw new Error("gravacao no Keychain do Claude falhou");
+    }
   }
 }
 
@@ -272,7 +287,12 @@ function pushClaude(cred: Credential): void {
 function pullClaude(cred: Credential): Credential | undefined {
   let o: ClaudeKeychain["claudeAiOauth"];
   try {
-    o = readClaudeKeychain().claudeAiOauth;
+    for (const service of claudeTargets()) {
+      const item = readClaudeItem(service);
+      if (!item) continue;
+      o = item.claudeAiOauth;
+      break;
+    }
   } catch {
     return undefined;
   }
@@ -287,13 +307,13 @@ function pullClaude(cred: Credential): Credential | undefined {
 
 
 /** `cred` e sempre o que o chamador tem de persistir, mesmo com `error` preenchido (refresh rotacionado). */
-async function push(provider: string, key: string, cred: Credential, statePath: string): Promise<{ cred: Credential; note: string; error?: string } | undefined> {
+async function push(provider: string, key: string, cred: Credential, statePath: string, switchingAccount = false): Promise<{ cred: Credential; note: string; error?: string } | undefined> {
   if (provider === "openai-codex") {
     const r = await pushCodex(key, cred, statePath);
     return { cred: r.cred, note: `~/.codex/auth.json${r.refreshed ? " (token renovado p/ id_token)" : ""}`, ...(r.error ? { error: r.error } : {}) };
   }
   if (provider === "anthropic") {
-    pushClaude(cred);
+    pushClaude(cred, switchingAccount);
     return { cred, note: platform === "darwin" ? "Keychain Claude Code" : "~/.claude/.credentials.json" };
   }
   return undefined;

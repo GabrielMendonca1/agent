@@ -89,6 +89,8 @@ function sync(bucket: Bucket, auth: Auth, exclude: readonly string[] = []): stri
       problems.push(`${provider}: slot tem accountId diferente de ${name} — parece /login novo; rode /accounts save ${provider} <nome>`);
       continue;
     }
+    // commit também sincroniza os outros providers. Um slot antigo não pode desfazer uma renovação.
+    if (provider === "anthropic" && (stored.expires ?? 0) > (slot.expires ?? 0) && slot.access) continue;
     bucket.accounts[provider][name] = slot;
   }
   return problems;
@@ -134,7 +136,7 @@ function pullAll(bucket: Bucket, auth: Auth): string[] {
 }
 
 /** Espelha as contas ativas dos providers indicados. Pode atualizar bucket/auth (refresh p/ id_token). */
-async function pushAll(bucket: Bucket, auth: Auth, providers: readonly string[]): Promise<{ notes: string[]; errors: string[]; touched: boolean; rotated: Set<string> }> {
+async function pushAll(bucket: Bucket, auth: Auth, providers: readonly string[], switchingAccount = false): Promise<{ notes: string[]; errors: string[]; touched: boolean; rotated: Set<string> }> {
   const notes: string[] = [];
   const errors: string[] = [];
   const rotated = new Set<string>();
@@ -146,7 +148,7 @@ async function pushAll(bucket: Bucket, auth: Auth, providers: readonly string[])
     const cred = name ? bucket.accounts[provider]?.[name] : undefined;
     if (!name || !cred) continue;
     try {
-      const r = await (options.push ?? push)(provider, `${provider}/${name}`, cred, MIRROR_STATE_PATH);
+      const r = await (options.push ?? push)(provider, `${provider}/${name}`, cred, MIRROR_STATE_PATH, switchingAccount);
       if (!r) continue;
       // A credencial devolvida vale mesmo com erro: o refresh ja rotacionou o token antigo.
       if (!sameCredential(r.cred, cred)) {
@@ -269,6 +271,10 @@ function render(bucket: Bucket, auth: Auth): string {
     const name = bucket.active[provider];
     const stored = name ? bucket.accounts[provider]?.[name] : undefined;
     if (!name || !stored) return;
+    if (provider === "anthropic") {
+      const expires = slot.expires ?? 0;
+      if (expires <= Date.now() || expires < (stored.expires ?? 0)) return;
+    }
     if (slot.accountId && stored.accountId && slot.accountId !== stored.accountId) return; // login fora do bucket: nao toca
     const before = JSON.stringify(slot);
     bucket.accounts[provider][name] = slot;
@@ -370,7 +376,7 @@ function render(bucket: Bucket, auth: Auth): string {
           const before = JSON.stringify(auth[provider] ?? null);
           auth[provider] = bucket.accounts[provider][name];
           bucket.active[provider] = name;
-          const { notes, errors } = await pushAll(bucket, auth, [provider]);
+          const { notes, errors } = await pushAll(bucket, auth, [provider], previous !== name);
           // rotated: false — trocar de conta nunca pode passar por cima de um refresh que o pi acabou de fazer.
           const skipped = commit(bucket, [{ provider, before, cred: auth[provider], rotated: false }], (_p, fresh) => {
             if (previous) bucket.active[provider] = previous;

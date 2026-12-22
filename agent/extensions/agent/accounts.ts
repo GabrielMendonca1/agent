@@ -9,8 +9,20 @@ export const ACCOUNTS_LOCK_PROTOCOL = 2;
 
 export default function (pi: ExtensionAPI) {
   const core = createAccountsCore();
-  pi.on("agent_end", async (_event, ctx) => {
-    await core.agentEnd(ctx.model?.provider, (message, level) => ctx.ui.notify(message, level));
+  pi.on("agent_end", async (event, ctx) => {
+    const provider = ctx.model?.provider;
+    if (provider === "anthropic") {
+      // agent_end também roda quando nem chegamos a autenticar. Não publique o slot nesse caso.
+      const last = event.messages.findLast((m) => m.role === "assistant");
+      if (last?.role !== "assistant" || last.provider !== provider) return;
+      if (last.stopReason === "error" || last.stopReason === "aborted") {
+        if (last.errorMessage?.includes("invalid_grant")) {
+          ctx.ui.notify("A Anthropic recusou a renovação. Reautentique a conta no Agent com /login anthropic. O espelho não foi alterado.", "warning");
+        }
+        return;
+      }
+    }
+    await core.agentEnd(provider, (message, level) => ctx.ui.notify(message, level));
   });
   pi.registerCommand("accounts", {
     description: "Bucket de contas por provider: /accounts [list|save|use|sync|mirror|rename|remove]",
