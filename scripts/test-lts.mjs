@@ -164,6 +164,12 @@ try {
 	assert.deepEqual(finalAnswer([asked, did("old"), asked, did("a key"), result, did("")], false, (t) => t.replace("key", "[redacted]")), { outcome: "ended", text: "a [redacted]" });
 	assert.deepEqual(finalAnswer([did("old"), { type: "custom_message" }, did("", { stopReason: "aborted" })], true), { outcome: "interrupted", text: "" });
 	assert.deepEqual(finalAnswer([asked, did("", { stopReason: "error", errorMessage: "overloaded" })], false), { outcome: "error", text: "overloaded" });
+	// mm with whole turns: complete answers, the oldest left out, a huge one keeps its beginning.
+	const long = (n, c = "x") => ({ message: { role: "assistant", content: "A" + c.repeat(n - 1) } });
+	const sizes = (...entries) => transcriptTurns(entries, undefined, true).map((t) => [...t.text].length);
+	assert.deepEqual(sizes(long(5000), long(20_000), long(28_000), long(4000)), [20_000, 24_000, 4000]);
+	assert.deepEqual(sizes(long(24_000, "\u{1F600}"), long(24_000)), [24_000, 24_000]);
+	assert.equal(transcriptTurns([long(30_000)], undefined, true)[0].text[0], "A");
 	assert.deepEqual(["0.2.2", "0.3.0", "v0.3.1", "1.0.0", undefined].map(hasDeliveries), [false, true, true, true, false]);
 	assert.deepEqual(["0.5.0", "0.5.9", "0.6.0", "v0.10.0", "1.0.0", "dev", undefined].map(bindsSession), [false, false, true, true, true, false, false]);
 	assert.equal(transcriptText([{ role: "user", content: "a" }, { role: "toolResult", content: "x" }, { role: "assistant", content: [{ type: "text", text: "b" }] }], 100), "user: a\n\nassistant: b");

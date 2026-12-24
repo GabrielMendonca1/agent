@@ -113,6 +113,7 @@ export default function (pi: ExtensionAPI) {
 		]);
 		signal?.throwIfAborted();
 		results = features.includes("session_results_v1");
+		wholeTurns = features.includes("transcript_whole_turns_v1");
 		const label = ctx.sessionManager.getSessionName?.();
 		await call("POST", "/v1/sessions", {
 			session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm",
@@ -124,6 +125,7 @@ export default function (pi: ExtensionAPI) {
 		});
 		signal?.throwIfAborted();
 		opened = true;
+		published = ""; // a restarted mm has no transcript of this session
 		connect();
 	}
 
@@ -157,12 +159,13 @@ export default function (pi: ExtensionAPI) {
 
 	// What other sessions see of this one (local transcript requests), published when it changes.
 	let published = "";
+	let wholeTurns = false;
 	async function publishTranscript() {
 		if (!opened || !ctxRef) return;
-		const turns = transcriptTurns(ctxRef.sessionManager.getBranch() as any[], redact);
+		const turns = transcriptTurns(ctxRef.sessionManager.getBranch() as any[], redact, wholeTurns);
 		const body = JSON.stringify({ turns });
 		if (body === published) return;
-		await call("PUT", "/v1/sessions/" + session + "/transcript", { turns }).then(() => { published = body; }, () => {});
+		await call("PUT", "/v1/sessions/" + session + "/transcript", { turns }, 3000).then(() => { published = body; }, () => {});
 	}
 
 	// The last words of a stopped run, for the session that opened this one with a task (mm drops them
@@ -172,9 +175,12 @@ export default function (pi: ExtensionAPI) {
 	let replacing = false; // mm stopped the run only to deliver a message that starts the next one
 	let answer: { outcome: string; text: string } | undefined;
 	let sending: Promise<void> | undefined;
+	let textSent: Promise<void> | undefined; // the transcript of the run that ended
 	const sendAnswer = () => sending ??= (async () => {
 		while (answer && opened && results && !working()) {
 			const current = answer;
+			await textSent;
+			if (answer !== current || working()) continue;
 			await call("PUT", "/v1/sessions/" + session, { busy: false }, 3000);
 			if (answer !== current || working()) continue;
 			await call("POST", "/v1/sessions/" + session + "/result", current, 3000);
@@ -278,7 +284,12 @@ export default function (pi: ExtensionAPI) {
 	const setBusy = (value: boolean) => { busy = value; report(); };
 	pi.events.on("agent:background-work", (running) => { background = Math.max(0, background + (running ? 1 : -1)); report(); void sendAnswer(); });
 	pi.on("agent_start", () => { answer = undefined; replacing = false; setBusy(true); });
-	pi.on("agent_end", () => { setBusy(false); if (hasDeliveries(api?.version)) void publishTranscript(); else void hubPoll(); });
+	pi.on("agent_end", () => {
+		busy = false;
+		// The text first: whoever mm tells that the turn ended reads the answer right away.
+		if (hasDeliveries(api?.version)) void (textSent = publishTranscript()).finally(report);
+		else { report(); void hubPoll(); }
+	});
 
 	// agent_end may be followed by a retry, a compaction or a queued message; this is the real end.
 	pi.on("agent_settled", (event, ctx) => {
