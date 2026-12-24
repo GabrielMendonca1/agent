@@ -127,6 +127,8 @@ export default function (pi: ExtensionAPI) {
 		opened = true;
 		published = ""; // a restarted mm has no transcript of this session
 		connect();
+		// A headless run gets its prompt at once: it may work, or have finished, before mm knew it.
+		if (working()) report(); else void sendAnswer();
 	}
 
 	// mm >= 0.3: one long poll for everything; notices are for the person, never the model.
