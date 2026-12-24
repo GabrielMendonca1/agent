@@ -10,6 +10,7 @@
     {"name": "overlay-status-gc", "cmd": "node scripts/test-overlay-status-gc.mjs", "tags": ["fast"]},
     {"name": "agent-setup", "cmd": "node scripts/test-agent-setup.mjs", "tags": ["fast"]},
     {"name": "agent-extensions", "cmd": "node scripts/test-extensions.mjs", "tags": ["fast"]},
+    {"name": "accounts", "cmd": "node scripts/test-accounts.mjs", "tags": ["fast", "agent"]},
     {"name": "agent-startup", "cmd": "node scripts/test-agent-startup.mjs", "tags": ["integration", "slow"]},
     {"name": "cache-e2e", "cmd": "node scripts/test-cache-e2e.mjs", "tags": ["fast"]},
     {"name": "agent-tui", "cmd": "node scripts/test-agent-tui.mjs", "tags": ["integration", "slow"]},

@@ -99,6 +99,12 @@ export function transcriptTurns(entries, redact = (t) => t) {
 }
 
 /** mm 0.3 delivers local and hub items through one door, labelled by mm. */
+/** mm >= 0.6 binds an MCP connection to its session (`/mcp?session=`): the tools take no session_id. */
+export function bindsSession(version) {
+	const [major = 0, minor = 0] = String(version ?? "").replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+	return major > 0 || minor >= 6;
+}
+
 export function hasDeliveries(version) {
 	const [major = 0, minor = 0] = String(version ?? "").replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
 	return major > 0 || minor >= 3;

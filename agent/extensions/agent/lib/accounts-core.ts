@@ -1,6 +1,6 @@
 import { homedir } from "os";
 import { join } from "path";
-import { codexEmail, MIRRORED_PROVIDERS, pull, push, type Credential } from "./account-mirror.ts";
+import { codexEmail, MIRRORED_PROVIDERS, moveMirrorState, pull, push, type Credential } from "./account-mirror.ts";
 import { withAccountLocks } from "./auth-lock.ts";
 import { readJson, writeJson } from "./json-file.ts";
 
@@ -45,6 +45,13 @@ function readBucket(): Bucket {
 
 function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+/** Tira so este provider do auth.json. Os CLIs espelhados (Claude Code, Codex) ficam como estao. */
+function clearSlot(provider: string): void {
+  const auth = readAuth();
+  delete auth[provider];
+  writeJson(AUTH_PATH, auth);
 }
 
 /** Relê o bucket e aplica por cima so as entradas e selecoes que `ours` mudou desde a leitura. */
@@ -398,16 +405,36 @@ function render(bucket: Bucket, auth: Auth): string {
           delete bucket.accounts[provider][name];
           if (bucket.active[provider] === name) bucket.active[provider] = extra;
           writeMerged(bucket);
+          moveMirrorState(MIRROR_STATE_PATH, `${provider}/${name}`, `${provider}/${extra}`);
           notify(`${provider}/${name} → ${provider}/${extra}`, "info");
           return;
         }
         case "remove": {
-          if (!provider || !name) return fail("Uso: /accounts remove <provider> <nome>");
-          if (!bucket.accounts[provider]?.[name]) return fail(`Não existe ${provider}/${name}.`);
-          if (bucket.active[provider] === name) return fail(`${provider}/${name} está ativa — troque com /accounts use antes de remover.`);
+          if (!provider) return fail("Uso: /accounts remove <provider> <nome>");
+          const names = Object.keys(bucket.accounts[provider] ?? {});
+          const active = bucket.active[provider];
+          // Sem nome: o login atual que nunca foi salvo. So ele; uma conta com nome precisa ser dita.
+          if (!name) {
+            if (active || !auth[provider]) return fail(`Não há login sem nome em '${provider}'. Uso: /accounts remove <provider> <nome>`);
+            clearSlot(provider);
+            notify(`Removido o login sem nome de ${provider}.`, "info");
+            return;
+          }
+          if (!names.includes(name)) return fail(`Não existe ${provider}/${name}.`);
+          if (active === name) {
+            if (names.length > 1) return fail(`${provider}/${name} está ativa — troque com /accounts use antes de remover.`);
+            const slot = auth[provider], stored = bucket.accounts[provider][name];
+            // Um /login novo no slot nao e esta conta: sair dele apagaria uma credencial que ninguem salvou.
+            if (slot?.accountId && stored.accountId && slot.accountId !== stored.accountId) {
+              return fail(`O slot '${provider}' tem outro login. Salve antes: /accounts save ${provider} <nome>`);
+            }
+            delete bucket.active[provider];
+          }
           delete bucket.accounts[provider][name];
           writeMerged(bucket);
-          notify(`Removida ${provider}/${name}.`, "info");
+          moveMirrorState(MIRROR_STATE_PATH, `${provider}/${name}`);
+          if (active === name) clearSlot(provider); // a unica conta: remover e sair
+          notify(active === name ? `Removida ${provider}/${name}. O Agent saiu de ${provider}; entre de novo com /login ${provider}.` : `Removida ${provider}/${name}.`, "info");
           return;
         }
         default:

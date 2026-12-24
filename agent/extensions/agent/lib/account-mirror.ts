@@ -66,6 +66,16 @@ interface MirrorState {
   codexIdTokens: Record<string, string>; // "<provider>/<nome>" → id_token
 }
 
+/** O id_token do Codex fica guardado pelo nome da conta: acompanha a renomeacao e some com a remocao, senao outra conta que reuse o nome o herdaria. */
+export function moveMirrorState(statePath: string, from: string, to?: string): void {
+  const state = readJson<MirrorState>(statePath, { version: 1, codexIdTokens: {} });
+  const token = state.codexIdTokens?.[from];
+  if (!token) return;
+  delete state.codexIdTokens[from];
+  if (to) state.codexIdTokens[to] = token;
+  writeJson(statePath, state);
+}
+
 export function decodeJwt(token: string | undefined): Record<string, unknown> | undefined {
   if (!token) return undefined;
   const part = token.split(".")[1];
