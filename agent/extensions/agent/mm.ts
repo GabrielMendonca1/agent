@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { bindsSession, hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
+import { bindsSession, finalAnswer, hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
 import { SECRET_PATTERNS } from "./lib/secret-scan.ts";
 
 // Megamind through mm, the local client. This session opens itself in mm (so partners and other
@@ -89,6 +89,7 @@ export default function (pi: ExtensionAPI) {
 			// abort() only signals Pi. A steer before the run settles gets stuck
 			// in the aborted run's queue. Hold the delivery (and its ack) until idle.
 			const signal = localAbort?.signal;
+			replacing = d.wake;
 			ctx.abort();
 			while (!ctx.isIdle()) await delay(20, undefined, { signal });
 			signal?.throwIfAborted();
@@ -105,14 +106,20 @@ export default function (pi: ExtensionAPI) {
 	async function open(ctx: ExtensionContext) {
 		if (opened || stopped || !session) return;
 		const signal = localAbort?.signal;
-		const hint = await sessionSpaceHint(process.env.MEGAMIND_SPACE, () => call("GET", "/v1/status", undefined, 1500));
+		const status = call("GET", "/v1/status", undefined, 1500);
+		const [features, hint] = await Promise.all([
+			status.then((s) => (Array.isArray(s?.features) ? s.features : []), () => []),
+			sessionSpaceHint(process.env.MEGAMIND_SPACE, () => status),
+		]);
 		signal?.throwIfAborted();
+		results = features.includes("session_results_v1");
 		const label = ctx.sessionManager.getSessionName?.();
 		await call("POST", "/v1/sessions", {
 			session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm",
 			...(process.env.MEGAMIND_OPEN_COMMAND_ID ? { open_command_id: process.env.MEGAMIND_OPEN_COMMAND_ID } : {}),
 			...(process.env.MEGAMIND_ORIGIN_SESSION ? { origin_session_id: process.env.MEGAMIND_ORIGIN_SESSION } : {}),
 			...(label ? { label } : {}),
+			...(results ? { results } : {}),
 			...hint,
 		});
 		signal?.throwIfAborted();
@@ -157,6 +164,23 @@ export default function (pi: ExtensionAPI) {
 		if (body === published) return;
 		await call("PUT", "/v1/sessions/" + session + "/transcript", { turns }).then(() => { published = body; }, () => {});
 	}
+
+	// The last words of a stopped run, for the session that opened this one with a task (mm drops them
+	// when there is none). Announced with `results`, mm waits for them and never guesses: they stay
+	// here until mm has them, so the heartbeat retries what a restart of mm lost.
+	let results = false;
+	let replacing = false; // mm stopped the run only to deliver a message that starts the next one
+	let answer: { outcome: string; text: string } | undefined;
+	let sending: Promise<void> | undefined;
+	const sendAnswer = () => sending ??= (async () => {
+		while (answer && opened && results && !working()) {
+			const current = answer;
+			await call("PUT", "/v1/sessions/" + session, { busy: false }, 3000);
+			if (answer !== current || working()) continue;
+			await call("POST", "/v1/sessions/" + session + "/result", current, 3000);
+			if (answer === current) answer = undefined;
+		}
+	})().catch(() => {}).finally(() => { sending = undefined; });
 
 	// Older mm: messages from sessions on this computer, a long poll acknowledged after delivery.
 	async function localLoop() {
@@ -203,6 +227,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function stop() {
+		await sendAnswer(); // a headless run exits right after its last turn
 		stopped = true;
 		for (const t of timers.splice(0)) clearInterval(t);
 		localAbort?.abort();
@@ -229,7 +254,7 @@ export default function (pi: ExtensionAPI) {
 			void localLoop();
 			timers.push(setInterval(() => void hubPoll(), HUB_EVERY_MS).unref());
 		}
-		timers.push(setInterval(() => { report(); }, HEARTBEAT_MS).unref());
+		timers.push(setInterval(() => { report(); void sendAnswer(); }, HEARTBEAT_MS).unref());
 	});
 
 	// Older mm only: the caller is always this session, never an id returned by space_work_list.
@@ -251,9 +276,16 @@ export default function (pi: ExtensionAPI) {
 	const working = () => busy || background > 0;
 	const report = () => { if (opened) void call("PUT", "/v1/sessions/" + session, { busy: working() }).catch(() => {}); };
 	const setBusy = (value: boolean) => { busy = value; report(); };
-	pi.events.on("agent:background-work", (running) => { background = Math.max(0, background + (running ? 1 : -1)); report(); });
-	pi.on("agent_start", () => setBusy(true));
+	pi.events.on("agent:background-work", (running) => { background = Math.max(0, background + (running ? 1 : -1)); report(); void sendAnswer(); });
+	pi.on("agent_start", () => { answer = undefined; replacing = false; setBusy(true); });
 	pi.on("agent_end", () => { setBusy(false); if (hasDeliveries(api?.version)) void publishTranscript(); else void hubPoll(); });
+
+	// agent_end may be followed by a retry, a compaction or a queued message; this is the real end.
+	pi.on("agent_settled", (event, ctx) => {
+		if (replacing) return;
+		answer = finalAnswer(ctx.sessionManager.getBranch() as any[], event.aborted, redact);
+		void sendAnswer();
+	});
 
 	pi.on("session_shutdown", () => stop());
 }
