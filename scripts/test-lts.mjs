@@ -158,6 +158,12 @@ try {
 	assert.equal(localMessage({ id: "L2", control: { kind: "transcript" } }), undefined);
 	assert.deepEqual(transcriptTurns([{ timestamp: "2026-12-10T00:00:00Z", message: { role: "user", content: "a".repeat(450) } }, { message: { role: "toolResult", content: "x" } }], (t) => t.replace("aaa", "b")).map((t) => [t.role, t.text.length, t.at]), [["user", 400, "2026-12-10T00:00:00.000Z"]]);
 	assert.equal(transcriptTurns(Array.from({ length: 30 }, (_, i) => ({ message: { role: "assistant", content: [{ type: "text", text: "t" + i }] } }))).length, 20);
+	// mm with whole turns: complete answers, the oldest left out, a huge one keeps its beginning.
+	const long = (n, c = "x") => ({ message: { role: "assistant", content: "A" + c.repeat(n - 1) } });
+	const sizes = (...entries) => transcriptTurns(entries, undefined, true).map((t) => [...t.text].length);
+	assert.deepEqual(sizes(long(5000), long(20_000), long(28_000), long(4000)), [20_000, 24_000, 4000]);
+	assert.deepEqual(sizes(long(24_000, "\u{1F600}"), long(24_000)), [24_000, 24_000]);
+	assert.equal(transcriptTurns([long(30_000)], undefined, true)[0].text[0], "A");
 	assert.deepEqual(["0.2.2", "0.3.0", "v0.3.1", "1.0.0", undefined].map(hasDeliveries), [false, true, true, true, false]);
 	assert.deepEqual(["0.5.0", "0.5.9", "0.6.0", "v0.10.0", "1.0.0", "dev", undefined].map(bindsSession), [false, false, true, true, true, false, false]);
 	assert.equal(transcriptText([{ role: "user", content: "a" }, { role: "toolResult", content: "x" }, { role: "assistant", content: [{ type: "text", text: "b" }] }], 100), "user: a\n\nassistant: b");
