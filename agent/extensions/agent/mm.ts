@@ -105,8 +105,13 @@ export default function (pi: ExtensionAPI) {
 	async function open(ctx: ExtensionContext) {
 		if (opened || stopped || !session) return;
 		const signal = localAbort?.signal;
-		const hint = await sessionSpaceHint(process.env.MEGAMIND_SPACE, () => call("GET", "/v1/status", undefined, 1500));
+		const status = call("GET", "/v1/status", undefined, 1500);
+		const [features, hint] = await Promise.all([
+			status.then((s) => (Array.isArray(s?.features) ? s.features : []), () => []),
+			sessionSpaceHint(process.env.MEGAMIND_SPACE, () => status),
+		]);
 		signal?.throwIfAborted();
+		wholeTurns = features.includes("transcript_whole_turns_v1");
 		const label = ctx.sessionManager.getSessionName?.();
 		await call("POST", "/v1/sessions", {
 			session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm",
@@ -117,6 +122,7 @@ export default function (pi: ExtensionAPI) {
 		});
 		signal?.throwIfAborted();
 		opened = true;
+		published = ""; // a restarted mm has no transcript of this session
 		connect();
 	}
 
@@ -150,12 +156,13 @@ export default function (pi: ExtensionAPI) {
 
 	// What other sessions see of this one (local transcript requests), published when it changes.
 	let published = "";
+	let wholeTurns = false;
 	async function publishTranscript() {
 		if (!opened || !ctxRef) return;
-		const turns = transcriptTurns(ctxRef.sessionManager.getBranch() as any[], redact);
+		const turns = transcriptTurns(ctxRef.sessionManager.getBranch() as any[], redact, wholeTurns);
 		const body = JSON.stringify({ turns });
 		if (body === published) return;
-		await call("PUT", "/v1/sessions/" + session + "/transcript", { turns }).then(() => { published = body; }, () => {});
+		await call("PUT", "/v1/sessions/" + session + "/transcript", { turns }, 3000).then(() => { published = body; }, () => {});
 	}
 
 	// Older mm: messages from sessions on this computer, a long poll acknowledged after delivery.
@@ -253,7 +260,12 @@ export default function (pi: ExtensionAPI) {
 	const setBusy = (value: boolean) => { busy = value; report(); };
 	pi.events.on("agent:background-work", (running) => { background = Math.max(0, background + (running ? 1 : -1)); report(); });
 	pi.on("agent_start", () => setBusy(true));
-	pi.on("agent_end", () => { setBusy(false); if (hasDeliveries(api?.version)) void publishTranscript(); else void hubPoll(); });
+	pi.on("agent_end", () => {
+		busy = false;
+		// The text first: whoever mm tells that the turn ended reads the answer right away.
+		if (hasDeliveries(api?.version)) void publishTranscript().finally(report);
+		else { report(); void hubPoll(); }
+	});
 
 	pi.on("session_shutdown", () => stop());
 }
