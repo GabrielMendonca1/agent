@@ -352,9 +352,10 @@ export default function swarm(pi: ExtensionAPI) {
 			if (!spec) return ctx.mode === "tui" ? undefined : ctx.ui.notify(`Uso: /swarm <objetivo> [--score "<cmd>"] [--k-max 4] [--time <min>] [--target <n>] [--max] [--models a,b]`, "warning");
 			const id = last ?? new Date().toISOString().replace(/\D/g, "").slice(0, 14);
 			const controller = (running = new AbortController());
+			pi.events.emit("agent:background-work", true);
 			runSwarm(pi, ctx, spec, id, controller.signal)
 				.catch((e) => ctx.ui.notify(`Swarm ${id} falhou: ${e.message}`, "error"))
-				.finally(() => { running = undefined; ctx.ui.setStatus("swarm", undefined); });
+				.finally(() => { running = undefined; pi.events.emit("agent:background-work", false); ctx.ui.setStatus("swarm", undefined); });
 		},
 	});
 }

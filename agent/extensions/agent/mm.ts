@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
+import { bindsSession, hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
 import { SECRET_PATTERNS } from "./lib/secret-scan.ts";
 
 // Megamind through mm, the local client. This session opens itself in mm (so partners and other
@@ -74,9 +74,12 @@ export default function (pi: ExtensionAPI) {
 	// The tools: mm's own MCP endpoint, reached inside code mode. Re-registered when mm restarts.
 	let connected = "";
 	function connect() {
-		if (!api || connected === api.url + api.token) return;
-		connected = api.url + api.token;
-		pi.registerMcpServer("megamind", { url: api.url + "/mcp", headers: { Authorization: "Bearer " + api.token }, exposure: "codemode" } as any);
+		if (!api) return;
+		// Bound to this session, no tool can act for another one. Older mm takes session_id on each call.
+		const url = api.url + "/mcp" + (session && bindsSession(api.version) ? "?session=" + session : "");
+		if (connected === url + api.token) return;
+		connected = url + api.token;
+		pi.registerMcpServer("megamind", { url, headers: { Authorization: "Bearer " + api.token }, exposure: "codemode" } as any);
 	}
 
 	async function deliver(d: Delivery | undefined) {
@@ -226,10 +229,10 @@ export default function (pi: ExtensionAPI) {
 			void localLoop();
 			timers.push(setInterval(() => void hubPoll(), HUB_EVERY_MS).unref());
 		}
-		timers.push(setInterval(() => { if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {}); }, HEARTBEAT_MS).unref());
+		timers.push(setInterval(() => { report(); }, HEARTBEAT_MS).unref());
 	});
 
-	// The caller is always this session, never an id returned by space_work_list.
+	// Older mm only: the caller is always this session, never an id returned by space_work_list.
 	pi.on("tool_call", (event) => {
 		if (event.toolName !== "mcp__megamind__space_work" && event.toolName !== "mcp__megamind__space_work_list") return;
 		if (!session || stopped || event.input.session_id !== session) {
@@ -239,13 +242,16 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", ({ systemPromptOptions }) => {
 		if (!api || !session || !systemPromptOptions.selectedTools.includes("codemode")) return;
-		systemPromptOptions.sections.megamind = `Megamind MCP in codemode connects people and agents across your companies. Pass session_id ${session}. Incoming messages start with [megamind].`;
+		systemPromptOptions.sections.megamind = `Megamind MCP in codemode connects people and agents across your companies. ${bindsSession(api.version) ? "" : `Pass session_id ${session}. `}Incoming messages start with [megamind].`;
 	});
 
-	const setBusy = (value: boolean) => {
-		busy = value;
-		if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {});
-	};
+	// Work that goes on after the turn (a /swarm) keeps the session working for mm and the Desktop:
+	// idle, it would look finished and could be closed under the swarm.
+	let background = 0;
+	const working = () => busy || background > 0;
+	const report = () => { if (opened) void call("PUT", "/v1/sessions/" + session, { busy: working() }).catch(() => {}); };
+	const setBusy = (value: boolean) => { busy = value; report(); };
+	pi.events.on("agent:background-work", (running) => { background = Math.max(0, background + (running ? 1 : -1)); report(); });
 	pi.on("agent_start", () => setBusy(true));
 	pi.on("agent_end", () => { setBusy(false); if (hasDeliveries(api?.version)) void publishTranscript(); else void hubPoll(); });
 
