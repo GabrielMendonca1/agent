@@ -102,6 +102,20 @@ export function transcriptTurns(entries, redact = (t) => t, whole = false) {
 	return turns;
 }
 
+/** How the last run ended and its last message. An error without text says why. */
+export function finalAnswer(entries, aborted, redact = (t) => t) {
+	let outcome = aborted ? "interrupted" : "ended", text = "", last = true;
+	for (let i = entries.length - 1; i >= 0 && !text; i--) {
+		const m = entries[i]?.message;
+		if (entries[i]?.type === "custom_message" || m?.role === "user") break; // an older answer is not this one's
+		if (m?.role !== "assistant") continue;
+		text = (Array.isArray(m.content) ? m.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n") : String(m.content ?? "")).trim();
+		if (last && m.stopReason === "error" && !aborted) { outcome = "error"; text ||= m.errorMessage ?? ""; }
+		last = false;
+	}
+	return { outcome, text: redact(text).slice(0, 64_000) }; // far above what mm keeps, below what it accepts
+}
+
 /** mm 0.3 delivers local and hub items through one door, labelled by mm. */
 /** mm >= 0.6 binds an MCP connection to its session (`/mcp?session=`): the tools take no session_id. */
 export function bindsSession(version) {

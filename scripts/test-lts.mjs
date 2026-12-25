@@ -13,7 +13,7 @@ import { runChild } from "../agent/extensions/agent/lib/run-child.mjs";
 import { compactAt, withCompactAt } from "../agent/core/compact-at.mjs";
 import { headAndTail } from "../agent/extensions/agent/lib/shell-output.mjs";
 import { harnessPrompt } from "../agent/extensions/agent/lib/harness-prompt.mjs";
-import { bindsSession, hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "../agent/extensions/agent/lib/mm-items.mjs";
+import { bindsSession, finalAnswer, hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "../agent/extensions/agent/lib/mm-items.mjs";
 import { skillsLine } from "../agent/extensions/agent/lib/skills-line.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -158,6 +158,12 @@ try {
 	assert.equal(localMessage({ id: "L2", control: { kind: "transcript" } }), undefined);
 	assert.deepEqual(transcriptTurns([{ timestamp: "2026-12-10T00:00:00Z", message: { role: "user", content: "a".repeat(450) } }, { message: { role: "toolResult", content: "x" } }], (t) => t.replace("aaa", "b")).map((t) => [t.role, t.text.length, t.at]), [["user", 400, "2026-12-10T00:00:00.000Z"]]);
 	assert.equal(transcriptTurns(Array.from({ length: 30 }, (_, i) => ({ message: { role: "assistant", content: [{ type: "text", text: "t" + i }] } }))).length, 20);
+	// What the opener of this session hears: the last message of this run, never an older one.
+	const did = (text, extra) => ({ message: { role: "assistant", content: text ? [{ type: "text", text }] : [{ type: "toolCall" }], ...extra } });
+	const asked = { message: { role: "user", content: "q" } }, result = { message: { role: "toolResult", content: "r" } };
+	assert.deepEqual(finalAnswer([asked, did("old"), asked, did("a key"), result, did("")], false, (t) => t.replace("key", "[redacted]")), { outcome: "ended", text: "a [redacted]" });
+	assert.deepEqual(finalAnswer([did("old"), { type: "custom_message" }, did("", { stopReason: "aborted" })], true), { outcome: "interrupted", text: "" });
+	assert.deepEqual(finalAnswer([asked, did("", { stopReason: "error", errorMessage: "overloaded" })], false), { outcome: "error", text: "overloaded" });
 	// mm with whole turns: complete answers, the oldest left out, a huge one keeps its beginning.
 	const long = (n, c = "x") => ({ message: { role: "assistant", content: "A" + c.repeat(n - 1) } });
 	const sizes = (...entries) => transcriptTurns(entries, undefined, true).map((t) => [...t.text].length);
