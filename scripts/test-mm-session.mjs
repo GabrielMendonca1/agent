@@ -301,10 +301,17 @@ try {
 		await until(() => next.at("PUT", "/transcript").length === 1, "transcript for the new mm");
 		assert.equal(h.servers.at(-1).url, `${next.url}/mcp?session=s1`);
 		assert.equal(h.servers.at(-1).headers.Authorization, "Bearer " + next.token);
+		// The bearer of either mm opens every session here: it never leaves in a message, not even after it changed.
+		const before = next.at("POST", "/result").length;
+		await h.run(); await h.end(`curl with ${s.token} failed, ${next.token} works`);
+		await until(() => next.at("POST", "/result").length === before + 1, "result for the new mm");
+		assert.match(next.at("POST", "/result").at(-1).body.text, /^curl with \[redacted\] failed, \[redacted\] works$/);
+		for (const e of next.log) assert.ok(![s.token, next.token].some(token => JSON.stringify(e.body ?? "").includes(token) && e.method !== "PI"), `the bearer left in ${e.path}`);
 		// The same mm forgets its sessions: same recovery.
 		await sleep(100);
+		const published = next.at("PUT", "/transcript").length;
 		next.known.clear(); next.push({ items: [], token: "" });
-		await until(() => next.at("POST", "/v1/sessions").length === 2 && next.at("PUT", "/transcript").length === 2, "registered and published again");
+		await until(() => next.at("POST", "/v1/sessions").length === 2 && next.at("PUT", "/transcript").length === published + 1, "registered and published again");
 		await h.stop(); await next.close();
 	}
 	{ // A new session in the same process: the old one is closed, nothing of it is reused.

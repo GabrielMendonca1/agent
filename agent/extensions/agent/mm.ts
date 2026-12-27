@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { bindsSession, finalAnswer, hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
-import { redactSecrets as redact } from "./lib/secret-scan.ts";
+import { redactSecrets } from "./lib/secret-scan.ts";
 
 // Megamind through mm, the local client. This session opens itself in mm (so partners and other
 // sessions can address it), its tools are mm's MCP server inside code mode, and whatever arrives
@@ -18,11 +18,17 @@ type Delivery = { key: string; text: string; wake: boolean; interrupt: boolean; 
 const HUB_EVERY_MS = 15_000;
 const HEARTBEAT_MS = 30_000;
 
+// Every bearer this process has seen: no pattern knows its shape, and an old one may still be in the text.
+const bearers = new Set<string>();
+const redact = (text: string) => redactSecrets([...bearers].reduce((out, bearer) => out.replaceAll(bearer, "[redacted]"), text));
+
 function readApi(): Api | undefined {
 	try {
 		const root = process.env.MEGAMIND_HOME || join(homedir(), ".config", "megamind");
 		const api = JSON.parse(readFileSync(join(root, "mm", "api.json"), "utf8"));
-		return typeof api?.url === "string" && typeof api?.token === "string" ? { url: api.url, token: api.token, version: api.version } : undefined;
+		if (typeof api?.url !== "string" || typeof api?.token !== "string") return undefined;
+		if (api.token) bearers.add(api.token);
+		return { url: api.url, token: api.token, version: api.version };
 	} catch {
 		return undefined;
 	}
