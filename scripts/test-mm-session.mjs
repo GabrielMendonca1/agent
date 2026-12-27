@@ -234,16 +234,39 @@ try {
 			for (const text of sent) assert.doesNotMatch(text, /synt|etic1/, `cut at ${after}`);
 		}
 		for (const text of ['{"client_secret": "synthetic1"}', '{"client_secret":"synthetic1","b":"after"}', "{'password': 'synthetic one two'}", String.raw`"{\"client_secret\":\"synthetic1\",\"b\":\"after\"}"`, 'db_password = "synthetic one two"',
-			"STRIPE_KEY=synthetic1", 'STRIPE_KEY="synthetic1"', '{"STRIPE_KEY": "synthetic1"}', "export AWS_SECRET_ACCESS_KEY=synthetic1", "MY_API_KEY: synthetic1", "DB_PASS=synthetic1", "GITHUB_TOKEN=synthetic1", "SECRET_KEY=synthetic1", "x-api-key: synthetic1", "dbPassword: synthetic1", '{"accessToken":"synthetic1"}']) {
+			"STRIPE_KEY=synthetic1", 'STRIPE_KEY="synthetic1"', '{"STRIPE_KEY": "synthetic1"}', "export AWS_SECRET_ACCESS_KEY=synthetic1", "MY_API_KEY: synthetic1", "DB_PASS=synthetic1", "GITHUB_TOKEN=synthetic1", "SECRET_KEY=synthetic1", "x-api-key: synthetic1", "dbPassword: synthetic1", '{"accessToken":"synthetic1"}',
+			String.raw`{\"Cookie\": \"sid=synthetic1\"}`, String.raw`{\"Authorization\": \"Basic synthetic\"}`, "postgres://app:p@synthetic1@db.test/x", ...["sk_live_", "rk_test_", "glpat-", "npm_", "whsec_"].map(prefix => prefix + "synthetic1".repeat(3))]) {
 			const out = redact(text);
 			assert.doesNotMatch(out, /synthetic| two/, text);
 			assert.equal(out.includes("after"), text.includes("after"), text);
 		}
-		for (const text of [certificate, Array.from({ length: 3 }, (_, i) => String(i).repeat(24) + "ab".repeat(20)).join("\n"), "the file has BEGIN PRIVATE KEY in its first line", "Notes\n\nWord\nOther\nabc123", "primary_key: customer_id", "PRIMARY_KEY=customer_id", "CACHE_KEY=users:list",
+		// The same credentials written for an address: hex in either case, "+" or "%20" as the space, encoded twice.
+		const encoded = ["Authorization: Bearer synthetic1", "Authorization: Basic synthetic", "Proxy-Authorization: Basic synthetic", "Bearer synthetic1", "Cookie: a=b; sid=synthetic1", "Set-Cookie: sid=synthetic1; Secure",
+			"client_secret=synthetic1", '{"client_secret":"synthetic1"}', "STRIPE_KEY=synthetic1", "https://x.test/?token=synthetic1", "postgres://u:synthetic1@db/x", "ghp_" + "synthetic1".repeat(3)];
+		const lower = t => t.replace(/%[0-9A-F]{2}/g, hex => hex.toLowerCase()), plus = t => t.replaceAll("%20", "+");
+		for (const plain of encoded) {
+			const once = encodeURIComponent(plain);
+			for (const text of [once, lower(once), plus(once), lower(plus(once)), encodeURIComponent(once), "https://x.test/cb?page=2&h=" + once, once.replaceAll("%20", " ")]) {
+				const out = redact("before " + text + "\nafter");
+				assert.doesNotMatch(out, /synthetic/, text);
+				assert.match(out, /^before [^]*\nafter$/, text);
+				if (text.startsWith("https://x.test/cb") && !plain.includes("://")) assert.match(out, /^before https:\/\/x\.test\/cb\?page=2&h=/, text);
+			}
+		}
+		for (const [what, text] of [["whole", pem], ["BEGIN missing", lines.slice(4).join("\n")], ["END missing", lines.slice(0, 9).join("\n")]])
+			for (const form of [encodeURIComponent, t => plus(encodeURIComponent(t)), t => new URLSearchParams({ t }).toString()]) {
+				const out = redact(`before ${form(text)} after`);
+				clean(`encoded key, ${what}`, decodeURIComponent(out));
+				assert.match(out, /^before .*after$/, what);
+			}
+		for (const text of ["https://x.test/search?q=red%20shoes%26size%3D40&page=2", "https://x.test/login?redirect_uri=https%3A%2F%2Fapp.test%3A8080%2Fcb%3Fpage%3D2", "/files/Relat%C3%B3rio%20final%20%282026%29.pdf", "?q=basic%20authentication+is+enough", "?q=the%20bearer%20of%20bad%20news",
+			"?q=the%20token%3A%20a%20short%20story", "?sort_key%3Dcreated_at", "100% of 50%de", "a cookie%3A yes"]) assert.equal(redact(text), text);
+		for (const text of ["password=q7w9z", "senha: q7w9z", 'pwd == "q7w9z"']) assert.doesNotMatch(redact(text), /q7w9z/, text);
+		for (const text of [certificate, 'if password == "" { return }', "password: true", "the password: ask Ana", Array.from({ length: 3 }, (_, i) => String(i).repeat(24) + "ab".repeat(20)).join("\n"), "the file has BEGIN PRIVATE KEY in its first line", "Notes\n\nWord\nOther\nabc123", "primary_key: customer_id", "PRIMARY_KEY=customer_id", "CACHE_KEY=users:list",
 			"foreign_key: organization_settings", "sort_key = created_at", '{"max_tokens": 4096, "token": null, "password": false}', '{"key": "id"}', '{"type":"token","name":"x"}', "monkey: banana split", "keyboard = qwerty-layout"])
 			assert.equal(redact(text), text);
 		// A large message does not hold the session.
-		for (const text of ["A".repeat(1e6), "A_".repeat(2e5), (("Ab1" + "x".repeat(61)) + "\n").repeat(1e4), "-----END PRIVATE KEY-----\n".repeat(1e4)]) {
+		for (const text of ["A".repeat(1e6), "%41".repeat(3e5), "%0A".repeat(3e5), "a+".repeat(1e5), "a%3D ".repeat(2e5), "A_".repeat(2e5), (("Ab1" + "x".repeat(61)) + "\n").repeat(1e4), "-----END PRIVATE KEY-----\n".repeat(1e4)]) {
 			const from = performance.now(); redact(text);
 			assert.ok(performance.now() - from < 2000, "redaction is too slow");
 		}

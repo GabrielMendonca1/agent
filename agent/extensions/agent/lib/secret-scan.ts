@@ -17,14 +17,16 @@ export const SECRET_PATTERNS: readonly RegExp[] = [
   /\b(?:AKIA|ASIA)[0-9A-Z]{12,}/u,
   /\bxox[abpr]-[A-Za-z0-9-]{8,}/u,
   /\bAIza[0-9A-Za-z_-]{20,}/u,
+  // Stripe, GitLab, npm, webhooks.
+  /\b(?:[rs]k_(?:live|test)_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|whsec_[A-Za-z0-9+/=]{16,})/u,
   // JWT. Private keys span lines: redactKeys.
   /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}/u,
   // Authorization header, also as JSON: the scheme and its value.
-  /\bAuthorization["']?\s*[:=]\s*["']?(?!Bearer\s*\[?redacted\]?(?![\w-]))(?:Digest\s[^\r\n]+|(?:(?:Bearer|Basic|Token|Negotiate)\s+)?\S{3,})/iu,
+  /\bAuthorization\\*["']?\s*[:=]\s*\\*["']?(?!Bearer\s*\[?redacted\]?(?![\w-]))(?:Digest\s[^\r\n]+|(?:(?:Bearer|Basic|Token|Negotiate)\s+)?\S{3,})/iu,
   // Cookie header, also as JSON: the whole line is a credential.
-  /\b(?:set-cookie|cookie)["']?\s*:[^\S\r\n]*["']?[^\s;="']+=[^\r\n]+/iu,
-  // `Bearer` on its own needs a value that looks like a token: "the bearer of bad news" is prose.
-  /\bBearer\s+(?=[\w.~+/=-]*\d|[\w.~+/=-]{20})[\w.~+/=-]{6,}/iu,
+  /\b(?:set-cookie|cookie)\\*["']?\s*:[^\S\r\n]*\\*["']?[^\s;="']+=[^\r\n]+/iu,
+  // `Bearer` on its own needs a value that looks like a token: "the bearer of bad news" is prose. "+" is a space in a form.
+  /\bBearer(?:\s+|\++)(?=[\w.~+/=-]*\d|[\w.~+/=-]{20})[\w.~+/=-]{6,}/iu,
   // A named field and its value. The name may follow a prefix ("STRIPE_API_KEY") and be quoted, as in JSON.
   new RegExp(`(?<![A-Za-z0-9])${NAMES}\\s*[:=]\\s*(?:${QUOTED}|["']?\\S{6,})`, "iu"),
   new RegExp(`(?<![A-Za-z0-9])${NAMES}\\\\*["']\\s*[:=]\\s*${QUOTED}`, "iu"),
@@ -32,11 +34,13 @@ export const SECRET_PATTERNS: readonly RegExp[] = [
   new RegExp(`(?<=[a-z0-9])(?:Password|Passwd|Secret|Token|(?:Api|Access|Private|Secret)Key)(?:\\\\*["']\\s*[:=]\\s*${QUOTED}|\\s*[:=]\\s*(?:${QUOTED}|\\S{6,}))`, "u"),
   // An environment variable that holds a key. Some keys are not secrets.
   new RegExp(`(?<![A-Za-z0-9_])(?!(?:[A-Z0-9]+_)*(?:PUBLIC|PRIMARY|FOREIGN|SORT|CACHE|PARTITION)_KEY)(?:[A-Z0-9]+_)+(?:KEY|PASS)\\\\*["']?\\s*[:=]\\s*(?:${QUOTED}|["']?\\S{6,})`, "u"),
+  // A password may be short: it counts when quoted or with a digit.
+  /(?:password|passwd|pwd|senha)\\*["']?\s*(?::=|={1,3}|:)\s*(?:\\*(["'])[^\s"'\\]{4,}\\*\1|(?=[^\s"',;&]*\d)[^\s"',;&]{4,})/iu,
   // `key` sozinho é palavra comum: só conta com valor longo.
   /(?<![A-Za-z0-9_])key\\*["']?\s*[:=]\s*\\*["']?[A-Za-z0-9_\-./+=]{16,}/iu,
   // URL com credencial embutida ou segredo na query.
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/iu,
-  /\bhttps?:\/\/\S*[?&](?:key|token|sig|signature|access_token|api[_-]?key|password)=[^\s&"']{6,}/iu,
+  /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/@:]*:[^\s/]+@/iu,
+  /\bhttps?:\/\/\S{0,4000}[?&](?:key|token|sig|signature|access_token|api[_-]?key|password)=[^\s&"']{6,}/iu,
 ];
 
 const KEY_LABEL = "[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?";
@@ -109,9 +113,53 @@ function redactKeys(value: string): string {
   return out;
 }
 
+const all = (p: RegExp) => new RegExp(p.source, p.flags.replace("g", "") + "g");
+
+/** The text with %XX decoded once, and where each of its characters starts in the source. */
+function decoded(plain: string, at: number[]): { plain: string; at: number[] } {
+  let out = "";
+  const from: number[] = [];
+  for (let i = 0; i < plain.length; i++) {
+    const hex = plain[i] === "%" && /^[0-9A-Fa-f]{2}$/u.test(plain.slice(i + 1, i + 3));
+    // One character per byte: a credential is ASCII, and other text only has to keep its place.
+    out += hex ? String.fromCharCode(Number.parseInt(plain.slice(i + 1, i + 3), 16)) : plain[i];
+    from.push(at[i]);
+    if (hex) i += 2;
+  }
+  from.push(at[plain.length]);
+  return { plain: out, at: from };
+}
+
+/** Credentials written for an address ("Authorization%3A%20Bearer%20…"): found once decoded, removed where they stand. */
+function redactEncoded(value: string): string {
+  if (!/%[0-9A-Fa-f]{2}/u.test(value)) return value;
+  // A key's lines are one run here: its line breaks are encoded too.
+  const text = value.replace(/[^\s"'<>]+/gu, (run) => {
+    if (!/%0[AaDd]/u.test(run)) return run;
+    const { plain } = decoded(run, Array.from({ length: run.length + 1 }, (_, i) => i));
+    return [plain, plain.replaceAll("+", " ")].some((form) => redactKeys(form) !== form) ? "[redacted]" : run;
+  });
+  const cuts: [number, number][] = [];
+  let level = { plain: text, at: Array.from({ length: text.length + 1 }, (_, i) => i) };
+  for (let depth = 0; depth < 2 && /%[0-9A-Fa-f]{2}/u.test(level.plain); depth++) {
+    level = decoded(level.plain, level.at);
+    // "+" is a space in a form and itself in base64: look at both.
+    for (const form of [level.plain, level.plain.replaceAll("+", " ")])
+      for (const pattern of SECRET_PATTERNS)
+        for (const match of form.matchAll(all(pattern))) cuts.push([level.at[match.index], level.at[match.index + match[0].length]]);
+  }
+  let out = "", from = 0;
+  for (const [start, end] of cuts.sort((a, b) => a[0] - b[0])) {
+    if (start >= from) out += text.slice(from, start) + "[redacted]";
+    from = Math.max(from, end);
+  }
+  return out + text.slice(from);
+}
+
 /** `true` quando o texto não pode sair desta sessão. */
 export function looksSecret(...values: string[]): boolean {
-  return values.some((value) => typeof value === "string" && (redactKeys(value) !== value || SECRET_PATTERNS.some((pattern) => pattern.test(value))));
+  return values.some((value) => typeof value === "string"
+    && (redactKeys(value) !== value || redactEncoded(value) !== value || SECRET_PATTERNS.some((pattern) => pattern.test(value))));
 }
 
 /** Redige `Bearer <token>` em qualquer texto. */
@@ -121,5 +169,5 @@ export function redactBearer(value: string): string {
 
 /** The text with every credential replaced: what may leave this session. Redact before cutting: half a credential is not recognized. */
 export function redactSecrets(value: string): string {
-  return SECRET_PATTERNS.reduce((text, p) => text.replace(new RegExp(p.source, p.flags + "g"), "[redacted]"), redactKeys(value));
+  return redactEncoded(SECRET_PATTERNS.reduce((text, p) => text.replace(all(p), "[redacted]"), redactKeys(value)));
 }
