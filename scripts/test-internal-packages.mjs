@@ -37,7 +37,7 @@ const cli = `${scope}pi-coding-agent`;
 const core = `${scope}pi-agent-core`;
 const ai = `${scope}pi-ai`;
 const telemetry = `${scope}pi-telemetry`;
-const env = { ...process.env, HOME: join(root, "home"), PI_CODING_AGENT_DIR: join(root, "agent"), npm_config_cache: join(root, "cache"), npm_config_userconfig: join(root, "npmrc"), npm_config_globalconfig: join(root, "global-npmrc"), ORCA_BACKGROUND_LAUNCH: "1" };
+const env = { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home"), PI_CODING_AGENT_DIR: join(root, "agent"), npm_config_cache: join(root, "cache"), npm_config_userconfig: join(root, "npmrc"), npm_config_globalconfig: join(root, "global-npmrc"), ORCA_BACKGROUND_LAUNCH: "1" };
 const npm = async (args, cwd = root) => (await exec(npmCli ? process.execPath : "npm", npmCli ? [npmCli, ...args] : args, { cwd, env, shell: false, windowsHide: true })).stdout;
 const json = (file, value) => writeFileSync(file, JSON.stringify(value));
 const registry = new Map();

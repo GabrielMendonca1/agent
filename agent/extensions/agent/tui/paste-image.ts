@@ -35,12 +35,12 @@ const PLACEHOLDER_RE = /\[Image #(\d+)\]/g;
 const PLACEHOLDER_END_RE = /\[Image #\d+\]$/;
 const BACKSPACES = new Set(["\x7f", "\x08"]);
 
-const LOG = `${homedir()}/.pi/agent/garime-debug.log`;
+const log = () => `${homedir()}/.pi/agent/garime-debug.log`;
 function dbg(msg: string): void {
 	// Sync append on every click/paste: opt-in only.
 	if (process.env.GARIME_DEBUG !== "1") return;
 	try {
-		appendFileSync(LOG, `${new Date().toISOString()} [paste-image] ${msg}\n`);
+		appendFileSync(log(), `${new Date().toISOString()} [paste-image] ${msg}\n`);
 	} catch {}
 }
 

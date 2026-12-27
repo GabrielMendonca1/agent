@@ -2326,7 +2326,7 @@ function liveProcesses() {
 	if (isWindows) return undefined;
 	// Sem locale UTF-8 (ex.: `env -i`), o ps escapa bytes não ASCII (`ç` vira `M-CM-'` no macOS,
 	// `?` no procps) e um caminho com acento deixa de casar: forçar UTF-8 mantém o texto literal.
-	const result = spawnSync("ps", ["eww", "-ax", "-o", "pid=,command="], {
+	const result = spawnSync("ps", ["axeww", "-o", "pid=", "-o", "command="], { // one BSD group: Linux refuses "eww -ax"
 		encoding: "utf8", maxBuffer: 32 * 1024 * 1024, timeout: 10000,
 		env: { ...process.env, LC_ALL: "C.UTF-8" },
 	});
@@ -2481,7 +2481,7 @@ function planOverlayGc(store, keep = 1, { sizeReports = true, getProcesses = liv
 	} else if (artifacts.length > 0) {
 		const activeIds = new Set([config.artifactId, active?.agent?.artifactId].filter(Boolean));
 		const previousRoot = linkTarget(join(store, "previous"));
-		const inPrevious = (piRoot) => previousRoot !== undefined && typeof piRoot === "string" && resolvedPath(piRoot).startsWith(previousRoot);
+		const inPrevious = (piRoot) => previousRoot !== undefined && typeof piRoot === "string" && `${resolvedPath(piRoot)}${sep}`.startsWith(`${previousRoot}${sep}`);
 		// Keep the exact recorded rollback pair, not just the newest artifact for that Pi.
 		try {
 			for (const [piRoot, id] of Object.entries(agentPairHistory(store))) {
@@ -2569,7 +2569,7 @@ function planOverlayGc(store, keep = 1, { sizeReports = true, getProcesses = liv
 function overlayGc(options) {
 	const { store, dryRun, keep } = options;
 	const items = planOverlayGc(store, keep, { getProcesses: options.getProcesses });
-	const root = `${resolvedPath(store)}${sep}`;
+	const rootPrefix = `${resolvedPath(store)}${sep}`;
 	const deletes = items.filter((item) => item.action === "delete");
 	console.log(`${productDisplayName} overlay-gc${dryRun ? " (dry run: nothing is deleted)" : ""} — store ${store}, keep ${keep}`);
 	for (const item of items) {
@@ -2586,7 +2586,7 @@ function overlayGc(options) {
 		// Um symlink é só desligado: vale onde ele está, não para onde aponta.
 		const isLink = lstatSync(item.path, { throwIfNoEntry: false })?.isSymbolicLink();
 		const where = isLink ? join(resolvedPath(dirname(resolve(item.path))), basename(item.path)) : resolvedPath(resolve(item.path));
-		if (!where.startsWith(root)) fail(`Refusing to delete ${item.path}: outside ${store}`);
+		if (!where.startsWith(rootPrefix)) fail(`Refusing to delete ${item.path}: outside ${store}`);
 		if (portableNodeProtected(store, where)) fail(`Refusing to delete ${item.path}: portable Node runtime`);
 		if (isLink) removeLink(item.path);
 		else rmSync(item.path, { recursive: true, force: true });
@@ -2637,7 +2637,7 @@ async function main() {
 		if (options.releaseBaseUrl !== undefined) options.releaseBaseUrl = normalizeReleaseBaseUrl(options.releaseBaseUrl);
 	}
 	if (options.installArtifact !== undefined && (options.installArtifact === "latest" || !existsSync(resolve(options.installArtifact)) || !lstatSync(resolve(options.installArtifact)).isDirectory())) {
-		const temporary = mkdtempSync(join(tmpdir(), "agent-download-"));
+		const temporary = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-download-")));
 		try {
 			const remote = options.installArtifact === "latest" || !existsSync(resolve(options.installArtifact));
 			if (remote && process.env.AGENT_RELEASE_BASE_URL === undefined) {

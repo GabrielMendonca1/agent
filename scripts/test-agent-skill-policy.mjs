@@ -49,6 +49,18 @@ try {
     assert.deepEqual(names.sort(), [...expected, 'creative-ui', 'impeccable', 'humanizer', 'teach', 'repeat', 'hidden', 'project-only'].sort());
     assert.ok(!names.includes('cua-driver'));
     assert.equal(skills.find(s => s.name === 'computer-use').filePath, join(runtimeSkills, 'system/computer-use/SKILL.md'));
+    if (phase !== 'child') {
+      // Every known skill is loaded wherever it is mentioned; other text and other commands stay as written.
+      runtime.getCommands = () => skills.map(s => ({ name: `skill:${s.name}`, source: 'skill', sourceInfo: { path: s.filePath } }));
+      const input = async text => { const r = await runner.emitInput(text, undefined, 'interactive'); return r.action === 'transform' ? r.text : text; };
+      const loaded = text => [...text.matchAll(/^<skill name="([^"]+)"/gm)].map(m => m[1]);
+      for (const [text, expected] of [['/skill:agenda now', ['agenda']], ['fix it, then run /skill:agenda.', ['agenda']], ['use /skill:plan and /skill:agenda, then /skill:plan', ['plan', 'agenda']],
+        ['read /skill:unknown and a/skill:agenda', []], ['/other /skill:agenda', []]]) {
+        const out = await input(text);
+        assert.deepEqual(loaded(out), expected, text);
+        if (!expected.length) assert.equal(out, text);
+      }
+    }
     for (const selectedTools of [['read'], ['bash'], ['write']]) {
       const { systemPromptOptions } = await runner.emitBeforeAgentStart({ messageType: 'user', prompt: 'oi' }, { cwd, skills, selectedTools });
       const prompt = buildSystemPrompt(systemPromptOptions);
@@ -68,11 +80,19 @@ try {
   const releasesDir = join(home, 'runtime/releases');
   const other = join(releasesDir, 'b'.repeat(64), 'agent/skills/standard');
   symlinkSync(put(other, 'retired'), join(personal, 'retired'), 'junction');
+  // The same skill from two artifacts is one skill; a personal one with a taken name is a real collision.
+  const own = join(releasesDir, 'a'.repeat(64), 'agent/skills/standard');
+  put(own, 'twin'); put(own, 'taken'); put(personal, 'taken');
+  symlinkSync(put(other, 'twin'), join(personal, 'twin'), 'junction');
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ skills: [runtimeSkills, own, '!cua-driver'] }));
   await loader.reload();
+  const collisions = () => loader.getSkills().diagnostics.filter(d => d.type === 'collision').map(d => d.collision.name).filter(n => ['twin', 'taken'].includes(n)).sort();
+  assert.deepEqual(collisions(), ['taken', 'twin']);
   const before = loader.getSkills().skills.map(s => s.name);
   assert.ok(before.includes('retired'));
   installSkillTwinFilter(DefaultResourceLoader, { releasesDir: realpathSync(releasesDir), artifactId: 'a'.repeat(64) });
   assert.deepEqual(loader.getSkills().skills.map(s => s.name), before.filter(n => n !== 'retired'));
+  assert.deepEqual(collisions(), ['taken']);
   console.log('PASS catálogo, seleção do prompt, exclusão, colisão, reload e Agent filho sem skills');
 } finally {
   rmSync(home, { recursive: true, force: true });

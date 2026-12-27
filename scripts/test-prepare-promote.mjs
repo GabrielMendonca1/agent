@@ -216,7 +216,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 		writeFileSync(join(pkg, "cli.js"), body, { mode: 0o755 });
 		json(join(pkg, "package.json"), { name: "fixture-pi", version: "1.0.0", bin: { pi: "cli.js" } });
 		if (process.platform === "win32") writeFileSync(join(release, "pi.cmd"), `@"${process.execPath}" "%~dp0lib\\node_modules\\fixture-pi\\cli.js" %*\r\n`);
-		else symlinkSync("../lib/node_modules/fixture-pi/cli.js", join(release, "bin", "pi"));
+		else symlinkSync("../lib/node_modules/fixture-pi/cli.js", join(release, "bin", "pi"), "file");
 		const selected = patches.filter((p) => !p.optional || optional);
 		const fp = createHash("sha256").update(readFileSync(join(fixture, "overlay", "manifest.json")));
 		for (const p of selected) fp.update(readFileSync(join(fixture, p.path)));
@@ -281,7 +281,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 		const alias = make(); const original = alias.receipt + ".original"; copyFileSync(alias.receipt, original); rmSync(alias.receipt);
 		// A directory junction covers Windows without requiring symlink privileges.
 		if (process.platform !== "win32") {
-			symlinkSync(original, alias.receipt); rejected(alias);
+			symlinkSync(original, alias.receipt, "file"); rejected(alias);
 		}
 	});
 	test("markers fail before execution even with updated raw hash", () => {
@@ -313,7 +313,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 		const f = make(); rmSync(f.release, { recursive: true });
 		assert.equal(api.allocateReleaseDir(join(f.store, "releases"), f.id), f.release + "+2");
 		if (process.platform !== "win32") {
-			symlinkSync(join(root, "missing"), f.release + "+2");
+			symlinkSync(join(root, "missing"), f.release + "+2", "junction");
 			assert.equal(api.allocateReleaseDir(join(f.store, "releases"), f.id), f.release + "+3");
 		}
 	});
@@ -332,7 +332,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 	if (process.platform !== "win32") test("symlinked CLI executes with preserve-symlinks-main", () => {
 		const f = make();
 		const alias = join(fixture, "scripts", "updater-alias.mjs");
-		symlinkSync(script, alias);
+		symlinkSync(script, alias, "file");
 		const result = spawnSync(process.execPath, ["--preserve-symlinks-main", alias, "--store", f.store, "--promote", f.id], { env, encoding: "utf8" });
 		assert.equal(result.status, 0, result.stdout + result.stderr);
 		assert.equal(realpathSync(join(f.store, "current")), f.release);
@@ -378,7 +378,7 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 		try {
 			result = spawnSync(process.execPath, [script, "--store", f.store, "--promote", "partial", "--adopt-launcher", "--force"], {
 				encoding: "utf8",
-				env: { ...env, HOME: home, AGENT_PROFILE: join(home, ".pi", "agent") },
+				env: { ...env, HOME: home, USERPROFILE: home, AGENT_PROFILE: join(home, ".pi", "agent") },
 			});
 		} finally {
 			chmodSync(skills, 0o700);
@@ -971,6 +971,20 @@ export function rollbackAgentResources({ receiptPath, switchTo }) {
 		assert.equal(load(join(f.store, "active.json")).overlayRepo, active.overlayRepo);
 		assert.equal(realpathSync(join(f.store, "current")), f.release);
 		launch(join(f.pkg, "dist/bundle/cli.js"), true);
+	});
+	test("the default store never changes the resources of a profile other than its own", () => {
+		const home = mkdtempSync(join(root, "home-foreign-"));
+		const store = join(home, ".local", "share", "agent"), other = join(home, "other-profile");
+		mkdirSync(join(store, "runtime"), { recursive: true }); mkdirSync(other); mkdirSync(join(home, ".agent"));
+		const settings = join(other, "settings.json"), receipt = join(store, "receipt.json");
+		json(settings, { extensions: ["/personal"] });
+		json(receipt, { version: 1, agentDir: other, settingsPath: settings, settings: [], files: [] });
+		json(join(store, "runtime", "config.json"), { version: 2, enabled: true, artifactId: "a".repeat(64), piRoot: join(home, "pi"), resourceReceipt: receipt });
+		const before = [settings, receipt].map((file) => readFileSync(file, "utf8"));
+		const { AGENT_PROFILE: _, PI_CODING_AGENT_DIR: __, ...clean } = env;
+		cliWith(store, ["--agent-disable"], { ...clean, HOME: home, USERPROFILE: home });
+		assert.equal(agentConfig(store).enabled, false);
+		assert.deepEqual([settings, receipt].map((file) => readFileSync(file, "utf8")), before);
 	});
 	await atest("a release overlay added later is strict on build/reuse and only a warning on rollback", async () => {
 		const f = make();
