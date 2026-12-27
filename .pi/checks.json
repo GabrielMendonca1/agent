@@ -27,6 +27,7 @@
     {"name": "cache-keeper", "cmd": "node scripts/test-cache-keeper.mjs", "tags": ["runtime", "fast"]},
     {"name": "agent-distribution", "cmd": "node scripts/test-install-artifact.mjs", "tags": ["integration", "agent"], "timeoutMs": 180000},
     {"name": "bench-dry", "cmd": "node scripts/bench/run.mjs --dry --tasks all", "tags": ["slow"]},
+    {"name": "mm-session", "cmd": "node scripts/test-mm-session.mjs", "tags": ["fast", "agent"]},
     {"name": "lts", "cmd": "node scripts/test-lts.mjs", "tags": ["fast", "agent"]},
     {"name": "agent-checks", "cmd": "node scripts/test-agent-checks.mjs", "tags": ["fast", "agent"]},
     {"name": "worker", "cmd": "node scripts/test-worker.mjs", "tags": ["integration", "agent"]},

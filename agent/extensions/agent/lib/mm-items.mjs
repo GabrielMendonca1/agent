@@ -69,14 +69,14 @@ export function localMessage(raw) {
 	};
 }
 
-/** The latest conversation text, newest last, within max characters. */
-export function transcriptText(messages, max) {
+/** The latest conversation text, newest last, within max characters. Redacted before it is cut. */
+export function transcriptText(messages, max, redact = (t) => t) {
 	const parts = [];
 	for (const m of messages) {
 		if (m?.role !== "user" && m?.role !== "assistant") continue;
 		const text = typeof m.content === "string" ? m.content
 			: Array.isArray(m.content) ? m.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n") : "";
-		if (text.trim()) parts.push(m.role + ": " + text.trim());
+		if (text.trim()) parts.push(m.role + ": " + redact(text.trim()));
 	}
 	const all = parts.join("\n\n");
 	return all.length > max ? all.slice(all.length - max) : all;

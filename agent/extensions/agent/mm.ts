@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { bindsSession, finalAnswer, hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
-import { SECRET_PATTERNS } from "./lib/secret-scan.ts";
+import { redactSecrets as redact } from "./lib/secret-scan.ts";
 
 // Megamind through mm, the local client. This session opens itself in mm (so partners and other
 // sessions can address it), its tools are mm's MCP server inside code mode, and whatever arrives
@@ -27,8 +27,6 @@ function readApi(): Api | undefined {
 		return undefined;
 	}
 }
-
-const redact = (text: string) => SECRET_PATTERNS.reduce((t, p) => t.replace(new RegExp(p.source, p.flags.includes("g") ? p.flags : p.flags + "g"), "[redacted]"), text);
 
 export default function (pi: ExtensionAPI) {
 	let api = readApi();
@@ -119,7 +117,7 @@ export default function (pi: ExtensionAPI) {
 			session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm",
 			...(process.env.MEGAMIND_OPEN_COMMAND_ID ? { open_command_id: process.env.MEGAMIND_OPEN_COMMAND_ID } : {}),
 			...(process.env.MEGAMIND_ORIGIN_SESSION ? { origin_session_id: process.env.MEGAMIND_ORIGIN_SESSION } : {}),
-			...(label ? { label } : {}),
+			...(label ? { label: redact(label) } : {}),
 			...(results ? { results } : {}),
 			...hint,
 		});
@@ -200,7 +198,7 @@ export default function (pi: ExtensionAPI) {
 				for (const item of items) {
 					if (item?.control?.kind === "transcript") {
 						const branch = ctxRef?.sessionManager.getBranch() ?? [];
-						const text = redact(transcriptText(branch.map((e: any) => e?.message).filter(Boolean), item.control.max_chars || 24_000));
+						const text = transcriptText(branch.map((e: any) => e?.message).filter(Boolean), item.control.max_chars || 24_000, redact);
 						await call("POST", "/v1/local/transcript/" + item.control.request_id + "/result", { text }).catch(() => {});
 					} else await deliver(localMessage(item));
 				}
