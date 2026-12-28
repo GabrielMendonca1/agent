@@ -4,7 +4,7 @@ Every block's **source text goes in `<script type="text/plain">…</script>` as 
 
 One convention runs through the line-based blocks: start a line with **`+`** for added or proposed, **`-`** for removed, **`~`** for changed.
 
-Everything the reader can see is a comment target: claims, code lines, call rows, arrows, `data-ref` elements in mockups, quotes, notes, list items. You write nothing for that.
+Everything the reader can see is a comment target: claims, code lines, call rows, arrows, `data-ref` elements in mockups, quotes, notes, list items. The reader can leave a plain comment or choose Keep, Suggestion, Question or Concern with an optional note.
 
 ## `doc-plan` and `doc-claim`
 
@@ -153,7 +153,7 @@ export async function assertUnderLimit(userId: string) {
 ```html
 <doc-ask id="retry">
   <p>Should a failed send retry on its own?</p>
-  <label><input type="radio" name="retry" value="3" checked> Yes, 3 times, 5 minutes apart</label>
+  <label><input type="radio" name="retry" value="3" data-suggested> Yes, 3 times, 5 minutes apart</label>
   <label><input type="radio" name="retry" value="no"> No <small>the user presses “Try again”</small></label>
 </doc-ask>
 <div data-if="retry=no"><doc-note tone="warn">Then claim 4 fires on the first failure.</doc-note></div>
@@ -161,9 +161,27 @@ export async function assertUnderLimit(userId: string) {
 
 - It is a form. Radios pick one; checkboxes with one `name` pick several; `<textarea name>` and `<input type=text name>` take text; `<input type=range name min max value>` is a scale; `<ol class="rank" data-name="x"><li data-value="a">` is drag to rank. `<div class="opts-row">` lays short options side by side.
 - The first `<p>` is the question, 15 words at most.
-- **`checked` is your recommendation.** It gets a “suggested” tag, and “I changed nothing” is then a full answer. Never leave a radio group without one.
-- Control names must be unique on the page.
+- **`data-suggested` marks your recommendation.** Mark one radio per group or any recommended checkboxes. Options start unselected, including legacy `checked` suggestions. The reader must choose explicitly. A range or ranking can be confirmed without changing it.
+- Use one decision per ask. Control names must be unique across asks; give each option a distinct value.
 - `data-if="name=value"` (`!=`, `~` contains, `&&`) on any element shows it only under that answer. Use it for consequences.
+
+### Visual choices
+
+Add `cards` when seeing the alternatives helps. Use a short label, one tradeoff and a `doc-mock`, `doc-shot` or `doc-flow` inside each label. Keep previews small and static: tapping anywhere on the card selects the option. They stack on narrow screens and do not enter the copied answer. For text choices, omit `cards`.
+
+```html
+<doc-ask id="location" cards>
+  <p>Where should scheduled messages appear?</p>
+  <label><input type="radio" name="location" value="folder" data-suggested> New folder
+    <small>Always visible in the sidebar.</small>
+    <doc-mock frame="none" w="220"><template>Inbox<br><b>Scheduled · 2</b><br>Drafts</template></doc-mock>
+  </label>
+  <label><input type="radio" name="location" value="tab"> Tab in Drafts
+    <small>Keeps the sidebar shorter.</small>
+    <doc-mock frame="none" w="220"><template>Drafts<br>Unsent | <b>Scheduled · 2</b></template></doc-mock>
+  </label>
+</doc-ask>
+```
 
 ## `doc-quote` — who asked, in their words
 
@@ -180,23 +198,28 @@ export async function assertUnderLimit(userId: string) {
 
 `<doc-note tone="info|warn|risk|ok|idea"><strong>Risk</strong> One or two sentences.</doc-note>`. Use it under an exhibit for a risk the reader should weigh.
 
+## `doc-flow` — architecture changes
+
+Show one diagram, not two. Mark added nodes and links with `+` and removed ones with `-`. The page opens on **Changes**. **Before** omits additions; **After** omits removals. Hiding a node also hides its links. Use separate `-` and `+` lines with distinct node IDs for replacements. A `~` highlights an item but cannot reconstruct an old value. Keep it to 12 nodes and 2–3 columns.
+
+```html
+<doc-flow caption="The worker now claims queued messages.">
+<script type="text/plain">
+api = API
++ queue = Queue [db]
+worker = Worker
+- api -> worker : dispatch
++ api -> queue : enqueue
++ queue -> worker : claim
+</script>
+</doc-flow>
+```
+
 ## Also in the runtime
 
 Reach for these only when nothing above fits.
 
 ```html
-<doc-flow caption="Two stores feed one function.">       <!-- parts and how they connect; ≤ 12 nodes, 2–3 columns -->
-<script type="text/plain">
-api  = API / routes.ts
-db   = scheduled_messages [db]
-+ wk = Worker / worker.ts [green]
-| api | db |
-| .   | wk |
-api -> db : insert
-wk -> db : claim
-</script>
-</doc-flow>
-
 <doc-tree caption="One new folder.">                       <!-- which files exist -->
 <script type="text/plain">
 server/src/

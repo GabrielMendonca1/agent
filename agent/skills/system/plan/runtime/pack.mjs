@@ -182,12 +182,32 @@ html = html.replace(/<(doc-(?!plan\b|claim\b)[a-z]+)\b([^>]*)>([\s\S]*?)<\/\1>/g
     else if (tag === 'doc-ask') {
       if (!a.id) warn(`${at}: add an id — it anchors the TOC entry and the response`);
       if (!/<(p|h3|h4)[\s>]/i.test(inner) && !a.q) err(`${at}: needs a question — first <p> child (or q="")`);
-      const ctrls = [...inner.matchAll(/<(input|textarea|select|ol)\b([^>]*)>/gi)].map((m) => ({ tag: m[1].toLowerCase(), ...attrs(m[2]) }));
+      const form = inner.replace(/<(template|script)\b[\s\S]*?<\/\1>/gi, '');
+      const ctrls = [...form.matchAll(/<(input|textarea|select|ol)\b([^>]*)>/gi)].map((m) => ({ tag: m[1].toLowerCase(), ...attrs(m[2]) }));
       const named = ctrls.filter((c) => c.name || (c.tag === 'ol' && c['data-name']));
       if (!named.length) err(`${at}: no named controls — use <label><input type=radio name=… value=…> …</label>, checkboxes, <textarea name>, <input type=range name>, or <ol class=rank data-name>`);
       const radios = named.filter((c) => c.type === 'radio'); const groups = [...new Set(radios.map((r) => r.name))];
-      groups.forEach((g) => { const rs = radios.filter((r) => r.name === g); if (!rs.some((r) => 'checked' in r)) warn(`${at}: radio group "${g}" has no checked option — pre-select your recommendation so "no change" is an answer`); if (rs.some((r) => !r.value)) err(`${at}: every radio in "${g}" needs a value`); if (names.has(g)) err(`${at}: control name "${g}" is used by an earlier doc-ask`); });
-      named.forEach((c) => names.add(c.name || c['data-name']));
+      groups.forEach((g) => {
+        const rs = radios.filter((r) => r.name === g);
+        const count = rs.filter((r) => 'data-suggested' in r || 'checked' in r).length;
+        if (!count && !('neutral' in a)) warn(`${at}: mark the recommendation in "${g}" with data-suggested`);
+        if (count > 1) err(`${at}: radio group "${g}" has more than one suggestion`);
+        if (rs.some((r) => !r.value)) err(`${at}: every radio in "${g}" needs a value`);
+        if (new Set(rs.map((r) => r.value)).size !== rs.length) err(`${at}: duplicate value in radio group "${g}"`);
+      });
+      for (const nm of new Set(named.map((c) => c.name || c['data-name']))) {
+        if (names.has(nm)) err(`${at}: control name "${nm}" is used by an earlier doc-ask`);
+        names.add(nm);
+      }
+      if ('cards' in a) {
+        const labels = [...form.matchAll(/<label\b[^>]*>([\s\S]*?)<\/label>/gi)];
+        if (!labels.length || labels.some(([, body]) => !/<doc-(mock|flow|shot)\b|class=["']preview["']/.test(body))) warn(`${at}: give each option a visual preview or omit cards`);
+        for (const match of inner.matchAll(/<doc-flow\b[^>]*>([\s\S]*?)<\/doc-flow>/gi)) {
+          const flow = NW.parseFlow(blockSrc(match[1]));
+          flow.errors.forEach((e) => err(`${at} preview: ${e}`));
+          if (!flow.order.length) err(`${at}: empty flow preview`);
+        }
+      }
       if (ctrls.some((c) => c.tag === 'input' && !c.type)) warn(`${at}: <input> without type`);
       for (const sm of inner.matchAll(/<small>([\s\S]*?)<\/small>/g)) if (wc(stripTags(sm[1])) > 16) { warn(`${at}: an option's <small> is ${wc(stripTags(sm[1]))} words — ≤ ~12; the trade-off is argued once in the section, the option just names it`); break; }
       const q = inner.match(/<(p|h3|h4)[^>]*>([\s\S]*?)<\/\1>/i); if (q && wc(stripTags(q[2])) > 25) warn(`${at}: the question is ${wc(stripTags(q[2]))} words — keep the first <p> to the question (≤ ~15 words) and put context in a second <p>`);
