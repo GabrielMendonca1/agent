@@ -64,6 +64,12 @@ Close stdin when the caller has no input, keep stderr separate and check the exi
 
 **Browser and desktop.** Files and shell work without GUI drivers. `agent deps` reports additional software for the [computer-use skill](../agent/skills/system/computer-use/SKILL.md). `agent-browser` needs a browser download. For macOS window control, `cua-driver` also needs explicit Accessibility and Screen Recording permission. `agent deps --install` can install missing tools on macOS; Linux and Windows get manual instructions. Decline the optional install if you don't need it.
 
+## Reading a swarm result
+
+`/swarm` merges workers’ changes into `swarm/<id>`, not your current branch. In checklist mode, a worker’s completion claim triggers an independent check of that branch. Each task needs a **PASS** with evidence at the final commit. **ISSUES** go back to workers; **BLOCKED** means the verifier could not check the task. Missing or invalid answers show up as **GAP** immediately, without an automatic retry. Neither blockers nor gaps count as passes.
+
+Use `/swarm resume <id>` to retry unresolved work. If a worker drops out, its unmerged edits stay in the worktree named in the report. Other workers can take its tasks. The log at `.pi/swarm/<id>/log.jsonl` records the commits, verdicts and evidence. With `--score`, the command measures the shared branch instead of a checklist.
+
 ## What can leave the computer
 
 - The model provider receives the request, including relevant instructions, prior messages and tool results. Local execution does **not** mean local inference. Files opened in a conversation can be sent to the provider. Use synthetic data for trials.
