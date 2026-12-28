@@ -21,6 +21,8 @@ If a Megamind task already exists, report the gap. Don't restart it locally.
 - List `models.getAvailableOfType('chat')` in codemode. Use only listed names:
   the leanest capable model for `read`, a stronger one for `change` and a reviewer
   from another provider or model family.
+  Listed isn't reachable: when a worker ends because its model answers with errors,
+  start another with a different one and name the commit that is already there.
 - Use `start_workers` for independent reads in parallel. Check their results
   before adding one `change` worker to the same task with what they found.
   One writer per project, even across tasks.
