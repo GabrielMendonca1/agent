@@ -69,12 +69,13 @@ try {
 	// ---- Release workflow: one list of platforms, assets with fixed line endings.
 	const workflow = read(".github/workflows/agent-dist.yml");
 	contract("the release workflow agrees on its platforms", text => {
-		const built = [...text.matchAll(/^\s+platform: (\S+)$/gm)].map(m => m[1]).sort();
+		const built = [...text.matchAll(/^\s+AGENT_DIST_PLATFORM: (\S+)$/gm)].map(m => m[1]).sort();
 		const required = /for p in ([^;]+); do/.exec(text)?.[1].split(" ").sort() ?? [];
 		const merged = [...(/--merge ([^\n]+?) --out/.exec(text)?.[1] ?? "").matchAll(/hosts\/agent-(\S+)/g)].map(m => m[1]).sort();
 		const count = Number(/agent-\*\.tar\.gz'[^\n]*-eq (\d+)/.exec(text)?.[1]);
 		return [...(String(required) === String(built) ? [] : ["required"]), ...(String(merged) === String(built) ? [] : ["merged"]), ...(count === built.length && count ? [] : ["count"])];
-	}, workflow, [workflow.replace(/-eq 4\b(?![\s\S]*-eq 4\b)/, "-eq 5"), workflow.replace(" hosts/agent-win32-x64", "")]);
+	}, workflow, [workflow.replace(/-eq 4\b(?![\s\S]*-eq 4\b)/, "-eq 5"), workflow.replace(" hosts/agent-win32-x64", ""),
+		workflow.replace("AGENT_DIST_PLATFORM: linux-arm64", "AGENT_DIST_PLATFORM: linux-x64")]);
 	contract("release text files have the same bytes on every host", attributes => {
 		const eol = new Map([...attributes.matchAll(/^(\S+): eol: (\S+)$/gm)].map(m => [m[1], m[2]]));
 		return ["scripts/lib/agent-distribution.mjs", "scripts/install.sh", "scripts/install.ps1", "scripts/agent-wrapper.sh", "overlay/manifest.json"].filter(file => eol.get(file) !== "lf");
