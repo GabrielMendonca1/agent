@@ -18,7 +18,7 @@ there for the declarations).
 | Message a session, `@person` or `#channel` | `send_message` (`reply_to` answers, `ask: true` tracks a question) |
 | Set the state of an ask or task you received | `reply_request` |
 | Read what was sent to you, another session, or past work | `read_inbox`, `read_session`, `search_workspace` |
-| Run a project task with [temporary workers](workers.md) | `start_workers`, `read_workers`, `correct_workers`, `end_workers`, `freeze_project` |
+| Run a project task with [temporary workers](workers.md) | `start_workers`, `read_workers`, `correct_workers`, `end_workers` |
 | Hand work to a session, `@person` or project | `delegate_task`, then `wait_for` |
 | Work in another project, or in any folder | `start_session`; then `read_session`, `steer_session`, `wait_for`, `stop_session` |
 | A project's board, claims and decisions | `read_board`, `claim_area`, `release_area`, `post_note` |
