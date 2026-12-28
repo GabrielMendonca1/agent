@@ -339,7 +339,7 @@ try {
 		h.rename("s2");
 		await h.start();
 		await until(() => s.at("POST", "/v1/sessions").length === 2, "second");
-		assert.equal(s.at("DELETE", "/s1").length, 1);
+		await until(() => s.at("DELETE", "/s1").length === 1, "the old one closed"); // it may arrive after the new one
 		assert.equal(s.at("POST", "/v1/sessions")[1].body.session_id, "s2");
 		assert.equal(h.servers.at(-1).url, `${s.url}/mcp?session=s2`);
 		delete process.env.MEGAMIND_OPEN_COMMAND_ID;
