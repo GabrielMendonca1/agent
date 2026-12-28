@@ -63,7 +63,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (res.status === 401) { api = readApi(); connect(); }
 		if (res.status === 204) return undefined;
-		const out = await res.json().catch(() => undefined);
+		const out: any = await res.json().catch(() => undefined);
 		if (!res.ok) throw new Error((out?.error ?? "http_" + res.status) + (out?.message ? ": " + out.message : ""));
 		return out;
 	}

@@ -39,7 +39,7 @@ export function userCompanies(env = process.env, home = homedir()) {
     return COMPANIES.filter((c) => inside(file, join(home, '.config', c.dir))).map((c) => c.id);
   }
   return COMPANIES.filter((c) => {
-    const declared = (c.env ? (env[c.env] ?? '') : '').trim();
+    const declared = ('env' in c ? env[c.env] ?? '' : '').trim();
     return existsSync(declared ? absolute(declared) : join(home, '.config', c.dir, 'config.json'));
   }).map((c) => c.id);
 }

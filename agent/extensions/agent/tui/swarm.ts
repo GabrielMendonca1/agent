@@ -6,8 +6,8 @@
  * branch de volta para todos. Quem diz que terminou dispara um verificador de fora; o que falta volta para
  * quem está livre. Com um comando de score, todos trabalham no mesmo objetivo e a nota é a do branch comum.
  */
-import { exec } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { exec, execFile } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -163,9 +163,11 @@ export class SwarmForm {
 // ---------------------------------------------------------------------------
 // Executor
 
-type Lane = { name: string; wt: string; session: string; tasks: number[]; turns: number; news: string[]; open?: boolean };
+type Lane = { name: string; wt: string; session: string; tasks: number[]; turns: number; news: string[]; open?: boolean; saved?: string };
 const sh = promisify(exec);
-const git = async (cwd: string, cmd: string) => (await sh(`git -c user.name=swarm -c user.email=swarm@agent ${cmd}`, { cwd, maxBuffer: 16 << 20 })).stdout.trim();
+const execFileP = promisify(execFile);
+// Argumentos separados, sem shell: caminhos com espaço, notas dos agentes e o que foi lido do disco são só texto.
+const git = async (cwd: string, ...args: string[]) => (await execFileP("git", ["-c", "user.name=swarm", "-c", "user.email=swarm@agent", ...args], { cwd, maxBuffer: 16 << 20 })).stdout.trim();
 
 // Resolva a lista inteira antes de dividir o trabalho, inclusive ao retomar um swarm.
 function swarmModels(ctx: ExtensionCommandContext, names: string[]) {
@@ -228,13 +230,13 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 
 	// Avalia o branch comum (só se mudou): critérios que faltam, ou a nota do comando.
 	const evaluate = () => serial(async () => {
-		const head = await git(shared, "rev-parse HEAD");
+		const head = await git(shared, "rev-parse", "HEAD");
 		if (head === evaluated) return;
-		evaluated = head;
 		if (!checklist) {
 			const out = await sh(spec.command, { cwd: shared, timeout: 20 * 60_000, maxBuffer: 64 << 20 }).then((r) => r.stdout + r.stderr, () => "");
 			const last = out.match(/-?\d+(?:\.\d+)?(?:e-?\d+)?/gi)?.pop();
 			score = last === undefined ? null : Number(last);
+			evaluated = head;
 			finished ||= score !== null && spec.target !== undefined && (spec.direction === "min" ? score <= spec.target : score >= spec.target);
 		} else {
 			const { text } = await agent(shared, [
@@ -245,12 +247,20 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 				'End with one line of JSON: {"missing":[numbers of the criteria not met]}',
 			].join("\n\n"));
 			const json = text.match(/\{"missing"\s*:\s*\[[\d,\s]*\]\}/g)?.pop();
-			if (json) missing = JSON.parse(json).missing;
+			if (json) { missing = JSON.parse(json).missing; evaluated = head; } // sem veredito, este commit continua por verificar
 			finished ||= !!json && missing.length === 0;
 		}
 		log({ evaluated: head, missing, score, spent, ...(checklist ? models.session : {}) });
 		status();
 	});
+
+	// Conflitos ainda abertos na cópia de um agente: os que o Git marca e os dados como resolvidos com as marcas dentro.
+	const unresolved = async (wt: string) => {
+		const open = (await git(wt, "diff", "--name-only", "--diff-filter=U", "-z")).split("\0");
+		const settled = (await git(wt, "ls-files", "--resolve-undo", "-z")).split("\0").map((l) => l.slice(l.indexOf("\t") + 1));
+		const marked = settled.filter((f) => { try { return /^<{7}(?: |\r?$)[^]*^>{7}(?: |\r?$)/m.test(readFileSync(join(wt, f), "utf8")); } catch { return false; } });
+		return [...new Set([...open, ...marked])].filter(Boolean);
+	};
 
 	const team = (lane: Lane) => lanes.filter((l) => l !== lane).map((l) => `${l.name}: ${checklist ? `tasks ${l.tasks.join(", ") || "none"}` : "same objective"}`).join("\n");
 	const intro = (lane: Lane) => [
@@ -299,20 +309,28 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 			lane.open = false;
 			const note = (/NOTE:\s*(.+)/.exec(r.text)?.[1] ?? r.error ?? r.text.slice(-160)).trim();
 			const claimed = (/DONE:\s*(.+)/.exec(r.text)?.[1] ?? "").match(/\d+/g)?.map(Number) ?? [];
-			if (await git(lane.wt, "status --porcelain")) await git(lane.wt, `add -A && git -c user.name=swarm -c user.email=swarm@agent commit -qm ${JSON.stringify(`${lane.name}: ${note}`.slice(0, 200))}`);
-			const head = await git(lane.wt, "rev-parse HEAD");
-			const merged = await serial(async () => {
-				if ((await git(shared, `merge-base --is-ancestor ${head} HEAD`).then(() => true, () => false))) return "nothing new";
-				return git(shared, `merge --no-edit ${head}`).then(() => { merges++; return "merged"; }, async () => { await git(shared, "merge --abort").catch(() => {}); return "conflict"; });
+			const conflicts = await unresolved(lane.wt);
+			// Um hook do projeto pode recusar o commit. É assunto deste agente: os outros seguem.
+			let refused = false;
+			if (!conflicts.length && await git(lane.wt, "status", "--porcelain")) await git(lane.wt, "add", "-A")
+				.then(() => git(lane.wt, "commit", "-qm", `${lane.name}: ${note}`.slice(0, 200)))
+				.catch(() => { refused = true; });
+			const held = conflicts.length ? "unresolved" : refused && "refused";
+			const head = await git(lane.wt, "rev-parse", "HEAD");
+			const merged = held || await serial(async () => {
+				if ((await git(shared, "merge-base", "--is-ancestor", head, "HEAD").then(() => true, () => false))) return "nothing new";
+				return git(shared, "merge", "--no-edit", head).then(() => { merges++; return "merged"; }, async () => { await git(shared, "merge", "--abort").catch(() => {}); return "conflict"; });
 			});
 			// Fim por falta de progresso: o time inteiro, duas voltas sem integrar nada.
 			quiet = merged === "merged" ? 0 : quiet + 1;
 			if (quiet >= 2 * lanes.length) finished = true;
 			log({ lane: lane.name, turn: lane.turns, ...choice, tasks: lane.tasks, commit: head, merged, note, claimed, costUsd: r.metrics.costUsd, error: r.error });
 			if (merged === "merged") for (const other of lanes) if (other !== lane) other.news.push(`${lane.name}: ${note}`);
-			// Traz o branch comum; se conflitar, o próprio agente resolve no próximo turno.
-			const back = await git(lane.wt, `merge --no-edit ${branch}`).then(() => "", async () => { await git(lane.wt, "merge --abort").catch(() => {}); return "conflict"; });
-			if (merged === "conflict" || back) lane.news.unshift(`Your work conflicts with ${branch}. Start by running \`git merge ${branch}\` here and resolving the conflicts, keeping both sides' intent.`);
+			// Traz o branch comum; se conflitar, o próprio agente resolve no próximo turno. O que não foi commitado fica como está.
+			const back = held ? "" : await git(lane.wt, "merge", "--no-edit", branch).then(() => "", async () => { await git(lane.wt, "merge", "--abort").catch(() => {}); return "conflict"; });
+			if (merged === "conflict" || back) lane.news.unshift(`Your work conflicts with ${branch}. Start by running \`git merge ${branch}\` here and resolving the conflicts, keeping both sides' intent. Run \`git add\` on each file you resolve.`);
+			if (conflicts.length) lane.news.unshift(`Not integrated: your merge still has conflicts in ${conflicts.join(", ")}. It is as you left it. Resolve each file keeping both sides' intent, leave no <<<<<<< or >>>>>>> lines, and run \`git add\` on it. The swarm commits.`);
+			if (refused) lane.news.unshift(`Not integrated: Git refused the commit of your work. Your changes are as you left them. Run \`git commit\` here to see why, fix the cause and commit. Never bypass the project's hooks.`);
 			// Quem diz que terminou dispara a verificação; o que falta é redistribuído pelo pick.
 			if (claimed.length || (merged === "merged" && !checklist)) await evaluate();
 			status();
@@ -337,29 +355,56 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 		deps = criteria.map((c) => /\(depends on:?\s*([\d,\s]+)\)/i.exec(c)?.[1].match(/\d+/g)?.map(Number) ?? []);
 	}
 	// O node_modules copiado nunca entra num commit, ignorado ou não pelo .gitignore.
-	const exclude = join(await git(ctx.cwd, "rev-parse --path-format=absolute --git-common-dir"), "info", "exclude");
+	const exclude = join(await git(ctx.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"), "info", "exclude");
 	if (!existsSync(exclude) || !readFileSync(exclude, "utf8").split("\n").includes("/node_modules")) { mkdirSync(join(exclude, ".."), { recursive: true }); appendFileSync(exclude, "\n/node_modules\n"); }
-	await git(ctx.cwd, "worktree prune");
-	if (!existsSync(shared)) await git(ctx.cwd, old ? `worktree add -q ${shared} ${branch}` : `worktree add -q -B ${branch} ${shared} HEAD`);
+	await git(ctx.cwd, "worktree", "prune");
+	if (!existsSync(shared)) await git(ctx.cwd, "worktree", "add", "-q", ...(old ? [shared, branch] : ["-b", branch, shared, "HEAD"]));
+	// Uma pasta que já estava lá só serve se for a cópia deste repositório nesse caminho.
+	const common = await git(ctx.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
+	const ours = async (path: string, ref = "HEAD") => {
+		const at = await git(path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--symbolic-full-name", "HEAD").catch(() => "");
+		if (at !== [realpathSync(path), common, ref].join("\n")) throw new Error(`${path} não é a cópia deste swarm. Nada foi alterado nela.`);
+	};
+	await ours(shared, `refs/heads/${branch}`);
 	const count = checklist ? Math.min(spec.kMax, criteria.length) : spec.kMax;
 	for (let i = 0; i < count; i++) {
 		const name = `A${i + 1}`;
-		const wt = join(tmpdir(), `swarm-${id}-${name}`);
-		if (!existsSync(wt)) await git(ctx.cwd, `worktree add -q --detach ${wt} ${branch}`);
+		const wt = join(tmpdir(), `swarm-${id}-${name}`), before: Lane | undefined = old?.lanes[i];
+		if (before?.saved !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(before.saved)) throw new Error(`Estado inválido em ${stateFile}: commit de ${name}.`);
+		if (!existsSync(wt)) await git(ctx.cwd, "worktree", "add", "-q", "--detach", wt, before?.saved ?? branch);
+		await ours(wt);
 		// Cópia própria das dependências (clone copy-on-write: instantânea no APFS/btrfs). Um link deixava um
 		// `npm ci` de um agente apagar o node_modules do projeto.
-		for (const w of [wt, shared]) if (existsSync(join(ctx.cwd, "node_modules")) && !existsSync(join(w, "node_modules"))) await sh(`cp ${process.platform === "darwin" ? "-cR" : "-R --reflink=auto"} node_modules ${JSON.stringify(w)}/`, { cwd: ctx.cwd });
-		const lane: Lane = old?.lanes[i] ?? { name, wt, session: join(dir, name), tasks: [], turns: 0, news: [] };
+		for (const w of [wt, shared]) if (existsSync(join(ctx.cwd, "node_modules")) && !existsSync(join(w, "node_modules"))) await execFileP("cp", [...(process.platform === "darwin" ? ["-cR"] : ["-R", "--reflink=auto"]), "node_modules", `${w}/`], { cwd: ctx.cwd });
+		// Nome e caminhos são desta execução, nunca os que estão no estado salvo.
+		const lane: Lane = { tasks: [], turns: 0, news: [], ...before, name, wt, session: join(dir, name) };
 		lanes.push(lane);
-		if (!lane.open) lane.tasks = pick(lane);
 	}
+	// Restore every owner before assigning free tasks. On resume, a later lane may still own one.
+	for (const lane of lanes) if (!lane.open) lane.tasks = pick(lane);
 	status();
 	await Promise.all(lanes.map(run));
 	if (!signal.aborted) await evaluate();
-	for (const w of [...lanes.map((l) => l.wt), shared]) await git(ctx.cwd, `worktree remove --force ${w}`).catch(() => {});
+	// O que ficou fora do branch comum não se perde: commits ganham um branch, mudanças sem commit ficam na cópia do agente.
+	const outside: string[] = [];
+	for (const lane of lanes) {
+		const head = await git(lane.wt, "rev-parse", "HEAD");
+		const merged = await git(shared, "merge-base", "--is-ancestor", head, "HEAD").then(() => true, () => false);
+		const pending = !!(await git(lane.wt, "status", "--porcelain"));
+		const own = `${branch}-${lane.name}-${head.slice(0, 10)}`;
+		lane.saved = merged ? undefined : head;
+		// O branch pode já existir de uma parada anterior; o nome leva o commit.
+		const kept = merged || await git(ctx.cwd, "branch", own, head).catch(() => {}).then(() => git(ctx.cwd, "rev-parse", "--verify", `refs/heads/${own}`)).then((at) => at === head, () => false);
+		if (kept && !pending) await git(ctx.cwd, "worktree", "remove", lane.wt).catch(() => {});
+		if (!merged || pending) outside.push(`- ${lane.name}: ${[!merged && (kept ? `em conflito com o branch comum, no branch ${own}` : `commit ${head}, na cópia ${lane.wt}`), pending && `mudanças sem commit na cópia ${lane.wt}`].filter(Boolean).join("; ")}`);
+	}
+	const verified = await git(shared, "rev-parse", "HEAD") === evaluated;
+	save();
+	// Sem --force: o Git recusa apagar uma cópia com mudanças, também a comum.
+	await git(ctx.cwd, "worktree", "remove", shared).catch(() => { if (existsSync(shared)) outside.push(`- cópia comum: mudanças sem commit em ${shared}`); });
 	ctx.ui.setStatus("swarm", undefined);
-	const left = checklist ? (missing.length ? `Faltam: ${missing.map((i) => criteria[i - 1]).join("; ")}` : "Todas as tarefas confirmadas.") : `Nota final: ${score ?? "—"}.`;
-	pi.sendMessage({ customType: "swarm", display: true, content: [{ type: "text", text: `Swarm ${id}: ${lanes.length} agentes, ${merges} integrações, US$ ${spent.toFixed(2)}, ${Math.round((Date.now() - started) / 60_000)} min. Resultado no branch ${branch} (\`git merge ${branch}\`). ${left}\nRegistro: .pi/swarm/${id}/log.jsonl${finished ? "" : `\nContinuar: /swarm resume ${id}`}` }] });
+	const left = checklist ? (missing.length ? `Faltam: ${missing.map((i) => criteria[i - 1]).join("; ")}` : !verified ? "As tarefas não foram confirmadas." : outside.length ? "Tarefas confirmadas no branch comum, mas há trabalho fora dele." : "Todas as tarefas confirmadas.") : `Nota final: ${score ?? "—"}.`;
+	pi.sendMessage({ customType: "swarm", display: true, content: [{ type: "text", text: `Swarm ${id}: ${lanes.length} agentes, ${merges} integrações, US$ ${spent.toFixed(2)}, ${Math.round((Date.now() - started) / 60_000)} min. Resultado no branch ${branch} (\`git merge ${branch}\`). ${left}${verified ? "" : "\nO último commit do branch não foi verificado."}${outside.length ? `\nTrabalho que não entrou no branch comum:\n${outside.join("\n")}` : ""}\nRegistro: .pi/swarm/${id}/log.jsonl${finished && verified ? "" : `\nContinuar: /swarm resume ${id}`}` }] });
 }
 
 export default function swarm(pi: ExtensionAPI) {

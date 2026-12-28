@@ -2,11 +2,11 @@
 // Gate for the LTS harness: the prompt, the meter, the boundary rules and the skills line.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLOSED_LINES, OPEN_LINE, fileDenial, parseGrants, quietEnv, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
+import { CLOSED_LINES, OPEN_LINE, canonical, fileDenial, parseGrants, quietEnv, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
 import { budgetRefusal, exitTracker, timeRefusal } from "../agent/extensions/agent/lib/exit-reason.mjs";
 import { addUsage, meterLine } from "../agent/extensions/agent/lib/meter-line.mjs";
 import { runChild } from "../agent/extensions/agent/lib/run-child.mjs";
@@ -94,9 +94,22 @@ try {
 	assert.equal(deny("write", "src/a.ts"), undefined);
 	assert.equal(deny("read", "/etc/hosts"), undefined);
 	assert.match(deny("write", "~/.zshrc"), /outside the writable roots/);
+	// Package managers and compilers fail without their caches.
+	for (const cache of ["go/pkg/mod/cache/lock", ".npm/x", ".cache/x", ".cargo/registry/x", "Library/Caches/go-build/x"]) assert.equal(deny("write", join(home, cache)), undefined, cache);
 	assert.match(deny("edit", join(home, "escape.txt")), /outside the writable roots/);
+	// Paths are compared where they really are: through a link, past `..`, and never by a shared prefix.
+	mkdirSync(join(temp, "repo/sub"), { recursive: true }); mkdirSync(join(temp, "repo-2")); mkdirSync(join(temp, "home/.ssh"), { recursive: true });
+	symlinkSync(join(temp, "home/.ssh"), join(temp, "repo/keys"), "junction");
+	symlinkSync(join(temp, "repo-2"), join(temp, "repo/away"), "junction");
+	const narrow = path => fileDenial({ tool: "write", path, cwd: join(temp, "repo"), home, agentDirs, writable: [canonical(join(temp, "repo"))], credentials: false });
+	assert.equal(narrow("sub/new.txt"), undefined);
+	for (const path of ["../repo-2/x", "away/x", "sub/../../x"]) assert.match(narrow(path) ?? "", /outside the writable roots/, path);
+	assert.match(fileDenial({ tool: "read", path: "keys/id_ed25519", cwd: join(temp, "repo"), home: join(temp, "home"), agentDirs, writable, credentials: false }) ?? "", /holds credentials/);
 	assert.match(deny("read", "~/.ssh/id_ed25519"), /holds credentials/);
 	assert.equal(deny("read", "~/.ssh/id_ed25519", true), undefined);
+	for (const file of [".aws/credentials", ".gnupg/key", ".config/gh/hosts.yml", ".config/gcloud/x", ".kube/config", ".netrc", ".git-credentials", "Library/Keychains/login.keychain-db"]) {
+		assert.match(deny("read", join(home, file)) ?? "", /holds credentials/, file);
+	}
 	assert.match(deny("read", "~/.agent-lts/auth.json", true), /holds credentials/);
 
 	// Seatbelt profile: credentials are closed until granted; the agent's own tokens always are.

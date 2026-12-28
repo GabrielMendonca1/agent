@@ -7,3 +7,4 @@ dist/
 .agent/handoff*
 .pi/goals/
 .pi/swarm/
+scripts/static/node_modules/

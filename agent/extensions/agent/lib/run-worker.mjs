@@ -14,6 +14,7 @@ export const durable = () => process.env.AGENT_WORKER !== "pi" && process.platfo
 	&& process.env.MM_RESOURCE_GOVERNOR !== "1" && existsSync(join(process.env.AGENT_PI_ROOT ?? "", "node_modules/@earendil-works/pi-durable"));
 
 /** `job` starts a turn; without it, the turn already in `dir` continues (or its stored result returns). */
+/** @param {{dir: string, job?: any, env?: Record<string, string | undefined>, signal?: AbortSignal, start?: number}} options */
 export async function runWorker({ dir, job, env = {}, signal, start = performance.now() }) {
 	const file = join(dir, "job.json"), saved = json(file);
 	if (job && saved?.turn !== job.turn) {

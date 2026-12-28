@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "Pinned tools for scripts/test-static.mjs. Not shipped with the Agent.",
+  "dependencies": { "@types/node": "24.10.1", "typescript": "6.0.3" }
+}

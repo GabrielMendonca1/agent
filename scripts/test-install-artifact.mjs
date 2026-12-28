@@ -51,7 +51,7 @@ try {
   json(join(pkg,'package.json'),{name:'fixture-pi',version:'1.0.0',bin:{pi:'dist/cli.js'}});
   writeFileSync(join(pkg,'dist/core/model-runtime.js'),'export class ModelRuntime {}');
   writeFileSync(join(pkg,'dist/cli.js'),`#!/usr/bin/env node\n// BASE ${id}\nif(process.argv.includes('--version'))console.log('1.0.0');else {console.log(JSON.stringify({type:'fixture',args:process.argv.slice(2),runtime:process.env.AGENT_RUNTIME_ENABLED,piRoot:process.env.AGENT_PI_ROOT,legacyHome:process.env.AGENT_JUICE_HOME}));process.exit(Number(process.env.FIXTURE_EXIT||0));}\n`,{mode:0o755});
-  symlinkSync('../lib/node_modules/fixture-pi/dist/cli.js',join(dir,'bin/pi'));
+  symlinkSync('../lib/node_modules/fixture-pi/dist/cli.js',join(dir,'bin/pi'), 'file');
   const fp=hash(Buffer.concat([readFileSync(join(source,'overlay/manifest.json')),readFileSync(join(source,patch.path))]));
   json(join(dir,'agent-release.json'),{officialRef:'v1.0.0',officialCommit:'a'.repeat(40),officialVersion:'1.0.0',overlayFingerprint:fp,patches:{base:patch.sha256},optionalLayers:[],digestAlgorithm:3,treeDigest:api.digestTree(dir)});
   return dir;
@@ -298,10 +298,10 @@ try {
   rmSync(launcher);writeFileSync(launcher,body,{mode:0o751});chmodSync(launcher,0o751);
   try {
    run(process.execPath,[updater,'--install-artifact',archive(outB),'--adopt-launcher'],false,{FIXTURE_FAIL_CONFIG:'1'});
-   assert.ok(lstatSync(launcher).isFile());assert.equal(lstatSync(launcher).mode & 0o777,0o751);
+   assert.ok(lstatSync(launcher).isFile());if (process.platform !== 'win32') assert.equal(lstatSync(launcher).mode & 0o777,0o751);
    assert.equal(readFileSync(launcher,'utf8'),body);assert.deepEqual(readFileSync(wrapper),wrapperBefore);
    assert.deepEqual(snapshot(),before);
-  } finally {rmSync(launcher,{force:true});symlinkSync(link,launcher);}
+  } finally {rmSync(launcher,{force:true});symlinkSync(link,launcher, "file");}
  });
  async function checkRemote() {
   const contents=dir=>new Map(readdirSync(dir).map(name=>[name,readFileSync(join(dir,name))]));
@@ -331,7 +331,7 @@ try {
   const optional=['sha256sum','shasum','xz'];
   for (const tool of ['bash','curl','uname','mktemp','mkdir','rm','cat','tar','gzip','git','ps',...optional]) {
    const lookup=spawnSync('/bin/sh',['-c','command -v "$1"','sh',tool],{encoding:'utf8',env:{...env,PATH:'/usr/bin:/bin:/usr/sbin:/sbin'}});
-   if (lookup.status===0) symlinkSync(lookup.stdout.trim(),join(bin,tool));
+   if (lookup.status===0) symlinkSync(lookup.stdout.trim(),join(bin,tool), "file");
    else assert.ok(optional.includes(tool),`missing system tool ${tool}: ${lookup.stderr}`);
   }
   const platform=`${process.platform}-${process.arch}`,target=PORTABLE_NODE_TARGETS[platform];
@@ -472,8 +472,8 @@ try {
     };
     const installed=id=>join(remoteStore,'releases',id.assetId);
     const modesAndContentsA=snapshotTree(installed(idA)),modesAndContentsB=snapshotTree(installed(idB));
-    assert.equal(lstatSync(installed(idA)).mode & 0o777,0o700);
-    assert.equal(lstatSync(installed(idB)).mode & 0o777,0o755);
+    if (process.platform !== "win32") assert.equal(lstatSync(installed(idA)).mode & 0o777,0o700);
+    if (process.platform !== "win32") assert.equal(lstatSync(installed(idB)).mode & 0o777,0o755);
     const noBase={...ambient,AGENT_RELEASE_TOKEN:token,AGENT_RELEASE_BASE_URL:undefined};
     await call(remoteLauncher,['update'],undefined,{...noBase,AGENT_VERSION:tagA});
     assertAnonymous(`/release/${tagA}/${basename(archive(outA))}`);

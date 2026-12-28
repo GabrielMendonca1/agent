@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import { userEnv } from '../agent/extensions/agent/lib/boundary.mjs';
 import { localWork } from '../agent/core/local-work.mjs';
 
 const USAGE = `usage: agent checks [list] [--cwd dir]
@@ -96,8 +97,11 @@ function killTree(child, signal) {
 function runOne(check, cwd, work) {
   const { timeoutMs } = check;
   const started = Date.now();
+  // A check measures the project: not the Agent that started it. Pi's location is still an input.
+  const env = userEnv(process.env);
+  if (process.env.AGENT_PI_ROOT) env.AGENT_PI_ROOT = process.env.AGENT_PI_ROOT;
   return new Promise((done) => {
-    const child = spawn(work ? 'mm' : check.cmd, work?.args ?? [], { cwd, shell: !work, detached: !windows, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(work ? 'mm' : check.cmd, work?.args ?? [], { cwd, env, shell: !work, detached: !windows, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     running.set(child, Boolean(work));
     let output = '';
     let timedOut = false;
