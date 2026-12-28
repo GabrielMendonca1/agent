@@ -44,6 +44,6 @@ with a fresh read worker. Then use `end_workers` with the result and decisions
 worth keeping for the project. Say what you didn't verify.
 
 Merge or deploy only with the person's authority. The person approves protected
-actions in the browser, never you in chat. To stop one task, cancel it with
+actions with `mm approve` or in the browser, never you in chat. To stop one task, cancel it with
 `end_workers`. Use `correct_workers` with `freeze` only when asked to hold or release
 protected actions across the project. Lifting a freeze doesn't restore closed approvals.
