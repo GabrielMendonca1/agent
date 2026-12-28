@@ -168,9 +168,13 @@ function npmFetchStats(logDir) {
 	}
 }
 
-function stageTimer(enabled) {
+function stageTimer(enabled, stageRoot, store) {
+	if (!enabled) return (_stage, action) => action();
+	// Report only drive letters from resolved roots, never paths or UNC share names.
+	const drive = (root) => /^[a-z]:(?=\\)/i.exec(root)?.[0].toUpperCase() ?? "unknown";
+	const sourceDrive = drive(stageRoot);
+	const storeDrive = drive(realpathSync.native(store));
 	return (stage, action, logDir) => {
-		if (!enabled) return action();
 		const start = performance.now();
 		let ok = false;
 		try {
@@ -180,7 +184,7 @@ function stageTimer(enabled) {
 		} finally {
 			const wallMs = Math.round(performance.now() - start);
 			const stats = logDir ? npmFetchStats(logDir) : {};
-			console.log(`[agent-dist] ${JSON.stringify({ stage, ok, wallMs, ...stats })}`);
+			console.log(`[agent-dist] ${JSON.stringify({ stage, ok, wallMs, sourceDrive, storeDrive, ...stats })}`);
 		}
 	};
 }
@@ -2802,12 +2806,11 @@ async function build(options, currentAtStart) {
 	const stageRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-update-")));
 	const sourceDir = join(stageRoot, "source");
 	const windowsDist = isWindows && options.prepare && process.env.AGENT_DIST === "1";
-	const timed = stageTimer(windowsDist);
+	const timed = stageTimer(windowsDist, stageRoot, options.store);
 	function install(stage, args, cwd) {
 		if (!windowsDist) return run("npm", args, { cwd });
 		const logDir = join(stageRoot, stage);
 		const env = { npm_config_logs_dir: logDir };
-		if (stage === "npm-ci" && process.env.AGENT_DIST_CI_CACHE) env.npm_config_cache = process.env.AGENT_DIST_CI_CACHE;
 		timed(stage, () => run("npm", [...args, "--prefer-offline"], { cwd, env }), logDir);
 	}
 	// O staging dentro do store (`releases/.staging-<pid>`) é desta tentativa e de mais ninguém: só ele

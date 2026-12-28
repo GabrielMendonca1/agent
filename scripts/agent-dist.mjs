@@ -119,12 +119,8 @@ try {
  for (const key of Object.keys(inherited)) if (/TOKEN|SECRET|API_KEY|AUTH|NODE_OPTIONS|^AGENT_|^PI_CODING_AGENT_DIR$/i.test(key)) delete inherited[key];
  const env={...inherited,HOME:home,USERPROFILE:home,PI_CODING_AGENT_DIR:join(home,'.agent'),AGENT_STORE:store,AGENT_DIST:'1',AGENT_WARM_START:'0'};
  if (process.platform === 'win32') {
-  // Windows defaults to LOCALAPPDATA, outside the isolated HOME. Only locked npm ci
-  // may populate a hosted download cache: npm also caches local (unsigned) tarballs.
-  for (const key of Object.keys(env)) if (key.toLowerCase() === 'npm_config_cache') {
-   if (env.RUNNER_ENVIRONMENT === 'github-hosted' && env[key]) env.AGENT_DIST_CI_CACHE = resolve(env[key]);
-   delete env[key];
-  }
+  // Keep downloads and local tarballs in this build, not LOCALAPPDATA or an inherited cache.
+  for (const key of Object.keys(env)) if (key.toLowerCase() === 'npm_config_cache') delete env[key];
   env.npm_config_cache = join(home, 'npm-cache');
  }
  // No inherited authentication/profile state is copied. --prepare never launches inference.
