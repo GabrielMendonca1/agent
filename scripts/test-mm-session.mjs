@@ -72,15 +72,16 @@ function host(server, { id = "s1", entries = [] } = {}) {
 		sendMessage: (message, options) => mark({ kind: "message", ...message, options, idle }),
 		sendUserMessage: (text, options) => mark({ kind: "user", content: text, options, idle }),
 	};
+	const shown = [];
 	const ctx = {
-		cwd: home, isIdle: () => idle, ui: { notify() {} },
+		cwd: home, isIdle: () => idle, ui: { notify: text => shown.push(text) },
 		abort: () => { server.log.push({ method: "PI", path: "abort" }); real(() => { idle = true; void fire("agent_end", {}); }, 60); },
 		sessionManager: { getSessionId: () => id, getSessionName: () => undefined, getEntries: () => entries, getBranch: () => entries },
 	};
 	const fire = async (name, event = {}) => { for (const run of handlers[name] ?? []) await run(event, ctx); };
 	extension(pi);
 	return {
-		sent, servers, entries, fire, emit: (name, value) => events[name]?.(value),
+		sent, shown, servers, entries, fire, emit: (name, value) => events[name]?.(value),
 		start: () => fire("session_start"), stop: () => fire("session_shutdown"),
 		run: async () => { idle = false; await fire("agent_start"); },
 		end: async (text, extra = {}) => { if (text !== undefined) entries.push({ message: { role: "assistant", content: [{ type: "text", text }], ...extra } }); idle = true; await fire("agent_end"); await fire("agent_settled", { aborted: false }); },
@@ -116,6 +117,16 @@ try {
 		assert.equal(s.log.length, before, "called mm after shutdown");
 		assert.equal(s.log.at(-1).method, "DELETE");
 		await s.close();
+	}
+	{ // What mm holds back it says in a notice: the person sees it, the model does not, and the page still counts as read.
+		const s = await mm(); s.announce();
+		const h = host(s);
+		s.pages.push({ notices: ["1 message from Ana is waiting for your approval", null, { text: "x" }], items: [], token: "T1" }, { items: [item("a")], token: "T2" });
+		await h.start();
+		await until(() => s.at("POST", "/deliveries/ack").length === 2, "both pages acknowledged");
+		assert.deepEqual(h.shown, ["1 message from Ana is waiting for your approval"]);
+		assert.deepEqual(texts(h), ["[megamind] a"]);
+		await h.stop(); await s.close();
 	}
 	{ // An unreadable page is never acknowledged.
 		let broken = 1;
@@ -251,6 +262,10 @@ try {
 				assert.doesNotMatch(out, /synthetic/, text);
 				assert.match(out, /^before [^]*\nafter$/, text);
 				if (text.startsWith("https://x.test/cb") && !plain.includes("://")) assert.match(out, /^before https:\/\/x\.test\/cb\?page=2&h=/, text);
+				// A "%" that encodes nothing does not hide the credential beside it, nor change.
+				const stray = redact("100% done %ZZ " + text + "\n5% of %E0%A4%A and %");
+				assert.doesNotMatch(stray, /synthetic/, "stray % and " + text);
+				assert.match(stray, /^100% done %ZZ [^]*\n5% of %E0%A4%A and %$/, "stray % and " + text);
 			}
 		}
 		for (const [what, text] of [["whole", pem], ["BEGIN missing", lines.slice(4).join("\n")], ["END missing", lines.slice(0, 9).join("\n")]])
@@ -260,7 +275,7 @@ try {
 				assert.match(out, /^before .*after$/, what);
 			}
 		for (const text of ["https://x.test/search?q=red%20shoes%26size%3D40&page=2", "https://x.test/login?redirect_uri=https%3A%2F%2Fapp.test%3A8080%2Fcb%3Fpage%3D2", "/files/Relat%C3%B3rio%20final%20%282026%29.pdf", "?q=basic%20authentication+is+enough", "?q=the%20bearer%20of%20bad%20news",
-			"?q=the%20token%3A%20a%20short%20story", "?sort_key%3Dcreated_at", "100% of 50%de", "a cookie%3A yes"]) assert.equal(redact(text), text);
+			"?q=the%20token%3A%20a%20short%20story", "?sort_key%3Dcreated_at", "100% of 50%de", "100% done %ZZ red%20shoes 5% %", "a cookie%3A yes"]) assert.equal(redact(text), text);
 		for (const text of ["password=q7w9z", "senha: q7w9z", 'pwd == "q7w9z"']) assert.doesNotMatch(redact(text), /q7w9z/, text);
 		for (const text of [certificate, 'if password == "" { return }', "password: true", "the password: ask Ana", Array.from({ length: 3 }, (_, i) => String(i).repeat(24) + "ab".repeat(20)).join("\n"), "the file has BEGIN PRIVATE KEY in its first line", "Notes\n\nWord\nOther\nabc123", "primary_key: customer_id", "PRIMARY_KEY=customer_id", "CACHE_KEY=users:list",
 			"foreign_key: organization_settings", "sort_key = created_at", '{"max_tokens": 4096, "token": null, "password": false}', '{"key": "id"}', '{"type":"token","name":"x"}', "monkey: banana split", "keyboard = qwerty-layout"])
@@ -324,7 +339,7 @@ try {
 		h.rename("s2");
 		await h.start();
 		await until(() => s.at("POST", "/v1/sessions").length === 2, "second");
-		assert.equal(s.at("DELETE", "/s1").length, 1);
+		await until(() => s.at("DELETE", "/s1").length === 1, "the old one closed"); // it may arrive after the new one
 		assert.equal(s.at("POST", "/v1/sessions")[1].body.session_id, "s2");
 		assert.equal(h.servers.at(-1).url, `${s.url}/mcp?session=s2`);
 		delete process.env.MEGAMIND_OPEN_COMMAND_ID;

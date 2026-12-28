@@ -36,7 +36,7 @@ for (let i=0;i<args.length;i++) {
 requireNode();
 if (keygen) {
  if (buildOption) throw new Error('--keygen cannot be combined with build or merge options');
- const dir = !pubPath || !privPath ? mkdtempSync(join(tmpdir(), 'agent-release-keys-')) : undefined;
+ const dir = !pubPath || !privPath ? realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-release-keys-'))) : undefined;
  pubPath ??= join(dir, 'release-public.pem');
  privPath ??= join(dir, 'release-private.pem');
  const { publicKey, privateKey } = generateKeyPairSync('ed25519', {

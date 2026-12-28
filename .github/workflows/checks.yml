@@ -1,0 +1,59 @@
+name: Checks
+
+# The project's own gate (.pi/checks.json) on every pull request, over the Pi this commit builds.
+# It runs code from the pull request: GitHub-hosted runners only, no secrets, read-only token.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    # macOS too: its sandbox, links and file names have broken where Linux was fine, and some checks run only there.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The terminal checks drive tmux; cleanup proves with lsof that no process uses what it deletes.
+      - name: Tools the checks use
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -yq tmux lsof procps
+          else brew install --quiet tmux; fi
+      # Fast answer first: lint, types and contracts between files need no build, but types need Pi's own.
+      - name: Contracts
+        run: node scripts/test-contracts.mjs
+      # Applies every overlay patch and runs the tests each patch carries. An Agent session sets
+      # PI_CACHE_RETENTION, which breaks those tests if the build passes it on: a build may not depend on its caller.
+      - name: Build Pi with the overlay
+        env:
+          PI_CACHE_RETENTION: long
+        run: node scripts/agent-dist.mjs --out "$RUNNER_TEMP/dist"
+      - name: Install it
+        env:
+          AGENT_WARM_START: "0"
+          AGENT_RELEASE_DIR: ${{ runner.temp }}/dist
+        run: bash "$RUNNER_TEMP/dist/install.sh" --adopt-launcher
+      - name: Gate
+        run: |
+          profile() { find "$HOME/.agent" "$HOME/.pi" "$HOME/.claude" "$HOME/.codex" -type f -not -path '*/cache/*' -exec shasum -a 256 {} + 2>/dev/null | sort || true; }
+          before=$(profile)
+          node scripts/agent-checks.mjs run
+          # Checks use their own profile. One that writes to the caller's would change a developer's settings.
+          diff <(echo "$before") <(profile) || { echo 'A check changed the profile of the user who ran it.' >&2; exit 1; }

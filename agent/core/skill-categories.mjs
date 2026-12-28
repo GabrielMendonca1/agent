@@ -18,7 +18,7 @@ function skillNamesIn(dir) {
 /** Categorias com escopo de empresa (`arca`, `omni`): só as das empresas do usuário. */
 export function loadCompanySkillCategories(companies = userCompanies(), root = COMPANY_SKILLS_DIR) {
   if (!existsSync(root)) return [];
-  const wanted = new Set(companies);
+  const wanted = new Set(/** @type {string[]} */ (companies));
   return loadSkillCategories(root).filter(c => wanted.has(c.name));
 }
 

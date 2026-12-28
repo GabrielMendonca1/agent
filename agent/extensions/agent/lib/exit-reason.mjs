@@ -33,7 +33,7 @@ export function exitTracker() {
 			if (message?.role === "assistant") last = message;
 			if (message?.role === "toolResult" && !limit) {
 				const text = textOf(message);
-				limit = LIMITS.find(([, pattern]) => pattern.test(text))?.[0];
+				limit = LIMITS.find(([, pattern]) => new RegExp(pattern).test(text))?.[0];
 			}
 		},
 		/** @returns {"done"|"budget"|"time-limit"|"length"|"error"|"aborted"|"incomplete"} */

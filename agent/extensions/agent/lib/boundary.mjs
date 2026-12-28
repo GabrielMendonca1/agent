@@ -113,7 +113,7 @@ export function fileDenial({ tool, path, cwd, home, agentDirs, writable, credent
 
 /** @returns {{credentials: boolean, write: string[]}} */
 export function parseGrants(text) {
-	const grants = { credentials: false, write: [] };
+	const grants = { credentials: false, write: /** @type {string[]} */ ([]) };
 	for (const item of (text ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
 		if (item === "credentials") grants.credentials = true;
 		else if (item.startsWith("write:")) grants.write.push(item.slice(6));

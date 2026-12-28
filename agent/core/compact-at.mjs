@@ -17,7 +17,7 @@ export function parseTokens(raw) {
 export function compactAt(env = process.env, argv = process.argv) {
   if (env.AGENT_COMPACT_AT !== undefined && String(env.AGENT_COMPACT_AT).trim() !== '') {
     const tokens = parseTokens(env.AGENT_COMPACT_AT);
-    return tokens > 0 ? tokens : undefined;
+    return tokens && tokens > 0 ? tokens : undefined;
   }
   if (env.AGENT_CHILD) return undefined;
   const args = argv.slice(2);

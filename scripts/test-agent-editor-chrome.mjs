@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-/** Contrato do editor nativo: desenho, Esc duplo e seletor de skills. */
+/** Contrato do editor nativo: desenho, Esc duplo, seletor de skills e imagens coladas. */
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -96,3 +96,29 @@ skillEditor.handleInput('\r');
 assert.equal(skillEditor.getText(), '/skill:fixture ', 'Enter insere sem enviar');
 assert.equal(skillEditor.skillPickerState(), undefined);
 console.log('ok paste e seletor preservados sobre editor nativo');
+
+// Every pasted image arrives with the message or is said to be unavailable: never a bare [Image #N].
+const pasteImage = await jiti.import(join(repo, 'agent/extensions/agent/tui/paste-image.ts'), { default: true });
+const folder = mkdtempSync(join(tmpdir(), 'agent paste-')), handlers = {}, terminal = [];
+try {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const file = name => { writeFileSync(join(folder, name), png); return join(folder, name); };
+  pasteImage({ on: (name, run) => { handlers[name] = run; } });
+  await handlers.session_start({}, { mode: 'tui', ui: { setWidget() {}, onTerminalInput: run => { terminal.push(run); return () => {}; } } });
+  const paste = text => terminal.map(run => run(`\x1b[200~${text}\x1b[201~`)).find(Boolean)?.data.slice(6, -6) ?? text;
+  const send = (text, source = 'interactive', images) => handlers.input({ text, source, images });
+  const [one, two, gone] = [file('a one.png'), file('b.png'), file('c.png')];
+  const typed = `see ${paste(`"${one}"`)} and ${paste(two)} and ${paste(gone)}`;
+  assert.equal(typed, 'see [Image #1] and [Image #2] and [Image #3]');
+  rmSync(gone);
+  const earlier = { type: 'image', data: 'x', mimeType: 'image/png' };
+  const out = await send(typed, 'interactive', [earlier]);
+  assert.equal(out.text, 'see [image: a one.png] and [image: b.png] and [image unavailable: c.png]');
+  const attached = { type: 'image', data: png.toString('base64'), mimeType: 'image/png' };
+  assert.deepEqual(out.images, [earlier, attached, attached]);
+  // A path typed by hand is attached; one that does not exist, or text that is not from the user, stays as it is.
+  assert.deepEqual((await send(`look at ${two}`)).images, [attached]);
+  assert.deepEqual(await send(`look at ${gone}`), { action: 'continue' });
+  assert.deepEqual(await send(`look at ${two}`, 'extension'), { action: 'continue' });
+} finally { rmSync(folder, { recursive: true, force: true }); }
+console.log('ok imagens coladas chegam com a mensagem');

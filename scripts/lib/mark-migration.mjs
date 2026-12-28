@@ -203,7 +203,7 @@ export function migrateFromMark({ platform = process.platform, createSymlink = s
     let saved = base, n = 0;
     while (info(saved)) saved = `${base}-${++n}`;
     if (!dryRun) {
-      if (st.isSymbolicLink()) createSymlink(readlinkSync(path), saved);
+      if (st.isSymbolicLink()) createSymlink(readlinkSync(path), saved, platform === 'win32' ? 'file' : undefined);
       else copyFileSync(path, saved, constants.COPYFILE_EXCL);
     }
     return saved;

@@ -2,8 +2,8 @@
 // `agent checks`: run/gate on a temp git repo with a passing check, an inherited failure, a new
 // failure, a linked untracked dir and a timeout. Asserts output, exit codes and worktree cleanup.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,7 @@ try {
       { name: 'passing', cmd: 'node -e "process.exit(0)"', tags: ['gate'] },
       { name: 'inherited-failure', cmd: 'node inherited.js', tags: ['gate'] },
       { name: 'new-failure', cmd: 'node new.js', tags: ['gate'] },
+      { name: 'environment', cmd: 'node env.js' },
       { name: 'sleepy', cmd: 'node -e "setTimeout(() => {}, 20000)"', timeoutMs: 300 },
     ],
   }));
@@ -36,6 +37,7 @@ try {
   // At the base, new.js passes only if the untracked deps/ dir was linked into the worktree.
   write('new.js', 'process.exit(require("fs").existsSync(__dirname + "/deps/flag") ? 0 : 1);\n');
   write('deps/flag', 'x');
+  write('env.js', 'const e = process.env; process.exit(!e.AGENT_RUNTIME_ENABLED && !e.AGENT_ARTIFACT && e.NODE_OPTIONS === "--no-warnings" && e.AGENT_PI_ROOT === "/pi" ? 0 : 1);\n');
   git('add', '-A'); git('commit', '-q', '-m', 'base');
   git('checkout', '-q', '-b', 'feature');
   write('new.js', 'console.log("new broke here"); process.exit(1);\n');
@@ -51,6 +53,11 @@ try {
   assert.match(run.out, /^✗ new-failure /m);
   assert.match(run.out, /new broke here/);
   assert.match(run.out, /inherited broke/);
+
+  // A gate started inside the Agent must not hand its preload and markers to the project's checks.
+  const inside = sh(process.execPath, [script, 'run', '--only', 'environment', '--cwd', project], project, {
+    AGENT_RUNTIME_ENABLED: '1', AGENT_ARTIFACT: 'x', AGENT_PI_ROOT: '/pi', NODE_OPTIONS: '--no-warnings' });
+  assert.equal(inside.status, 0, inside.stdout + inside.stderr);
 
   const timeout = checks('run', '--only', 'sleepy', '--cwd', project);
   assert.equal(timeout.code, 1, timeout.out);
@@ -80,6 +87,40 @@ try {
   assert.match(added.out, /new: 1 {2}inherited: 0/);
   assert.match(added.out, /added broke/);
   git('restore', '.pi/checks.json');
+
+  // Two gates on one repository, each with its own base; one that is stopped takes its base and its check with it.
+  // The check fails at once on the branch. At the base it says it is there, then waits: for the other gate, or to be stopped.
+  const own = join(root, 'tmp'), here = join(root, 'here');
+  mkdirSync(own);
+  write('meet.js', `const fs = require("fs"), { HERE, MEET } = process.env;
+if (require("path").basename(__dirname) !== "base") process.exit(1);
+fs.writeFileSync(HERE + "/" + process.pid, "");
+const end = Date.now() + 30000;
+setInterval(() => { if (fs.readdirSync(HERE).length >= Number(MEET) || Date.now() > end) process.exit(1); }, 20);\n`);
+  write('.pi/checks.json', JSON.stringify({ checks: [{ name: 'meet', cmd: 'node meet.js' }] }));
+  git('add', '-A'); git('commit', '-q', '-m', 'meet');
+  const start = meet => {
+    const child = spawn(process.execPath, [script, 'gate', '--base', 'HEAD', '--cwd', project], { cwd: project, env: { ...env, TMPDIR: own, TEMP: own, TMP: own, HERE: here, MEET: String(meet) } });
+    const gate = { child, out: '', end: new Promise(done => child.on('close', done)) };
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { gate.out += chunk; });
+    return gate;
+  };
+  mkdirSync(here);
+  const both = [start(2), start(2)];
+  for (const one of both) assert.equal(await one.end, 0, one.out);
+  assert.equal(readdirSync(here).length, 2);
+  if (process.platform !== 'win32') {
+    rmSync(here, { recursive: true }); mkdirSync(here);
+    const until = async (test, what) => { for (const end = Date.now() + 20_000; !test(); await new Promise(r => setTimeout(r, 20))) assert.ok(Date.now() < end, what); };
+    const stopped = start(2);
+    await until(() => readdirSync(here).length, 'the check did not start at the base');
+    const pid = Number(readdirSync(here)[0]);
+    stopped.child.kill('SIGTERM');
+    assert.equal(await stopped.end, 143, stopped.out);
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'the check outlived its gate');
+  }
+  assert.deepEqual(readdirSync(own), [], 'a gate left its base behind');
+  git('reset', '-q', '--hard', 'HEAD~1');
 
   assert.equal(git('worktree', 'list').split('\n').length, 1, 'temp worktree left behind');
   assert.equal(sh('test', ['-f', join(project, 'deps/flag')]).status, 0, 'linked dir was damaged');

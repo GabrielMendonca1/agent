@@ -44,7 +44,7 @@ export function serve(dir, port = 4400) {
     let clean;
     try { clean = path.normalize(decodeURIComponent(p.split('?')[0])).replace(/^([/\\])+/, ''); } catch { return null; }
     const base = path.join(root, clean);
-    if (!base.startsWith(root)) return null;
+    if (base !== root && !base.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return null;
     for (const c of [base, path.join(base, 'index.html'), base + '.html']) {
       try { if (fs.statSync(c).isFile()) return c; } catch {}
     }

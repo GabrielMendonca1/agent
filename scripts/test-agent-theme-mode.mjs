@@ -228,6 +228,7 @@ async function run({ label, colorfgbg, expectTheme, bg, swapTo }) {
     const exports = Object.entries({
       ...env, AGENT_LEARN: '0', AGENT_DISPATCHER: '0', AGENT_CACHE_KEEPER: '0',
       AGENT_THEME_PROBE: probeLog, AGENT_THEME_CTL: ctlFile, COLORFGBG: colorfgbg,
+      PI_TRUE_COLOR: '1', // tmux names its terminal by version, and Pi draws 256 colors in some
       GARIME_CLAUDE_APPEARANCE: '', GARIME_CLAUDE_ACCENT: '',
     }).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ');
     const work = join(parent, 'work'); mkdirSync(work);

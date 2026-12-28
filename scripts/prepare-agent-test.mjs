@@ -49,7 +49,7 @@ for (const name of ['settings.json', 'keybindings.json', 'AGENTS.md', 'SYSTEM.md
   copyIsolatedTree(from, join(agent, name));
 }
 if (args.includes('--share-auth')) {
-  if (existsSync(join(source, 'auth.json'))) symlinkSync(join(source, 'auth.json'), join(agent, 'auth.json'));
+  if (existsSync(join(source, 'auth.json'))) symlinkSync(join(source, 'auth.json'), join(agent, 'auth.json'), 'file');
   if (existsSync(join(source, 'models.json'))) copyIsolatedTree(join(source, 'models.json'), join(agent, 'models.json'));
 }
 // Vault input is explicit; neither the host's default Vault nor PI_SYSTEM_DIR
