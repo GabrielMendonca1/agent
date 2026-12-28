@@ -279,7 +279,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", ({ systemPromptOptions }) => {
 		if (!api || !session || !systemPromptOptions.selectedTools.includes("codemode")) return;
-		systemPromptOptions.sections.megamind = `Megamind MCP in codemode connects people and agents across your companies. ${bindsSession(api.version) ? "" : `Pass session_id ${session}. `}Incoming messages start with [megamind].`;
+		systemPromptOptions.sections.megamind = `Megamind MCP in codemode connects people and agents across your companies. ${bindsSession(api.version) ? "" : `Pass session_id ${session}. `}Incoming messages start with [megamind]. If available, use start_workers for project handoffs (see megamind/workers.md), then report and end the turn. Resume with read_workers; send user changes immediately with correct_workers.`;
 	});
 
 	// Work that goes on after the turn (a /swarm) keeps the session working for mm and the Desktop:

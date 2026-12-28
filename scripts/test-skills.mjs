@@ -54,7 +54,7 @@ try {
 			assert.ok(head.includes(`name: ${name}\n`));
 			assert.equal(/^disable-model-invocation: true$/m.test(head), name !== "megamind");
 		}
-		for (const path of ["megamind/goal.md", "megamind/audit.md", "humanizer/patterns.md", "humanizer/LICENSE", "teach/LICENSE"]) assert.ok(files.includes(`skills/${path}`));
+		for (const path of ["megamind/workers.md", "megamind/goal.md", "megamind/audit.md", "humanizer/patterns.md", "humanizer/LICENSE", "teach/LICENSE"]) assert.ok(files.includes(`skills/${path}`));
 	});
 
 	test("a categoria system é automática; design ficam sob demanda", () => {
