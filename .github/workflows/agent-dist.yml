@@ -33,25 +33,12 @@ permissions:
 # no step may write outside the workspace, RUNNER_TEMP or a directory it removes.
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - hosted: macos-latest
-            runner: AGENT_RUNNER_MAC
-            platform: darwin-arm64
-          - hosted: ubuntu-24.04
-            runner: AGENT_RUNNER_LINUX_X64
-            platform: linux-x64
-          - hosted: ubuntu-24.04-arm
-            runner: AGENT_RUNNER_LINUX_ARM64
-            platform: linux-arm64
-          - hosted: windows-2022
-            runner: AGENT_RUNNER_WINDOWS
-            platform: win32-x64
-    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars[matrix.runner] || format('"{0}"', matrix.hosted)) }}
-    steps:
+  # Separate job IDs let each smoke depend on just its native artifact.
+  build-linux:
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
+    env:
+      AGENT_DIST_PLATFORM: linux-x64
+    steps: &build-steps
       # The job's own global git config: the runner owner's ~/.gitconfig is never written.
       # On a kept machine the build stages under RUNNER_TEMP, which the runner empties itself.
       - shell: bash
@@ -62,25 +49,87 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
+        id: node
         with:
           node-version: 24
           package-manager-cache: false
       - run: git config --global core.longpaths true
       - name: Short Windows build root
+        id: windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force C:\adtmp | Out-Null
           'AGENT_DIST_TMP=C:\adtmp' >> $env:GITHUB_ENV
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            "NPM_CONFIG_CACHE=$env:RUNNER_TEMP\dist-npm" >> $env:GITHUB_ENV
+            $manifest = Get-Content -Raw overlay/manifest.json | ConvertFrom-Json
+            if ($manifest.overlayRef -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and $manifest.overlayBase) {
+              "upstream=$($manifest.overlayRef)" >> $env:GITHUB_OUTPUT
+            }
+          }
+      # The manifest pins both overlayRef (upstream version) and overlayBase (commit).
+      - name: Restore Windows npm downloads
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && steps.windows.outputs.upstream
+        id: downloads
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/dist-npm/_cacache/content-v2/sha512
+          key: dist-npm-v1-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ steps.windows.outputs.upstream }}-${{ hashFiles('overlay/manifest.json', 'overlay/**/*.patch') }}
       - run: node scripts/agent-dist.mjs --out dist
+      # npm also caches locally packed, unsigned tarballs. On a miss, use npm's
+      # bundled cacache to retain only registry downloads, never the index or
+      # packuments. npm can read these blobs only by their expected integrity.
+      - name: Filter Windows npm downloads
+        if: steps.downloads.outputs.cache-primary-key && steps.downloads.outputs.cache-hit != 'true'
+        id: filter
+        continue-on-error: true
+        shell: bash
+        run: |
+          node <<'JS'
+          const path = require('node:path');
+          const npm = path.join(path.dirname(process.execPath), 'node_modules/npm');
+          const cacache = require(require.resolve('cacache', { paths: [npm] }));
+          const cache = path.join(process.env.RUNNER_TEMP, 'dist-npm', '_cacache');
+          cacache.verify(cache, {
+            filter: ({ key }) => key.startsWith('make-fetch-happen:request-cache:https://registry.npmjs.org/') && key.endsWith('.tgz'),
+          }).then(({ totalEntries }) => {
+            if (!totalEntries) throw new Error('No npm tarballs to cache');
+            console.log(`Verified ${totalEntries} registry downloads`);
+          });
+          JS
+      - name: Save Windows npm downloads
+        if: steps.filter.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/dist-npm/_cacache/content-v2/sha512
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         with:
-          name: agent-${{ matrix.platform }}
+          name: agent-${{ env.AGENT_DIST_PLATFORM }}
           path: dist/
           if-no-files-found: error
 
+  build-windows:
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_WINDOWS || '"windows-2022"') }}
+    env:
+      AGENT_DIST_PLATFORM: win32-x64
+    steps: *build-steps
+
+  build-linux-arm64:
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_ARM64 || '"ubuntu-24.04-arm"') }}
+    env:
+      AGENT_DIST_PLATFORM: linux-arm64
+    steps: *build-steps
+
+  build-macos:
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_MAC || '"macos-latest"') }}
+    env:
+      AGENT_DIST_PLATFORM: darwin-arm64
+    steps: *build-steps
+
   smoke-linux:
-    needs: build
+    needs: build-linux
     runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/setup-node@v7
@@ -117,7 +166,7 @@ jobs:
           if [ -e "$PI_CODING_AGENT_DIR/auth.json" ]; then echo 'Unexpected credentials' >&2; exit 1; fi
 
   smoke-windows:
-    needs: build
+    needs: build-windows
     runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_WINDOWS || '"windows-2022"') }}
     steps:
       - uses: actions/setup-node@v7
@@ -165,7 +214,7 @@ jobs:
 
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [build, smoke-linux, smoke-windows]
+    needs: [build-linux, build-windows, build-linux-arm64, build-macos, smoke-linux, smoke-windows]
     runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     permissions:
       contents: write

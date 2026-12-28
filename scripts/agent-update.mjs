@@ -147,6 +147,44 @@ function run(command, args, options = {}) {
 	return options.capture ? result.stdout.trim() : "";
 }
 
+// npm downloads and extraction overlap. Count completed registry GETs, not
+// pacote's optimistic cache-hit messages. Never echo URLs or raw debug logs.
+function npmFetchStats(logDir) {
+	let gets = 0, getMs = 0, longestGetMs = 0;
+	try {
+		const logs = readdirSync(logDir).filter((file) => /-debug-\d+\.log$/.test(file));
+		if (!logs.length) return { httpStats: "unavailable" };
+		for (const file of logs) {
+			const log = readFileSync(join(logDir, file), "utf8");
+			for (const [, elapsed] of log.matchAll(/^\d+ http fetch GET \d+ .*? (\d+)ms\b/gm)) {
+				gets++;
+				getMs += Number(elapsed);
+				longestGetMs = Math.max(longestGetMs, Number(elapsed));
+			}
+		}
+		return { gets, getMs, longestGetMs };
+	} catch {
+		return { httpStats: "unavailable" };
+	}
+}
+
+function stageTimer(enabled) {
+	return (stage, action, logDir) => {
+		if (!enabled) return action();
+		const start = performance.now();
+		let ok = false;
+		try {
+			const result = action();
+			ok = true;
+			return result;
+		} finally {
+			const wallMs = Math.round(performance.now() - start);
+			const stats = logDir ? npmFetchStats(logDir) : {};
+			console.log(`[agent-dist] ${JSON.stringify({ stage, ok, wallMs, ...stats })}`);
+		}
+	};
+}
+
 /**
  * Onde mora o binário instalado de uma release.
  *
@@ -2763,6 +2801,15 @@ async function build(options, currentAtStart) {
 	// native: expande nomes 8.3 do Windows (RUNNER~1); senão o tsc vê o mesmo módulo por dois caminhos.
 	const stageRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-update-")));
 	const sourceDir = join(stageRoot, "source");
+	const windowsDist = isWindows && options.prepare && process.env.AGENT_DIST === "1";
+	const timed = stageTimer(windowsDist);
+	function install(stage, args, cwd) {
+		if (!windowsDist) return run("npm", args, { cwd });
+		const logDir = join(stageRoot, stage);
+		const env = { npm_config_logs_dir: logDir };
+		if (stage === "npm-ci" && process.env.AGENT_DIST_CI_CACHE) env.npm_config_cache = process.env.AGENT_DIST_CI_CACHE;
+		timed(stage, () => run("npm", [...args, "--prefer-offline"], { cwd, env }), logDir);
+	}
 	// O staging dentro do store (`releases/.staging-<pid>`) é desta tentativa e de mais ninguém: só ele
 	// é removido no catch, e só pelo caminho que esta execução criou. Varrer `.staging-*` por prefixo
 	// apagaria o staging vivo de outro updater (outro store compartilhado, outro pid).
@@ -2807,7 +2854,7 @@ async function build(options, currentAtStart) {
 
 		for (const patch of patches) applyOverlayPatch(sourceDir, patch);
 		const { pkg, layout } = verifyOfficialIdentity(sourceDir);
-		run("npm", ["ci", "--ignore-scripts"], { cwd: sourceDir });
+		install("npm-ci", ["ci", "--ignore-scripts"], sourceDir);
 		const vendoredData = options.hydrate ? undefined : vendoredModelData(pkg.version);
 		if (vendoredData) {
 			installVendoredModelData(sourceDir, vendoredData);
@@ -2815,11 +2862,11 @@ async function build(options, currentAtStart) {
 		} else {
 			run("npm", ["-w", "packages/ai", "run", "hydrate-model-data"], { cwd: sourceDir });
 		}
-		run("npm", ["run", "check"], { cwd: sourceDir });
+		timed("check", () => run("npm", ["run", "check"], { cwd: sourceDir }));
 		// The default build regenerates the catalog from the network, which would overwrite the
 		// snapshot (and the provider shards pinned by this tag) mid-build; build:offline is upstream's
 		// path for a dataset that is already present and validated.
-		run("npm", ["run", vendoredData ? "build:offline" : "build"], { cwd: sourceDir });
+		timed("build", () => run("npm", ["run", vendoredData ? "build:offline" : "build"], { cwd: sourceDir }));
 
 		const overlayTests = [];
 		for (const patch of patches) {
@@ -2842,13 +2889,13 @@ async function build(options, currentAtStart) {
 		const inherited = Object.keys(process.env).filter((key) => /^(PI_|MARK_)/.test(key) || key === "NODE_OPTIONS");
 		// --retry: some upstream tests race the disk (a file read right after it appears) and fail on a
 		// busy host; a test that fails three times in a row still fails the build.
-		run("node", [join(sourceDir, "node_modules", "vitest", "dist", "cli.js"), "--run", "--retry=2", ...skipArgs, ...overlayTests], {
+		timed("overlay-tests", () => run("node", [join(sourceDir, "node_modules", "vitest", "dist", "cli.js"), "--run", "--retry=2", ...skipArgs, ...overlayTests], {
 			cwd: sourceDir,
 			env: Object.fromEntries(inherited.map((key) => [key, undefined])),
-		});
+		}));
 
 		const internalVersions = pinInternalPackages(sourceDir, manifest.officialPackage, ["@earendil-works/pi-durable"]);
-		const tarball = packWorkspace(sourceDir, "packages/coding-agent", join(stageRoot, "artifacts"));
+		const tarball = timed("pack", () => packWorkspace(sourceDir, "packages/coding-agent", join(stageRoot, "artifacts")));
 		const packedFiles = run(tarCommand(), ["-tzf", tarball], { capture: true }).split(/\r?\n/).map((entry) => entry.trim().replaceAll("\\", "/")).filter(Boolean);
 		const packedEntrypoint = `package/${pkg.bin.pi}`;
 		if (!packedFiles.includes(packedEntrypoint)) {
@@ -2885,15 +2932,15 @@ async function build(options, currentAtStart) {
 			fail("Unsafe releases directory");
 		}
 		rmSync(installDir, { recursive: true, force: true });
-		run("npm", ["install", "--global", "--prefix", installDir, "--ignore-scripts", tarball]);
+		install("npm-global", ["install", "--global", "--prefix", installDir, "--ignore-scripts", tarball]);
 		const installedPi = releaseBinary(installDir);
 		if (!existsSync(installedPi)) {
 			fail(`Installed pi entrypoint is missing; looked for ${releaseBinaryCandidates(installDir).join(", ")}`);
 		}
-		applyReleaseOverlays(sourceDir, installDir, stageRoot);
-		verifyInstalledInternalPackages(installDir, manifest.officialPackage, internalVersions, run);
+		timed("release-overlays", () => applyReleaseOverlays(sourceDir, installDir, stageRoot));
+		timed("verify-packages", () => verifyInstalledInternalPackages(installDir, manifest.officialPackage, internalVersions, run));
 		run(installedPi, ["--version"]);
-		metadata.treeDigest = digestTree(installDir);
+		metadata.treeDigest = timed("digest", () => digestTree(installDir));
 		metadata.digestAlgorithm = digestAlgorithm;
 		writeFileSync(join(installDir, releaseMetadataFile), `${JSON.stringify(metadata, null, 2)}\n`);
 
@@ -2928,10 +2975,10 @@ async function build(options, currentAtStart) {
 			renameSync(installDir, releaseDir);
 		}
 		if (options.prepare) {
-			writePrepared(options.store, releaseDir, metadata, currentAtStart, {
+			timed("verify-receipt", () => writePrepared(options.store, releaseDir, metadata, currentAtStart, {
 				repository: officialRemote, requestedRef: options.ref, refFromManifest,
 				entrypoint: pkg.bin.pi, layout: layout.name,
-			});
+			}));
 			console.log(`${productDisplayName}: prepared ${basename(releaseDir)} at ${releaseDir}; current unchanged. External package E2E not executed.`);
 			rmSync(stageRoot, { recursive: true, force: true });
 			return;
