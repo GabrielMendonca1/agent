@@ -17,7 +17,7 @@ export default function (pi: ExtensionAPI) {
 	// Pi expands only a `/skill:name` that opens the message. Expand every known skill mentioned
 	// anywhere ("fix it, then run /skill:impeccable"), in the same block format Pi uses.
 	pi.on("input", event => {
-		if (event.text.startsWith("/") && !event.text.startsWith("/skill:")) return { action: "continue" };
+		if (!event.text.includes("/skill:") || (event.text.startsWith("/") && !event.text.startsWith("/skill:"))) return { action: "continue" };
 		const skills = new Map(pi.getCommands().filter(c => c.source === "skill").map(c => [c.name.slice(6), c.sourceInfo.path]));
 		const found: string[] = [];
 		const rest = event.text.replace(/(^|\s)\/skill:([\w-]+)(?=\s|$|[,.;:!?)])/g, (all, space, name, offset) => {

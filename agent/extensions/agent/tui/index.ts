@@ -7,7 +7,6 @@ import loader from "./loader";
 import logo from "./logo";
 import pasteImage from "./paste-image";
 import recap from "./recap";
-import spinner from "./spinner";
 import swarm from "./swarm";
 import thinking from "./thinking";
 import toolDisplay from "./tool-display";
@@ -44,14 +43,10 @@ export {
 	visibleEntries,
 	withQuery,
 } from "./skill-picker";
-export { modeStatus, subagentMascots } from "./status-line";
 export { headerLines } from "./logo";
 export { alvoDe, fmtDuracao, fmtTokens, montarLinha, textoDireita } from "./loader";
 
 export default function agentTui(pi: ExtensionAPI) {
-	pi.on("session_start", (_event, ctx) => {
-		if (ctx.mode === "tui") ctx.ui.setFooter(undefined);
-	});
 	click(pi);
 	claudeCards(pi);
 	editor(pi);
@@ -59,7 +54,6 @@ export default function agentTui(pi: ExtensionAPI) {
 	logo(pi);
 	pasteImage(pi);
 	recap(pi);
-	spinner(pi);
 	swarm(pi);
 	thinking(pi);
 	toolDisplay(pi);

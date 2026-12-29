@@ -77,10 +77,10 @@ try {
 
 	test("as libs usadas nas duas árvores estão na cópia", () => {
 		const files = new Set(agentSetupFiles(repo));
-		// As duas árvores viajam juntas; o normalizador de brain-live também atende à TUI.
+		// Both extension trees and the TUI paste handler must ship together.
 		for (const kept of [
 			`${BRAIN_LIVE_TREE}/lib/compaction-epoch.ts`,
-			`${BRAIN_LIVE_TREE}/lib/image-normalize.ts`,
+			`${AGENT_TREE}/tui/paste-image.ts`,
 			`${AGENT_TREE}/lib/json-file.ts`,
 			`${AGENT_TREE}/lib/secret-scan.ts`,
 		]) {
@@ -91,7 +91,7 @@ try {
 	test("as extensões descobertas são exatamente as da LTS; lib/ não conta", () => {
 		const tree = join(repo, AGENT_DIR, EXTENSIONS_SUBDIR);
 		assert.deepEqual(extensionsIn(join(tree, BRAIN_LIVE_TREE)).map((e) => e.name), ["cache-keeper"]);
-		assert.deepEqual(extensionsIn(join(tree, AGENT_TREE)).map((e) => e.name), ["accounts", "boundary", "child", "meter", "mm", "prompt", "tui", "whimsical"]);
+		assert.deepEqual(extensionsIn(join(tree, AGENT_TREE)).map((e) => e.name), ["accounts", "boundary", "limits", "mm", "prompt", "subagents", "tui", "whimsical"]);
 	});
 
 	const clean = machine("clean");
@@ -184,7 +184,7 @@ try {
 		writeSettings(gabriel.agentDir, original);
 		const result = gabriel.sync();
 		// Só as extensões da LTS que a ARCA dele não tem entram, uma vez cada, depois das dele.
-		const fresh = ["boundary", "child", "meter", "mm", "prompt"];
+		const fresh = ["boundary", "limits", "mm", "prompt", "subagents"];
 		assert.deepEqual(result.extensions, fresh);
 		assert.deepEqual(result.themes, []);
 		assert.deepEqual(result.agents, []);
@@ -319,11 +319,12 @@ try {
 		assert.deepEqual(readSettings(off.agentDir), { extensions: ["-agent-setup"] });
 
 		const partial = machine("partial");
-		writeSettings(partial.agentDir, { extensions: ["-meter", "!whimsical"] });
+		writeSettings(partial.agentDir, { extensions: ["-meter", "-child", "!whimsical"] });
 		const run = partial.sync();
-		assert.ok(run.skippedExtensions.includes("meter"));
+		assert.ok(run.skippedExtensions.includes("limits"));
+		assert.ok(run.skippedExtensions.includes("subagents"));
 		assert.ok(run.skippedExtensions.includes("whimsical"));
-		assert.ok(!readSettings(partial.agentDir).extensions.some((entry) => /\/(?:meter|whimsical)\.ts$/.test(entry)));
+		assert.ok(!readSettings(partial.agentDir).extensions.some((entry) => /\/(?:limits|subagents|whimsical)\.ts$/.test(entry)));
 	});
 
 	test("a linha de PATH vai para os rc existentes e nunca duplica", () => {
@@ -367,7 +368,7 @@ try {
 		writeSettings(m.agentDir, settings);
 		m.sync();
 		const entries = readSettings(m.agentDir).extensions;
-		assert.ok(!entries.some((entry) => entry.startsWith(m.store) && /\/(?:meter|mm)\.ts$/.test(entry)));
+		assert.ok(!entries.some((entry) => entry.startsWith(m.store) && /\/(?:limits|mm)\.ts$/.test(entry)));
 		assert.ok(entries.includes("/personal/mm/index.ts"));
 	});
 

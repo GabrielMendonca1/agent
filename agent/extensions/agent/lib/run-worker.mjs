@@ -22,9 +22,14 @@ export async function runWorker({ dir, job, env = {}, signal, start = performanc
 	} else if (job && saved.parent !== job.parent) writeFileSync(file, JSON.stringify({ ...saved, parent: job.parent }), { mode: 0o600 });
 	const { turn } = json(file);
 	const result = () => { const r = json(join(dir, "result.json")); return r?.turn === turn ? r : undefined; };
+	// Durable loads ModelRuntime and enforces limits itself. It never opens Pi's UI or extension loader.
+	const childEnv = { ...process.env, ...env, AGENT_RUNTIME_ENABLED: "0", AGENT_CHILD: "1", AGENT_NO_DELEGATE: "1" };
+	// Keep each worker's young generation small without capping its heap or overriding NODE_OPTIONS.
+	const args = [worker, dir];
+	if (!/--max[-_]semi[-_]space[-_]size/.test(childEnv.NODE_OPTIONS ?? "")) args.unshift("--max-semi-space-size=4");
 	for (let crashes = 0; !result() && !signal?.aborted && crashes < 3;) {
 		const log = openSync(join(dir, "worker.log"), "a", 0o600);
-		const child = spawn(process.execPath, [worker, dir], { cwd: dir, detached: true, stdio: ["ignore", log, log], env: { ...process.env, ...env, AGENT_CHILD: "1", AGENT_NO_DELEGATE: "1" } });
+		const child = spawn(process.execPath, args, { cwd: dir, detached: true, stdio: ["ignore", log, log], env: childEnv });
 		closeSync(log);
 		let timer;
 		const stop = () => { child.kill("SIGTERM"); timer = setTimeout(() => child.kill("SIGKILL"), 5000); };

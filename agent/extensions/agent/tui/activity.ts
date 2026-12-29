@@ -19,15 +19,37 @@ const gaps = new Map<string, Gap>();
 /** Tool call ids in transcript order, and each id's position. */
 const order: string[] = [];
 const position = new Map<string, number>();
-/** Changes whenever a run may draw differently; cards cache their lines per version. */
-let version = 0;
-/** State after the last finished message; each streaming update recomputes from it. */
+// Members share a revision with the card that draws their run. Appending an
+// action or changing its result never invalidates the rest of the transcript.
+const runs = new Map<string, { version: number }>();
+let revision = 0;
+/** State after the last finished message; streaming updates never advance it. */
 let carry: Gap = { text: true, thinking: [] };
 let thinkingHiddenNow: () => boolean = () => false;
 
-/** Current version; first notices a Ctrl+T since the last check. */
-export const activityVersion = () => { thinkingHiddenNow(); return version; };
-export const touchActivity = () => { version++; };
+export function activityVersion(id: string) {
+	thinkingHiddenNow(); // notice Ctrl+T before checking the cached lines
+	return runs.get(id)?.version ?? 0;
+}
+
+export function touchActivity(id: string) {
+	const run = runs.get(id);
+	if (run) run.version = ++revision;
+	else runs.set(id, { version: ++revision }); // renderCall can precede message_update
+}
+
+function appendAction(id: string, at: number) {
+	const previous = followsTool(id) && runs.get(order[at - 1]);
+	const run = previous || { version: 0 };
+	run.version = ++revision;
+	runs.set(id, run);
+}
+
+// Existing groups can split or join only on a visibility or gap change.
+function regroup() {
+	runs.clear();
+	order.forEach(appendAction);
+}
 
 /** First sentence of a thinking block, for its one-line entry in the list. */
 export function thinkingLine(text: string): string {
@@ -44,8 +66,9 @@ export function noteAssistant(message: any, before: Gap): Gap {
 			const id = String(block.id);
 			if (!position.has(id)) { position.set(id, order.length); order.push(id); }
 			const old = gaps.get(id);
-			if (!old || old.text !== gap.text || old.thinking.join("\n") !== gap.thinking.join("\n")) version++;
 			gaps.set(id, gap);
+			if (!old) appendAction(id, order.length - 1);
+			else if (old.text !== gap.text || old.thinking.length !== gap.thinking.length || old.thinking.some((line, i) => line !== gap.thinking[i])) regroup();
 			gap = { text: false, thinking: [] };
 		} else if (block?.type === "text" && block.text?.trim()) {
 			gap = { text: true, thinking: [] };
@@ -85,7 +108,7 @@ export function resetActivity(hidden?: () => boolean) {
 	position.clear();
 	carry = { text: true, thinking: [] };
 	if (hidden) thinkingHiddenNow = hidden;
-	version++;
+	runs.clear();
 }
 
 export default function activity(pi: ExtensionAPI, onReset: () => void) {
@@ -97,7 +120,7 @@ export default function activity(pi: ExtensionAPI, onReset: () => void) {
 			checked = now;
 			const was = hidden;
 			try { hidden = pi.getSettings().hideThinkingBlock === true; } catch { hidden = false; }
-			if (hidden !== was) version++;
+			if (hidden !== was) regroup();
 		}
 		return hidden;
 	};
@@ -113,8 +136,12 @@ export default function activity(pi: ExtensionAPI, onReset: () => void) {
 			}
 		} catch { /* a new session has no history */ }
 	});
-	pi.on("message_update", (event: any) => {
-		if (event.message?.role === "assistant") noteAssistant(event.message, carry);
+	pi.on("message_update", ({ message }) => {
+		// Only a new card needs its gap now. Rebuilding it on every delta repeatedly
+		// scans all prior thinking. message_end reconciles the final message below.
+		if (message.role === "assistant" && message.content.some(block => block.type === "toolCall" && !position.has(block.id))) {
+			noteAssistant(message, carry);
+		}
 	});
 	pi.on("message_end", (event: any) => {
 		if (event.message?.role === "assistant") carry = noteAssistant(event.message, carry);

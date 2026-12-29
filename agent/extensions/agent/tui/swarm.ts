@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Editor, Input, Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type TUI } from "@earendil-works/pi-tui";
 
-import { childArgs, delegated, resolveModel } from "../child";
+import { childArgs, delegated, resolveModel } from "../subagents";
 import { runChild } from "../lib/run-child.mjs";
 import { durable, runWorker } from "../lib/run-worker.mjs";
 import { paint, paletteFor, type ThemeLike } from "./claude-style";
@@ -177,6 +177,7 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 	const old = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : undefined;
 	const deadline = spec.timeLimitMin ? Date.now() + spec.timeLimitMin * 60_000 : Infinity;
 	const lanes: Lane[] = [];
+	const briefed = new Set<Lane>();
 	const log = (entry: object) => appendFileSync(join(dir, "log.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
 	let criteria: string[] = [], deps: number[][] = [], missing: number[] = [], score: number | null = null, merges = 0, quiet = 0, spent = 0, evaluated = "", finished = false;
 	let checks: Check[] = [];
@@ -266,12 +267,16 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 				continue;
 			}
 			// Um turno aberto foi interrompido: o worker continua o mesmo, sem mandar a mensagem de novo.
-			if (!lane.open) { lane.turns++; lane.open = true; }
+			const restarting = lane.open;
+			if (!restarting) { lane.turns++; lane.open = true; }
 			const message = [
+				...(Number.isFinite(deadline) && !briefed.has(lane)
+					? [`Swarm deadline: ${new Date(deadline).toISOString()}. Finish your turn before then so your work can be merged.`] : []),
 				lane.turns === 1 ? intro(lane) : update(lane),
 				...checks.filter((c) => c.status === "ISSUES" && lane.tasks.includes(c.task))
 					.map((c) => `Verifier on ${evaluated.slice(0, 10)}, task ${c.task}: ${c.evidence}`),
 			].join("\n\n");
+			if (!restarting) briefed.add(lane);
 			save();
 			const model = spec.models[lanes.indexOf(lane) % (spec.models.length || 1)];
 			const r = await agent(lane.wt, message, model, { dir: lane.session, turn: lane.turns }).catch(failedRun);

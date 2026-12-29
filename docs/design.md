@@ -18,7 +18,7 @@ Consider “fix the missing row, don't touch production.” The model can choose
 
 “One computer” describes the environment, not the number of function schemas. `read`, `edit` and `write` give the model direct file operations; `bash` gives it programs already installed. `codemode` lets it discover and compose more tools without putting each integration in every request. For example, it can fetch records, filter them and return only the mismatches. A browser or desktop driver is an optional program, not a requirement for a terminal task.
 
-Pi owns the model loop and session format. Agent substitutes a [short base prompt](../agent/extensions/agent/lib/harness-prompt.md), advertises skills by reference and reports facts via the [meter](../agent/extensions/agent/meter.ts). A [child](../agent/extensions/agent/child.ts) is an explicit request for another perspective with fresh context. It is not an isolated machine. Most work needs neither a child nor an MCP server.
+Pi owns the model loop and session format. Agent substitutes a [short base prompt](../agent/extensions/agent/lib/harness-prompt.md), advertises skills by reference and enforces [limits](../agent/extensions/agent/limits.ts) without adding usage statistics to tool results. A [subagent](../agent/extensions/agent/subagents.ts) is an explicit request for another perspective with fresh context. It is not an isolated machine. Most work needs neither a subagent nor an MCP server.
 
 ## How to retire a feature
 

@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isMainThread } from 'node:worker_threads';
 import { artifactPin, installSettingsPin, installSkillTwinFilter } from './artifact-pin.mjs';
 import { runtimeEnabled } from './client.mjs';
 import { CALL_KIND } from './cache-policy.mjs';
@@ -39,26 +40,30 @@ export function installAgentRuntime(ModelRuntime) {
   return true;
 }
 
-if (runtimeEnabled()) {
+// Node repeats --import in every Codemode and image worker. Only the host owns a Pi session.
+if (isMainThread && runtimeEnabled()) {
   const root = process.env.AGENT_PI_ROOT || process.env.AGENT_JUICE_PI_ROOT;
   if (!root || !isAbsolute(root)) throw new Error('Agent: AGENT_PI_ROOT must identify the target installation');
   // Older Pi builds draw a second recap when loaded with the new TUI extension.
   if (existsSync(join(root, 'dist/modes/interactive/run-feedback.js'))) process.env.PI_TUI_FEEDBACK = '0';
-  const { ModelRuntime } = await import(pathToFileURL(join(root, 'dist/core/model-runtime.js')).href);
+  const pin = artifactPin(import.meta.url);
+  const compactTokens = compactAt();
+  const load = (name, optional = false) => {
+    const path = join(root, 'dist/core', `${name}.js`);
+    if (!optional || existsSync(path)) return import(pathToFileURL(path).href);
+  };
+  const [{ ModelRuntime }, settings, loader] = await Promise.all([
+    load('model-runtime'),
+    (compactTokens || pin) && load('settings-manager', !compactTokens),
+    pin && load('resource-loader', true),
+  ]);
   if (typeof ModelRuntime !== 'function') throw new Error('Agent: ModelRuntime export missing');
   installAgentRuntime(ModelRuntime);
-  const compactTokens = compactAt();
-  if (compactTokens) {
-    const { SettingsManager } = await import(pathToFileURL(join(root, 'dist/core/settings-manager.js')).href);
-    installCompactAt(SettingsManager, compactTokens);
-  }
+  if (compactTokens) installCompactAt(settings.SettingsManager, compactTokens);
   // Later settings reads (/new, /resume, /reload, children) stay on this artifact after a deploy.
-  const pin = artifactPin(import.meta.url);
   if (pin) {
     process.env.AGENT_ARTIFACT_ROOT = pin.artifactRoot;
-    const settingsModule = join(root, 'dist/core/settings-manager.js');
-    if (existsSync(settingsModule)) installSettingsPin((await import(pathToFileURL(settingsModule).href)).SettingsManager, pin);
-    const loaderModule = join(root, 'dist/core/resource-loader.js');
-    if (existsSync(loaderModule)) installSkillTwinFilter((await import(pathToFileURL(loaderModule).href)).DefaultResourceLoader, pin);
+    if (settings) installSettingsPin(settings.SettingsManager, pin);
+    if (loader) installSkillTwinFilter(loader.DefaultResourceLoader, pin);
   }
 }

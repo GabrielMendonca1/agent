@@ -64,6 +64,12 @@ Close stdin when the caller has no input, keep stderr separate and check the exi
 
 **Browser and desktop.** Files and shell work without GUI drivers. `agent deps` reports additional software for the [computer-use skill](../agent/skills/system/computer-use/SKILL.md). `agent-browser` needs a browser download. For macOS window control, `cua-driver` also needs explicit Accessibility and Screen Recording permission. `agent deps --install` can install missing tools on macOS; Linux and Windows get manual instructions. Decline the optional install if you don't need it.
 
+## Usage and limits
+
+Usage stays in the footer and `/session`, not in tool output. `/budget` shows or sets a spending limit. `--time-limit` sets a limit in minutes per run. Both are enforced at tool calls. Timed swarms tell each worker its deadline at the start of a run. `tools.agent()` still delegates a single task; `/swarm` coordinates separate worktrees. The extension names are `limits` and `subagents`; `-meter` and `-child` remain valid opt-outs.
+
+`/cache details` groups Anthropic refresh attempts, hits and reported cost by first, second and third refresh. A return counts only in the extra time that refresh bought, not while the previous cache entry was still valid. The first same-model request in that interval counts as reuse if at least 90% of its input came from cache. These are observations, not proven savings. The local session ledger retains aggregate token counts and costs, not prompts or individual pause times. Compaction invalidates the old request. Unknown context size skips warming.
+
 ## Reading a swarm result
 
 `/swarm` merges workers’ changes into `swarm/<id>`, not your current branch. In checklist mode, a worker’s completion claim triggers an independent check of that branch. Each task needs a **PASS** with evidence at the final commit. **ISSUES** go back to workers; **BLOCKED** means the verifier could not check the task. Missing or invalid answers show up as **GAP** immediately, without an automatic retry. Neither blockers nor gaps count as passes.

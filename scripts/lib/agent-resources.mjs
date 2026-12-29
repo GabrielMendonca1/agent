@@ -60,7 +60,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { registeredSkillsPath } from "./skills.mjs";
-import { AGENT_SETTINGS_DEFAULTS, AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
+import { AGENT_SETTINGS_DEFAULTS, RENAMED_AGENT_FILES, AGENT_TREE, BRAIN_LIVE_TREE, EXTENSIONS_SUBDIR, THEMES_SUBDIR, entryName, extensionsIn, isAgentSetupDisabled, legacyNamesOf, themesIn } from "./agent-setup.mjs";
 
 export const PLAN_VERSION = 1;
 export const RECEIPT_VERSION = 1;
@@ -961,6 +961,18 @@ function removeManagedArrayEntries(current, additions, baseline, agentRoot, key,
 	return current.filter((value) => retained.has(value));
 }
 
+// Preserve absolute opt-outs on upgrade and rollback without touching personal paths.
+function switchedResourcePath(root, rel) {
+	const path = join(root, rel);
+	if (dirname(rel) === join(EXTENSIONS_SUBDIR, AGENT_TREE) && !existsSync(path)) {
+		for (const [name, old] of Object.entries(RENAMED_AGENT_FILES)) {
+			const files = [name, ...old].map(n => `${n}.ts`);
+			if (files.includes(basename(rel))) return files.map(f => join(dirname(path), f)).find(f => existsSync(f)) ?? path;
+		}
+	}
+	return path;
+}
+
 function reconcileResourcePaths(entries, oldRoot, baseline, key, target) {
 	const beforePaths = resourcePaths(baseline, target);
 	const paired = new Set(pairedDisables(entries, entries, key, target));
@@ -969,7 +981,7 @@ function reconcileResourcePaths(entries, oldRoot, baseline, key, target) {
 		if (typeof entry !== "string") return [entry];
 		if (DISABLED.test(entry)) {
 			const path = resolveSettingsEntry(entry, target);
-			if (!paired.has(entry) && oldRoot && pathWithin(oldRoot, path)) return [`${entry[0]}${join(target.agentRoot, relative(oldRoot, path))}`];
+			if (!paired.has(entry) && oldRoot && pathWithin(oldRoot, path)) return [`${entry[0]}${switchedResourcePath(target.agentRoot, relative(oldRoot, path))}`];
 			return [entry];
 		}
 		const path = entry.replace(/^\+/, "");

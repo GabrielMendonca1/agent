@@ -123,7 +123,7 @@ export function childArgs(root: string, model: string, reasoning: string, active
 		join(root, "dist/cli.js"), "--mode", "rpc", ...session, "--model", model, "--thinking", reasoning,
 		"--no-context-files", "--no-skills", "--no-prompt-templates", "--no-mcp", "--no-extensions",
 		"--system-prompt", "", "--append-system-prompt", "",
-		"-e", "builtin:codemode", "-e", join(here, "prompt.ts"), "-e", join(here, "boundary.ts"), "-e", join(here, "meter.ts"),
+		"-e", "builtin:codemode", "-e", join(here, "prompt.ts"), "-e", join(here, "boundary.ts"), "-e", join(here, "limits.ts"),
 		"--tools", tools.join(","),
 	];
 }

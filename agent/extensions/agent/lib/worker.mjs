@@ -11,7 +11,6 @@ import { pathToFileURL } from "node:url";
 import { DEFAULT_TIMEOUT_S, quietEnv, userEnv } from "./boundary.mjs";
 import { budgetRefusal, timeRefusal } from "./exit-reason.mjs";
 import { harnessPrompt } from "./harness-prompt.mjs";
-import { meterLine } from "./meter-line.mjs";
 
 const dir = process.argv[2];
 const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8"));
@@ -52,7 +51,7 @@ const bash = { ...shell, execute: async (args, api, context) => {
 	finally { rmSync(join(running, String(api.taskId)), { force: true }); }
 } };
 
-// The meter and the host's limits, as in meter.ts: one line of facts per turn, one refusal, then the run ends.
+// Same limits as limits.ts: one refusal, then the run ends.
 const minutes = () => (Date.now() - job.startedAt) / 60_000;
 const { budget, timeLimit } = job; // stored, so a restarted run keeps them
 const usage = async () => {
@@ -65,12 +64,12 @@ const usage = async () => {
 	for (const k of Object.keys(sum.cost)) sum.cost[k] -= job.base?.cost[k] ?? 0;
 	return sum;
 };
-let last, limit, turn = 0, metered = 0;
-const meter = D.defineExtension({
+let last, limit;
+const limits = D.defineExtension({
 	name: "agent",
 	tools: [createReadTool(), createWriteTool(), createEditTool(), bash].filter(tool => job.tools.includes(tool.name)),
 	hooks: [
-		D.hook(D.GenerationTask, { afterResponse: message => { last = message; turn++; } }),
+		D.hook(D.GenerationTask, { afterResponse: message => { last = message; } }),
 		D.hook(D.ToolTask, {
 			beforeTool: async () => {
 				const spent = budget && (await usage()).cost.total >= budget, late = timeLimit && minutes() >= timeLimit;
@@ -79,19 +78,12 @@ const meter = D.defineExtension({
 				limit = spent ? "budget" : "time-limit";
 				return { block: spent ? budgetRefusal(budget) : timeRefusal(timeLimit) };
 			},
-			afterTool: async (call, result) => {
-				if (call.parent || metered === turn) return;
-				metered = turn;
-				const u = await usage(), l = last?.usage;
-				const text = meterLine({ turn, context: l && l.input + l.cacheRead + l.cacheWrite + l.output, input: u.input + u.cacheRead + u.cacheWrite, cached: u.cacheRead, output: u.output, cost: u.cost.total, minutes: minutes(), budget, timeLimit });
-				return { ...result, output: [...(result.output ?? []), { type: "text", text }] };
-			},
 		}),
 	],
 });
 
 const registry = D.createRegistry();
-registry.install(meter);
+registry.install(limits);
 if (job.tools.includes("codemode")) registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox() }));
 const harness = await D.Harness.open(await openNodeSqliteStorage(join(dir, "session.sqlite")), {
 	models: await ModelRuntime.create(),

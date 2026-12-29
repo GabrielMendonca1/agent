@@ -12,7 +12,9 @@ import { basename } from "node:path";
 import { homedir } from "node:os";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { resizeImage, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { LADO_MAX, precisaReduzir } from "../../brain-live/lib/image-normalize.ts";
+import { getImageDimensions } from "@earendil-works/pi-tui";
+
+const MAX_SIDE = 1568;
 
 const MAX_BYTES = 20 * 1024 * 1024; // 20MB por imagem
 
@@ -32,9 +34,6 @@ const PATH_RE =
 
 const PASTE_RE = /\x1b\[200~([\s\S]*?)\x1b\[201~/g;
 const PLACEHOLDER_RE = /\[Image #(\d+)\]/g;
-const PLACEHOLDER_END_RE = /\[Image #\d+\]$/;
-const BACKSPACES = new Set(["\x7f", "\x08"]);
-
 const LOG = `${homedir()}/.pi/agent/garime-debug.log`;
 function dbg(msg: string): void {
 	// Sync append on every click/paste: opt-in only.
@@ -50,6 +49,31 @@ function resolvePath(raw: string): string {
 	return p;
 }
 
+// Pi reads GIF, PNG and WebP dimensions from at most 30 bytes. Pass only the
+// header through its base64 API, not a second copy of the whole screenshot.
+function needsResize(bytes: Buffer): boolean {
+	if (bytes.length > 4 * 1024 * 1024) return true;
+	if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+		// Inspect the signature even if the file was renamed. Pi verifies the full header.
+		const format = bytes[0] === 0x89 ? MIME.png : bytes[0] === 0x47 ? MIME.gif : bytes[0] === 0x52 ? MIME.webp : undefined;
+		if (!format) return false;
+		const size = getImageDimensions(bytes.subarray(0, 30).toString("base64"), format);
+		return !!size && (size.widthPx > MAX_SIDE || size.heightPx > MAX_SIDE);
+	}
+	// Pi's JPEG helper handles only SOF0–2 and decodes the entire base64 string.
+	// Scan the original buffer so other frame types and long EXIF blocks still work.
+	for (let i = 2; i + 9 < bytes.length;) {
+		if (bytes[i] !== 0xff) { i++; continue; }
+		const marker = bytes[i + 1];
+		if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+		if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+			return bytes.readUInt16BE(i + 5) > MAX_SIDE || bytes.readUInt16BE(i + 7) > MAX_SIDE;
+		}
+		i += 2 + bytes.readUInt16BE(i + 2);
+	}
+	return false;
+}
+
 async function loadImage(path: string): Promise<ImageContent | null> {
 	try {
 		if (!existsSync(path)) return null;
@@ -61,8 +85,8 @@ async function loadImage(path: string): Promise<ImageContent | null> {
 		const bytes = readFileSync(path);
 		// Screenshot Retina tem 3000+ px: a Anthropic recusa >2000 px em requests com
 		// várias imagens e cobra ~7k tokens por uma dessas. Entra no transcript já reduzida.
-		if (precisaReduzir(bytes)) {
-			const r = await resizeImage(bytes, mimeType, { maxWidth: LADO_MAX, maxHeight: LADO_MAX });
+		if (needsResize(bytes)) {
+			const r = await resizeImage(bytes, mimeType, { maxWidth: MAX_SIDE, maxHeight: MAX_SIDE });
 			if (r) {
 				dbg(`reduzida ${basename(path)}: ${r.originalWidth}x${r.originalHeight} → ${r.width}x${r.height}`);
 				return { type: "image", data: r.data, mimeType: r.mimeType };
@@ -78,73 +102,18 @@ export default function (pi: ExtensionAPI) {
 	// placeholder number -> caminho resolvido
 	const pending = new Map<string, string>();
 	let counter = 0;
-	const subscriptions: (() => void)[] = [];
-
+	let unsubscribe: (() => void) | undefined;
 	function reset() {
-		for (const unsubscribe of subscriptions.splice(0)) unsubscribe();
+		unsubscribe?.();
+		unsubscribe = undefined;
 		pending.clear();
-		tuiRef = null;
 	}
 
 	pi.on("session_shutdown", reset);
-
-	// captura da TUI p/ achar o editor (apagar placeholder de uma vez)
-	let tuiRef: any = null;
-
-	function isEditor(c: unknown): boolean {
-		const e = c as Record<string, unknown>;
-		return (
-			!!e &&
-			typeof e.getCursor === "function" &&
-			typeof e.getLines === "function" &&
-			typeof e.handleInput === "function" &&
-			typeof e.getPaddingX === "function"
-		);
-	}
-
-	function findEditor(root: unknown, depth = 0): any | null {
-		if (!root || depth > 12) return null;
-		if (isEditor(root)) return root;
-		const children = (root as { children?: unknown[] }).children;
-		if (Array.isArray(children)) {
-			for (const child of children) {
-				const hit = findEditor(child, depth + 1);
-				if (hit) return hit;
-			}
-		}
-		return null;
-	}
-
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", (_event, ctx) => {
 		reset();
 		if (ctx.mode !== "tui") return;
-
-		ctx.ui.setWidget("garime-paste-image", (tui) => {
-			tuiRef = tui;
-			return { render: () => [], invalidate() {} };
-		});
-
-		// Backspace logo após um [Image #N] apaga o placeholder inteiro
-		subscriptions.push(ctx.ui.onTerminalInput((data) => {
-			if (!BACKSPACES.has(data) || !tuiRef) return undefined;
-			try {
-				const ed = findEditor(tuiRef.layoutRoot);
-				if (!ed) return undefined;
-				const { line, col } = ed.getCursor();
-				const before = (ed.getLines()[line] ?? "").slice(0, col);
-				const m = PLACEHOLDER_END_RE.exec(before);
-				if (!m) return undefined;
-				dbg(`backspace atômico: ${m[0]}`);
-				for (let i = 0; i < m[0].length; i++) ed.handleInput("\x7f");
-				tuiRef.requestRender?.();
-				return { consume: true };
-			} catch {
-				return undefined;
-			}
-		}));
-
-		// Colou path de imagem -> vira [Image #N] na hora, dentro do próprio paste
-		subscriptions.push(ctx.ui.onTerminalInput((data) => {
+		unsubscribe = ctx.ui.onTerminalInput((data) => {
 			if (!data.includes("\x1b[200~")) return undefined;
 			let changed = false;
 			const out = data.replace(PASTE_RE, (paste, inner: string) => {
@@ -160,7 +129,7 @@ export default function (pi: ExtensionAPI) {
 				return changed ? `\x1b[200~${replaced}\x1b[201~` : paste;
 			});
 			return changed ? { data: out } : undefined;
-		}));
+		});
 	});
 
 	async function resolve(textIn: string) {

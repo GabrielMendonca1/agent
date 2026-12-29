@@ -63,12 +63,14 @@ export function modelSwitchEstimate({ from, to, tokens, ttlSeconds = 300, warm =
  * @param {{model?: {api: string, cost: object}, promptTokens?: number, ttlSeconds?: number,
  *   capShare?: number, maxPingUsd?: number, sessionSpentUsd?: number, maxSessionUsd?: number}} [options]
  * @returns {{action: 'replay', maxTokens: number, worstCaseUsd: number} |
- *   {action: 'skip', reason: 'no-payload' | 'session-cost-cap' | 'cost-cap' | 'thinking-budget'}}
+ *   {action: 'skip', reason: 'no-payload' | 'unknown-usage' | 'session-cost-cap' | 'cost-cap' | 'thinking-budget'}}
  */
 export function warmPlan(payload, { model, promptTokens = 0, ttlSeconds = 300, capShare = 0.25, maxPingUsd = 0.5, sessionSpentUsd = 0, maxSessionUsd = 5 } = {}) {
   if (!payload || typeof payload !== 'object') return { action: 'skip', reason: 'no-payload' };
   const sessionCap = { action: 'skip', reason: 'session-cost-cap' };
   if (sessionSpentUsd >= maxSessionUsd) return sessionCap;
+  // Context usage is unknown just after compaction. Never price a replay as an empty prompt.
+  if (!Number.isFinite(promptTokens) || promptTokens <= 0) return { action: 'skip', reason: 'unknown-usage' };
   const replay = (maxTokens, worstCaseUsd) => sessionSpentUsd + worstCaseUsd > maxSessionUsd
     ? sessionCap : { action: 'replay', maxTokens, worstCaseUsd };
   const thinking = payload.thinking;

@@ -49,7 +49,7 @@ try {
 		await sleep(3200);
 		assert.deepEqual(lines(cwd), ["start", "second"], "the interrupted command must not finish behind the new one");
 		assert.match(JSON.stringify(fake.requests[1].payload.messages), /interrupted and may have partially run/);
-		assert.match(JSON.stringify(fake.requests[2].payload.messages), /\[harness\] turn/);
+		assert.doesNotMatch(JSON.stringify(fake.requests[2].payload.messages), /\[harness\] turn/);
 		assert.equal(fake.requests.length, 3);
 		assert.equal((await runWorker({ dir, job: job(cwd) })).text, "finished", "a finished turn returns its stored answer");
 		assert.equal(fake.requests.length, 3);
