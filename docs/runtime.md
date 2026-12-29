@@ -64,6 +64,12 @@ Close stdin when the caller has no input, keep stderr separate and check the exi
 
 **Browser and desktop.** Files and shell work without GUI drivers. `agent deps` reports additional software for the [computer-use skill](../agent/skills/system/computer-use/SKILL.md). `agent-browser` needs a browser download. For macOS window control, `cua-driver` also needs explicit Accessibility and Screen Recording permission. `agent deps --install` can install missing tools on macOS; Linux and Windows get manual instructions. Decline the optional install if you don't need it.
 
+### Sharing project work
+
+For work you want to hand off, tell Agent in the same chat. When Megamind offers [workers](../skills/megamind/workers.md), assigned work can continue after you close the chat. Ask in a later session for progress or to continue. Agent checks the results before starting the next step.
+
+For a local swarm, `/swarm fix the parser --models opus-5.6:high,gpt-6.3-astra:high` alternates models across agents. Use names available in `/model`. Append `:off`, `:minimal`, `:low`, `:medium`, `:high`, `:xhigh` or `:max` per reasoning model (default `medium`). Omit the suffix for models without reasoning; they run with `off`. The whole list is checked before work starts. Planning and verification use the session model. `.pi/swarm/<id>/log.jsonl` records the resolved model and effort for each turn.
+
 ## What can leave the computer
 
 - The model provider receives the request, including relevant instructions, prior messages and tool results. Local execution does **not** mean local inference. Files opened in a conversation can be sent to the provider. Use synthetic data for trials.

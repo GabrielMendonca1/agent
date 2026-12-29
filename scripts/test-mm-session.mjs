@@ -107,6 +107,7 @@ try {
 		// The prompt section is the same on every turn: a change would discard the cached prefix.
 		const section = async () => { const options = { selectedTools: ["codemode"], sections: {} }; await h.fire("before_agent_start", { systemPromptOptions: options }); return options.sections.megamind; };
 		const first = await section();
+		assert.match(first, /start_workers.*read_workers.*correct_workers/);
 		await h.run(); await h.end("x"); await sleep(5);
 		assert.ok(first && first === await section());
 		await h.stop();
