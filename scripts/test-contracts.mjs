@@ -69,12 +69,28 @@ try {
 	// ---- Release workflow: one list of platforms, assets with fixed line endings.
 	const workflow = read(".github/workflows/agent-dist.yml");
 	contract("the release workflow agrees on its platforms", text => {
-		const built = [...text.matchAll(/^\s+platform: (\S+)$/gm)].map(m => m[1]).sort();
+		const built = [...text.matchAll(/^\s+AGENT_DIST_PLATFORM: (\S+)$/gm)].map(m => m[1]).sort();
 		const required = /for p in ([^;]+); do/.exec(text)?.[1].split(" ").sort() ?? [];
 		const merged = [...(/--merge ([^\n]+?) --out/.exec(text)?.[1] ?? "").matchAll(/hosts\/agent-(\S+)/g)].map(m => m[1]).sort();
 		const count = Number(/agent-\*\.tar\.gz'[^\n]*-eq (\d+)/.exec(text)?.[1]);
 		return [...(String(required) === String(built) ? [] : ["required"]), ...(String(merged) === String(built) ? [] : ["merged"]), ...(count === built.length && count ? [] : ["count"])];
-	}, workflow, [workflow.replace(/-eq 4\b(?![\s\S]*-eq 4\b)/, "-eq 5"), workflow.replace(" hosts/agent-win32-x64", "")]);
+	}, workflow, [workflow.replace(/-eq 4\b(?![\s\S]*-eq 4\b)/, "-eq 5"), workflow.replace(" hosts/agent-win32-x64", ""),
+		workflow.replace("AGENT_DIST_PLATFORM: linux-arm64", "AGENT_DIST_PLATFORM: linux-x64")]);
+	contract("native smokes wait only for their own build; publication waits for all checks", text => {
+		const jobs = new Map();
+		for (const block of text.split(/^jobs:\s*$/m)[1].split(/(?=^  [\w-]+:$)/m)) {
+			const job = /^  ([\w-]+):/.exec(block)?.[1];
+			if (job) jobs.set(job, /^    needs: (.+)$/m.exec(block)?.[1].match(/[\w-]+/g)?.sort() ?? []);
+		}
+		const problems = [];
+		for (const os of ["linux", "windows"]) {
+			if (String(jobs.get(`smoke-${os}`)) !== `build-${os}`) problems.push(`smoke-${os}`);
+		}
+		const checks = [...jobs.keys()].filter(job => job !== "publish").sort();
+		if (String(jobs.get("publish")) !== String(checks)) problems.push("publish");
+		return problems;
+	}, workflow, [workflow.replace("needs: build-linux", "needs: [build-linux, build-windows]"),
+		workflow.replace("needs: build-windows", "needs: build-linux"), workflow.replace(", smoke-windows]", "]")]);
 	contract("release text files have the same bytes on every host", attributes => {
 		const eol = new Map([...attributes.matchAll(/^(\S+): eol: (\S+)$/gm)].map(m => [m[1], m[2]]));
 		return ["scripts/lib/agent-distribution.mjs", "scripts/install.sh", "scripts/install.ps1", "scripts/agent-wrapper.sh", "overlay/manifest.json"].filter(file => eol.get(file) !== "lf");
