@@ -1,9 +1,10 @@
-/** Minimal headless resources: the LTS prompt, meter, boundary, child and Megamind client, without interactive UI. */
+/** Minimal headless resources: the LTS prompt, limits, boundary, subagents and Megamind client, without interactive UI. */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { legacyNamesOf } from "./agent-setup.mjs";
 
 /** Entradas de `extensions[]` mantidas (casa por sufixo do caminho, sem `.ts`). */
-export const HEADLESS_EXTENSIONS = Object.freeze(["agent/prompt", "agent/meter", "agent/boundary", "agent/child", "agent/mm"]);
+export const HEADLESS_EXTENSIONS = Object.freeze(["agent/prompt", "agent/limits", "agent/boundary", "agent/subagents", "agent/mm"]);
 /** Skills de engenharia mantidas (nome da pasta dentro de cada raiz de skills). */
 export const HEADLESS_SKILLS = Object.freeze(["debug", "tdd", "review", "pr"]);
 /** Chaves de settings que só fazem sentido com TUI ou com recursos que o perfil não carrega. */
@@ -21,8 +22,9 @@ export function headlessSettings(full, { exists = existsSync } = {}) {
 	const excluded = entries.filter((e) => e.startsWith("-")).map((e) => norm(e.slice(1)).replace(/\/index$/, ""));
 	out.extensions = [];
 	for (const name of HEADLESS_EXTENSIONS) {
-		const suffix = `/agent/extensions/${name}`;
-		const hits = entries.filter((e) => !/^[-!+]/.test(e) && norm(e).endsWith(suffix) && !excluded.includes(norm(e)));
+		const base = name.slice("agent/".length);
+		const suffixes = [base, ...legacyNamesOf(base)].map(n => `/agent/extensions/agent/${n}`);
+		const hits = entries.filter((e) => !/^[-!+]/.test(e) && suffixes.some(suffix => norm(e).endsWith(suffix)) && !excluded.includes(norm(e)));
 		if (hits.length) out.extensions.push(hits[hits.length - 1]);
 	}
 	const skills = [];

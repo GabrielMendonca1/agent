@@ -7,9 +7,9 @@ O [prompt base](../agent/extensions/agent/lib/harness-prompt.md) precede o `SYST
 | Extensão | O que faz |
 |---|---|
 | `agent/prompt.ts` | Troca o prompt padrão do Pi pelo do harness, anuncia as skills disponíveis e liga o `codemode`. |
-| `agent/meter.ts` | Depois de cada turno, uma linha com tamanho do contexto, tokens, custo, tempo e o que resta do orçamento ou do tempo. Orçamento opcional: `--budget <usd>`, `AGENT_BUDGET_USD` ou `/budget <usd>`. Limite de tempo opcional por execução (do prompt até o agente parar): `--time-limit <min>` ou `AGENT_TIME_LIMIT_MIN`. Os dois são conferidos a cada chamada de ferramenta: a primeira recusa deixa o modelo dizer onde parou, a segunda encerra; com TUI, o Agent pergunta se deve estender. |
+| `agent/limits.ts` | Orçamento opcional: `--budget <usd>`, `AGENT_BUDGET_USD` ou `/budget <usd>`. Limite de tempo opcional por execução (do prompt até o agente parar): `--time-limit <min>` ou `AGENT_TIME_LIMIT_MIN`. Os dois são conferidos a cada chamada de ferramenta: a primeira recusa deixa o modelo dizer onde parou, a segunda encerra; com TUI, o Agent pergunta se deve estender. |
 | `agent/boundary.ts` | Aberta por padrão: os comandos rodam com as credenciais do usuário e acesso total à máquina. `AGENT_LTS_SANDBOX=on` restringe escrita e credenciais. No macOS, `bash` roda no sandbox do sistema; nos outros sistemas, fica indisponível nesse modo. `/grant credentials` libera credenciais e `/revoke` desfaz as concessões. Timeout padrão do `bash`: 120 s. Saída acima de 2000 linhas ou 50 KB chega ao modelo como as primeiras 200 linhas (até 10 KB), uma linha marcando o trecho omitido e o fim, dentro dos mesmos limites; a saída completa continua no arquivo indicado, e scripts do `codemode` recebem `output` como antes. Os comandos recebem `TQDM_DISABLE=1` e `PIP_PROGRESS_BAR=off`, salvo valor do usuário. |
-| `agent/child.ts` | `tools.agent` no `codemode`: inicia outra instância do Agent para uma tarefa, sem contexto do projeto ou histórico. `tools.computer`: executor de computer use (ver abaixo). |
+| `agent/subagents.ts` | `tools.agent` no `codemode`: inicia outra instância do Agent para uma tarefa, sem contexto do projeto ou histórico. `tools.computer`: executor de computer use (ver abaixo). |
 | `agent/mm.ts` | Conecta a sessão à API local do `mm` quando disponível. O modelo acessa o servidor MCP `megamind` pelo `codemode`. |
 | `agent/accounts.ts` | `/accounts`: contas por provider no perfil local. [Seleção, espelhamento e cotas (EN)](accounts.md). |
 | `agent/tui/` | TUI: editor e rodapé nativos, seletor `/skill`, `/swarm` (até K agentes, cada um com worktree e sessão próprias, trabalham num objetivo; sem comando de score, o objetivo vira tarefas que você confere e um verificador confirma; com comando, a nota é a do branch comum; o trabalho é integrado no branch `swarm/<id>` a cada turno, o registro fica em `.pi/swarm/<id>/log.jsonl`; conflito sem resolver ou commit recusado por um hook não entra: a mensagem final diz em que branch ou cópia o trabalho ficou; `/swarm stop` para, `/swarm resume` continua), cards de tools, temas claro/escuro. Com a saída das tools recolhida, cada tool é uma linha (`● Read(src/a.ts)`; erro mantém a linha `⎿ Erro:`) e as tools seguidas formam uma lista sem espaço entre elas. Texto entre elas, ou pensamento visível, mantém o espaçamento de sempre; com o pensamento escondido (Ctrl+T), ele vira uma linha `✻ …` dentro da lista. Ctrl+O mostra os cards completos. O resumo final conta as ações: "alterou 2 arquivos, rodou 3 comandos e fez 2 outras ações". |
@@ -49,7 +49,7 @@ return await Promise.all(["segurança", "desempenho"].map(async foco => {
 
 Com a primeira linha, o `codemode` devolve um ID e o pai pode continuar trabalhando. Quando o script termina, só a saída escolhida pelo script chega como mensagem de acompanhamento. Ela não interrompe uma chamada em curso. Encerrar a sessão cancela o trabalho pendente sem desfazer ações concluídas. Para esperar o resultado no próprio script (recomendado em `-p`), omita a primeira linha.
 
-O retorno é `{ model, text, truncated, exit, metrics }`. `exit` diz como o filho terminou: `done` (respondeu), `budget` ou `time-limit` (o meter parou o filho; o texto vem prefixado com `[Agent stopped: …]`), `length`, `error`, `aborted` ou `incomplete`. O bench registra o mesmo campo por tentativa (`exitReason`). Retorne apenas `text` se o pai não precisar das métricas. Cada execução registra `agent-run` no histórico do pai, sem copiar a tarefa nem os anexos nesse registro. `totalMs` inclui os anexos e o encerramento; `startupMs` vai da criação do processo até o início da tarefa; `firstTokenMs` vai do começo da chamada ao primeiro delta de saída. `toolsMs` mede o tempo com ferramentas em execução sem duplicar intervalos paralelos. `tokensPerSecond` usa os tokens de saída e a duração das respostas do modelo. `cacheHitPct` é a porcentagem dos tokens de entrada lidos de cache; `costUsd` é o custo informado pelo Pi. O meter do pai contabiliza os tokens e o custo. Cada filho recebe o saldo e o tempo restantes ao iniciar; chamadas paralelas não reservam saldo entre si.
+O retorno é `{ model, text, truncated, exit, metrics }`. `exit` diz como o filho terminou: `done` (respondeu), `budget` ou `time-limit` (o limite parou o filho; o texto vem prefixado com `[Agent stopped: …]`), `length`, `error`, `aborted` ou `incomplete`. O bench registra o mesmo campo por tentativa (`exitReason`). Retorne apenas `text` se o pai não precisar das métricas. Cada execução registra `agent-run` no histórico do pai, sem copiar a tarefa nem os anexos nesse registro. `totalMs` inclui os anexos e o encerramento; `startupMs` vai da criação do processo até o início da tarefa; `firstTokenMs` vai do começo da chamada ao primeiro delta de saída. `toolsMs` mede o tempo com ferramentas em execução sem duplicar intervalos paralelos. `tokensPerSecond` usa os tokens de saída e a duração das respostas do modelo. `cacheHitPct` é a porcentagem dos tokens de entrada lidos de cache; `costUsd` é o custo informado pelo Pi. O meter do pai contabiliza os tokens e o custo. Cada filho recebe o saldo e o tempo restantes ao iniciar; chamadas paralelas não reservam saldo entre si.
 
 ### Usar o computador: `tools.computer`
 
@@ -381,7 +381,7 @@ agent overlay-gc --dry-run      # o que a limpeza apagaria (nada é apagado)
 agent overlay-gc                # apaga, guardando 1 item sem uso de cada tipo
 ```
 
-O runtime não chama modelos fora dos seus pedidos, exceto o cache keeper (ver Custo). `/cache` mostra as métricas de cache da sessão; tokens e custo ficam no rodapé da TUI, na linha do meter e em `/session`.
+O runtime não chama modelos fora dos seus pedidos, exceto o cache keeper (ver Custo). `/cache` mostra as métricas de cache da sessão; tokens e custo ficam no rodapé da TUI e em `/session`.
 
 Instalações por artefato atualizam com `agent update`, não com commits do checkout. `agent overlay-update` continua sendo o caminho de desenvolvimento que reconstrói a release.
 
@@ -486,8 +486,8 @@ O código de `agent/` não depende de caminhos fixos no diretório pessoal nem d
 
 | Extensão | Sem infraestrutura pessoal |
 |---|---|
-| prompt, meter, boundary | Locais; nada a configurar. |
-| child | Usa a instalação do Agent que iniciou o pai. Não depende de `mm`. |
+| prompt, limits, boundary | Locais; nada a configurar. |
+| subagents | Usa a instalação do Agent que iniciou o pai. Não depende de `mm`. |
 | mm | Sem o binário `mm` no PATH, não registra nada. |
 | accounts | O espelhamento, ligado por padrão, pode gravar credenciais nos locais usados pelo Codex e Claude Code. `PI_ACCOUNTS_MIRROR=0` desliga essa integração. |
 | tui, whimsical | Código local, não depende de serviço Garime. Recursos interativos guardados por modo/UI. |

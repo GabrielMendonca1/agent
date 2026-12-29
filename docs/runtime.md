@@ -70,6 +70,18 @@ For work you want to hand off, tell Agent in the same chat. When Megamind offers
 
 For a local swarm, `/swarm fix the parser --models opus-5.6:high,gpt-6.3-astra:high` alternates models across agents. Use names available in `/model`. Append `:off`, `:minimal`, `:low`, `:medium`, `:high`, `:xhigh` or `:max` per reasoning model (default `medium`). Omit the suffix for models without reasoning; they run with `off`. The whole list is checked before work starts. Planning and verification use the session model. `.pi/swarm/<id>/log.jsonl` records the resolved model and effort for each turn.
 
+## Usage and limits
+
+Usage stays in the footer and `/session`, not in tool output. `/budget` shows or sets a spending limit. `--time-limit` sets a limit in minutes per run. Both are enforced at tool calls. Timed swarms tell each worker its deadline at the start of a run. `tools.agent()` still delegates a single task; `/swarm` coordinates separate worktrees. The extension names are `limits` and `subagents`; `-meter` and `-child` remain valid opt-outs.
+
+`/cache details` groups Anthropic refresh attempts, hits and reported cost by first, second and third refresh. A return counts only in the extra time that refresh bought, not while the previous cache entry was still valid. The first same-model request in that interval counts as reuse if at least 90% of its input came from cache. These are observations, not proven savings. The local session ledger retains aggregate token counts and costs, not prompts or individual pause times. Compaction invalidates the old request. Unknown context size skips warming.
+
+## Reading a swarm result
+
+`/swarm` merges workers’ changes into `swarm/<id>`, not your current branch. In checklist mode, a worker’s completion claim triggers an independent check of that branch. Each task needs a **PASS** with evidence at the final commit. **ISSUES** go back to workers; **BLOCKED** means the verifier could not check the task. Missing or invalid answers show up as **GAP** immediately, without an automatic retry. Neither blockers nor gaps count as passes.
+
+Use `/swarm resume <id>` to retry unresolved work. If a worker drops out, its unmerged edits stay in the worktree named in the report. Other workers can take its tasks. The log at `.pi/swarm/<id>/log.jsonl` records the commits, verdicts and evidence. With `--score`, the command measures the shared branch instead of a checklist.
+
 ## What can leave the computer
 
 - The model provider receives the request, including relevant instructions, prior messages and tool results. Local execution does **not** mean local inference. Files opened in a conversation can be sent to the provider. Use synthetic data for trials.

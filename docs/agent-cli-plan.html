@@ -270,12 +270,11 @@ type AgentArtifact = {
 <p>Only Agent changes after the user responds to this plan.</p>
 <ul>
 <li>This task adds only docs/agent-cli-plan.html and its packed file. Base: f65f904. Wait for the HTML response before implementation.</li>
-<li>Keep docs/cli-install-plan.html, docs/remove-juice-plan.html, their packed files, research, and tasks unchanged.</li>
+<li>Keep docs/cli-install-plan.html, its packed file, research, and tasks unchanged.</li>
 <li>This plan replaces mandatory modes, manual Juice opt-in, public-source requirements, and the universal POSIX artifact proposal.</li>
 <li>New implementation files: scripts/install.sh and scripts/agent-dist.mjs. Extend existing gate scripts for concrete risks.</li>
 <li>Change the paths in the call trees, plus scripts/lib/agent-setup.mjs, README.md, docs/setup.md, and .pi/checks.json.</li>
 <li>Audit import callers before removal. Do not delete agent/juice wholesale. Keep Pi and its patches.</li>
-<li>Sources: both original plans and docs/research/2026-11-15-pi-vercel-fx-agent-core.md. All four required external READMEs were read.</li>
 <li>Do not change installed Mark, WG, personal data, credentials, or other repositories. No installation, deletion, publication, or new external dependency.</li>
 <li>Only Node packaging and release access remain open. Cache-keeper and Megamind retention are settled.</li>
 </ul>

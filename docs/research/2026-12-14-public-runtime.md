@@ -29,7 +29,7 @@ Scope: [v1.0.4](https://github.com/GabrielMendonca1/agent/releases/tag/v1.0.4), 
 
 ## What “keep working when quota runs out” should mean
 
-The [account commands](../../agent/extensions/agent/lib/accounts-core.ts) manage named credentials. The [Pi patch](../../overlay/pi-account-env.patch) selects one per process and journals OAuth refresh-token changes. Neither is an ordered quota scheduler. Historic subagent plans are not the current runtime. The [meter](../../agent/extensions/agent/meter.ts) sees usage after requests; it cannot know a subscription's live balance or the spending of other clients.
+The [account commands](../../agent/extensions/agent/lib/accounts-core.ts) manage named credentials. The [Pi patch](../../overlay/pi-account-env.patch) selects one per process and journals OAuth refresh-token changes. Neither is an ordered quota scheduler. Historic subagent plans are not the current runtime. The [limits extension](../../agent/extensions/agent/limits.ts) sees usage after requests; it cannot know a subscription's live balance or the spending of other clients.
 
 **Provider constraints change the product.** [OpenAI consumer terms](https://openai.com/policies/terms-of-use/) prohibit circumventing rate limits; its [business agreement](https://openai.com/policies/services-agreement/) also addresses configuring services to avoid usage limits. [Anthropic's authentication guidance](https://code.claude.com/docs/en/legal-and-compliance) restricts third-party Claude.ai login and directs developers to API keys or supported clouds. Local possession of credentials is not approval to combine quotas. Review the applicable agreement for each integration. Market **resumable work with explicit accounts**, not unlimited inference.
 

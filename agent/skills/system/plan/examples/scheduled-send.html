@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <title>Scheduled Send Plan</title>
-<meta name="agent-plan" content="scheduled-send@v1">
+<meta name="agent-plan" content="scheduled-send@v2">
 <link rel="stylesheet" href="../runtime/htmlplan.css">
 <script src="../runtime/htmlplan.js" defer></script>
 <style data-mock-shared>
@@ -104,11 +104,29 @@ export async function assertUnderLimit(userId: string) {
     <doc-ask id="limit">
       <p>How many scheduled messages per user?</p>
       <div class="opts-row">
-        <label><input type="radio" name="limit" value="50" checked> 50</label>
+        <label><input type="radio" name="limit" value="50" data-suggested> 50</label>
         <label><input type="radio" name="limit" value="500"> 500</label>
         <label><input type="radio" name="limit" value="none"> No limit</label>
       </div>
     </doc-ask>
+  </doc-claim>
+
+  <doc-claim>
+    <p>Scheduled messages use the same sender as ordinary messages.</p>
+    <doc-flow caption="Send now still goes straight to the sender.">
+<script type="text/plain">
+compose = Composer
+sender = Sender
++ queue = Scheduled [db]
++ worker = Worker
+| compose | sender |
+| queue   | worker |
+compose -> sender : now
++ compose -> queue : later
++ queue -> worker : due
++ worker -> sender : send
+</script>
+    </doc-flow>
   </doc-claim>
 </doc-claim>
 
@@ -135,6 +153,21 @@ export async function assertUnderLimit(userId: string) {
 +   select … where user_id = $1 order by send_at   @ server/src/scheduled/store.ts:40
 </script>
     </doc-calls>
+    <doc-ask id="location" cards>
+      <p>Where should scheduled messages appear?</p>
+      <label><input type="radio" name="location" value="folder" data-suggested> New folder
+        <small>Always visible in the sidebar.</small>
+        <doc-mock frame="none" w="260"><template>
+          <div class="ui"><div class="ln">Inbox</div><div class="hd" style="background:#f6e7df">Scheduled <small>2</small></div><div class="ln">Drafts</div></div>
+        </template></doc-mock>
+      </label>
+      <label><input type="radio" name="location" value="tab"> Tab in Drafts
+        <small>Keeps the sidebar shorter.</small>
+        <doc-mock frame="none" w="260"><template>
+          <div class="ui"><div class="hd">Drafts</div><div class="ft"><span class="btn">Unsent</span><span class="btn pri">Scheduled · 2</span></div><div class="ln">Notes from today</div></div>
+        </template></doc-mock>
+      </label>
+    </doc-ask>
   </doc-claim>
 
   <doc-claim>
@@ -229,7 +262,7 @@ RETURNING id;   -- no row back: too late, tell the user
     </doc-calls>
     <doc-ask id="retry">
       <p>Should a failed send retry on its own?</p>
-      <label><input type="radio" name="retry" value="3" checked> Yes, 3 times, 5 minutes apart</label>
+      <label><input type="radio" name="retry" value="3" data-suggested> Yes, 3 times, 5 minutes apart</label>
       <label><input type="radio" name="retry" value="no"> No <small>the user presses “Try again”</small></label>
     </doc-ask>
   </doc-claim>
@@ -243,7 +276,7 @@ RETURNING id;   -- no row back: too late, tell the user
   </doc-mock>
   <doc-ask id="notify">
     <p>How is the user told?</p>
-    <label><input type="radio" name="notify" value="app" checked> In the app only</label>
+    <label><input type="radio" name="notify" value="app" data-suggested> In the app only</label>
     <label><input type="radio" name="notify" value="both"> In the app and by email <small>adds one template</small></label>
     <label><input type="radio" name="notify" value="none"> Not at all <small>claim 4 goes</small></label>
   </doc-ask>
@@ -279,7 +312,7 @@ CREATE INDEX scheduled_due ON scheduled_messages (status, send_at);
   </doc-schema>
   <doc-ask id="keep">
     <p>How long do sent and cancelled rows stay?</p>
-    <label><input type="radio" name="keep" value="30" checked> 30 days, then deleted</label>
+    <label><input type="radio" name="keep" value="30" data-suggested> 30 days, then deleted</label>
     <label><input type="radio" name="keep" value="forever"> Forever</label>
   </doc-ask>
 </doc-claim>

@@ -24,9 +24,6 @@ export const BULLET = "⏺";
 export const ELBOW = "⎿";
 export const STAR = "✻";
 
-/** Linhas de resultado mostradas antes do `… +N lines`. */
-export const PREVIEW_LINES = 4;
-
 /** O estilo Claude está ligado? Ligado por padrão; `GARIME_CLAUDE_STYLE=0` desliga. */
 export function claudeStyleEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	return env.GARIME_CLAUDE_STYLE !== "0";
@@ -143,19 +140,6 @@ export function effectiveTheme(theme: ThemeLike | undefined, env: NodeJS.Process
 	const forced = appearanceOverride(env);
 	if (!forced) return theme;
 	return { name: theme?.name, appearance: forced, colors: theme?.colors };
-}
-
-/**
- * Roxo do modo complex (mockup aprovado; não é o accent do tema, que no cc-agent
- * é azul). O escuro fica como está; o claro é a mesma família de matiz com
- * contraste de TEXTO em fundo claro (#5B32AD: 8,4:1 sobre #ffffff, 7,8:1 sobre
- * #f7f7f7), porque #B19AFF em fundo claro dá 2,4:1 e não se lê.
- */
-export const COMPLEX_PURPLE_DARK = "#B19AFF";
-export const COMPLEX_PURPLE_LIGHT = "#5B32AD";
-
-export function complexPurple(theme: ThemeLike | undefined, env: NodeJS.ProcessEnv = process.env): string {
-	return isLight(effectiveTheme(theme, env)) ? COMPLEX_PURPLE_LIGHT : COMPLEX_PURPLE_DARK;
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/;

@@ -40,7 +40,7 @@ Object.assign(process.env, { AGENT_WORKER: "pi", AGENT_PI_ROOT: root, PI_CODING_
 delete process.env.AGENT_CHILD; delete process.env.AGENT_NO_DELEGATE;
 
 try {
-	const { default: extension, childArgs, resolveModel } = await import("../agent/extensions/agent/child.ts");
+	const { default: extension, childArgs, resolveModel } = await import("../agent/extensions/agent/subagents.ts");
 	const load = () => {
 		const tools = new Map();
 		extension({ on() {}, events: { on() {}, emit() {} }, registerTool: t => tools.set(t.name, t), getActiveTools: () => ["read", "bash", "codemode", "agent"], appendEntry() {}, sendMessage() {} });
@@ -125,7 +125,11 @@ require("node:readline").createInterface({ input: process.stdin }).once("line", 
 	const { message } = JSON.parse(line), lane = /-(A\\d+)$/.exec(process.cwd())?.[1];
 	const criteria = [...message.matchAll(/^(?:Criteria:\\n)?(\\d+)\\. /gm)].map(m => m[1]), task = /Your tasks?(?: now)?: (\\d+)/.exec(message)?.[1];
 	say({ type: "response", id: "task", success: true }); say({ type: "agent_start" });
-	const text = await require(process.env.SWARM_ACT)({ message, lane, task, criteria, fs, git });
+	const verdict = (missing = []) => JSON.stringify({
+		head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+		checks: criteria.map(Number).map(task => ({ task, status: missing.includes(task) ? "ISSUES" : "PASS", evidence: "fixture check " + task }))
+	});
+	const text = await require(process.env.SWARM_ACT)({ message, lane, task, criteria, fs, git, verdict });
 	say({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] } });
 	say({ type: "agent_end" }); say({ type: "agent_settled" });
 	process.stdin.on("end", () => process.exit(0));
@@ -165,8 +169,8 @@ require("node:readline").createInterface({ input: process.stdin }).once("line", 
 		};
 
 		// Four agents finish together; two of them changed the same line. Only that pair conflicts, and nothing is lost.
-		const team = await swarm("team", ["one", "two", "three", "four", "five (depends on 1, 2, 3, 4)"], 4, async ({ message, lane, task, criteria, fs, git }) => {
-			if (!lane) return JSON.stringify({ missing: criteria.filter(n => !fs.existsSync("t" + n)).map(Number) });
+		const team = await swarm("team", ["one", "two", "three", "four", "five (depends on 1, 2, 3, 4)"], 4, async ({ message, lane, task, criteria, fs, git, verdict }) => {
+			if (!lane) return verdict(criteria.filter(n => !fs.existsSync("t" + n)).map(Number));
 			const conflict = /conflicts with (\S+)\./.exec(message)?.[1];
 			if (conflict) { git("merge", conflict); fs.writeFileSync("shared", "from A1\nfrom A2\n"); git("add", "shared"); }
 			else if (task === "1" || task === "2") fs.writeFileSync("shared", "from " + lane + "\n");
@@ -175,27 +179,27 @@ require("node:readline").createInterface({ input: process.stdin }).once("line", 
 		}, {});
 		assert.equal(team.turns.filter(t => t.merged === "conflict").length, 1, "two integrations ran at once");
 		assert.equal(team.copies, 0);
-		assert.match(team.report, /Todas as tarefas confirmadas/);
+		assert.match(team.report, /\*\*Complete\*\*/);
 		assert.deepEqual(team.git("ls-tree", "--name-only", team.branch).split("\n"), ["mine", "shared", "t1", "t2", "t3", "t4", "t5", "tasks"]);
 		assert.equal(team.git("show", `${team.branch}:shared`), "from A1\nfrom A2", "one agent's work was lost in a conflict");
 		assert.ok(team.hooks().length > 0, "the project's merge hook did not run");
 		assert.equal(new Set(team.turns.filter(t => t.tasks.includes(5)).map(t => t.lane)).size, 1, "two agents got the same task");
 
 		// One agent satisfies every criterion while the other still works. What lands after that check is checked too.
-		const late = await swarm("late", ["one", "two"], 2, async ({ lane, criteria, fs }) => {
-			if (!lane) return JSON.stringify({ missing: fs.existsSync("broken") ? [1] : criteria.filter(n => !fs.existsSync("t" + n)).map(Number) });
+		const late = await swarm("late", ["one", "two"], 2, async ({ lane, criteria, fs, verdict }) => {
+			if (!lane) return verdict(fs.existsSync("broken") ? [1] : criteria.filter(n => !fs.existsSync("t" + n)).map(Number));
 			if (lane === "A1") { for (const n of [1, 2]) fs.writeFileSync("t" + n, ""); return "NOTE: both\nDONE: 1, 2"; }
 			const log = require("node:path").join(process.argv[process.argv.indexOf("--session-dir") + 1], "../log.jsonl");
 			while (!(fs.existsSync(log) && fs.readFileSync(log, "utf8").includes('"evaluated"'))) await new Promise(r => setTimeout(r, 20));
 			fs.writeFileSync("broken", "");
 			return "NOTE: more\nDONE: none";
 		});
-		assert.match(late.report, /Faltam: one/, "the report is about an older commit than the one delivered");
+		assert.match(late.report, /\*\*ISSUES\*\* · 1\. one/, "the report is about an older commit than the one delivered");
 		assert.equal(late.checked.at(-1).evaluated, late.git("rev-parse", late.branch));
 
 		// A2 changes the same line as A1, later. `next` is what it does with the conflict, one turn after the other.
-		const clash = next => `async ({ message, lane, task, criteria, fs, git }) => {
-			if (!lane) return JSON.stringify({ missing: criteria.filter(n => !fs.existsSync("t" + n)).map(Number) });
+		const clash = next => `async ({ message, lane, task, criteria, fs, git, verdict }) => {
+			if (!lane) return verdict(criteria.filter(n => !fs.existsSync("t" + n)).map(Number));
 			if (lane === "A2" && !fs.existsSync("t2")) while (!fs.existsSync("../" + require("node:path").basename(process.cwd()).slice(0, -3) + "/t1")) await new Promise(r => setTimeout(r, 20));
 			if (!fs.existsSync("t" + task)) { fs.writeFileSync("shared", "from " + lane + "\\n"); fs.writeFileSync("t" + task, ""); return "NOTE: did it\\nDONE: " + task; }
 			const branch = /conflicts with (\\S+)\\./.exec(message)?.[1], open = message.includes("still has conflicts in shared"), marked = () => fs.readFileSync("shared", "utf8").includes("<<<<<<<");
@@ -209,18 +213,18 @@ require("node:readline").createInterface({ input: process.stdin }).once("line", 
 		const cut = await swarm("cut", ["one", "two"], 2, clash(`if (branch) { git("merge", branch); return ""; } if (open && marked() && !fs.existsSync(".git-added")) { fs.writeFileSync(".git-added", ""); git("add", "-A"); return ""; } ${resolve}`));
 		clean(cut);
 		assert.deepEqual(cut.turns.filter(t => t.lane === "A2").map(t => t.merged), ["conflict", "unresolved", "unresolved", "merged"]);
-		assert.match(cut.report, /Todas as tarefas confirmadas/);
+		assert.match(cut.report, /\*\*Complete\*\*/);
 		assert.equal(cut.git("show", `${cut.branch}:shared`), "from A1\nfrom A2");
 
 		// Ended with the conflict pending: said in the message, kept in a branch, and /swarm resume goes on from there.
 		const pending = await swarm("pending", ["one", "two"], 2, clash(""));
 		const [, saved] = /- A2: .*no branch (\S+)/.exec(pending.report) ?? assert.fail(`nothing about A2's work: ${pending.report}`);
-		assert.match(pending.report, /Faltam: two/);
+		assert.match(pending.report, /\*\*ISSUES\*\* · 2\. two/);
 		assert.equal(pending.git("show", `${saved}:shared`), "from A2");
 		const resumed = await pending.resume(clash(resolve));
 		const retry = resumed.turns.slice(pending.turns.length).filter(t => t.tasks.includes(2));
 		assert.deepEqual([...new Set(retry.map(t => t.lane))], ["A2"], "resume reassigned A2's unfinished task");
-		assert.match(resumed.report, /Todas as tarefas confirmadas/);
+		assert.match(resumed.report, /\*\*Complete\*\*/);
 		assert.doesNotMatch(resumed.report, /- A2: /);
 		assert.equal(resumed.git("show", `${resumed.branch}:shared`), "from A1\nfrom A2");
 		clean(resumed);
@@ -233,29 +237,29 @@ require("node:readline").createInterface({ input: process.stdin }).once("line", 
 
 		// The project's hook refuses A2's commit: A1 goes on, A2 is told and tries again. Never past the hook.
 		const strict = { hook: `if grep -q bad t2 2>/dev/null; then echo 't2 is bad' >&2; exit 1; fi` };
-		const refusing = fix => `async ({ message, lane, task, criteria, fs }) => {
-			if (!lane) return JSON.stringify({ missing: criteria.filter(n => !fs.existsSync("t" + n)).map(Number) });
+		const refusing = fix => `async ({ message, lane, task, criteria, fs, verdict }) => {
+			if (!lane) return verdict(criteria.filter(n => !fs.existsSync("t" + n)).map(Number));
 			if (task !== "2") { fs.writeFileSync("t" + task, ""); return "NOTE: did it\\nDONE: " + task; }
 			fs.writeFileSync("t2", ${fix} && message.includes("refused the commit") ? "good" : "bad");
 			return "NOTE: did it\\nDONE: 2";
 		}`;
 		const fixed = await swarm("fixed", ["one", "two", "three (depends on 1)", "four (depends on 3)"], 2, refusing(true), { ...strict, left: 0 });
-		assert.match(fixed.report, /Todas as tarefas confirmadas/);
+		assert.match(fixed.report, /\*\*Complete\*\*/);
 		assert.deepEqual(fixed.turns.filter(t => t.lane === "A2").slice(0, 2).map(t => t.merged), ["refused", "merged"]);
 		assert.equal(fixed.git("show", `${fixed.branch}:t2`), "good");
 		assert.ok(!["log.jsonl", "state.json"].some(file => readFileSync(join(fixed.dir, file), "utf8").includes("t2 is bad")), "a hook's output was written to the swarm's files");
 		const refused = await swarm("refused", ["one", "two", "three (depends on 1)"], 2, refusing(false), { ...strict, left: 1 });
-		assert.match(refused.report, /Faltam: two\n/, "a refused commit counted as done, or ended the others");
+		assert.match(refused.report, /\*\*ISSUES\*\* · 2\. two —/, "a refused commit counted as done, or ended the others");
 		assert.deepEqual(refused.git("ls-tree", "--name-only", refused.branch).split("\n"), ["mine", "shared", "t1", "t3", "tasks"]);
 		assert.equal(readFileSync(join(/- A2: .*na cópia (.+)$/m.exec(refused.report)[1], "t2"), "utf8"), "bad");
 
 		// The verifier gave no verdict, or left files in the shared copy: neither is a confirmation, and the files stay.
-		const silent = act => `async ({ lane, criteria, fs }) => { if (!lane) { ${act} } fs.writeFileSync("t1", ""); return "NOTE: did it\\nDONE: 1"; }`;
+		const silent = act => `async ({ lane, criteria, fs, verdict }) => { if (!lane) { ${act} } fs.writeFileSync("t1", ""); return "NOTE: did it\\nDONE: 1"; }`;
 		const unsure = await swarm("unsure", ["one"], 1, silent(`return "I could not tell.";`));
-		assert.doesNotMatch(unsure.report, /confirmadas no|Todas as/);
-		assert.match(unsure.report, /não foi verificado[^]*\/swarm resume/);
-		const litter = await swarm("litter", ["one"], 1, silent(`fs.writeFileSync("report.txt", "x"); return '{"missing":[]}';`), { left: 1 });
-		assert.doesNotMatch(litter.report, /Todas as/);
+		assert.doesNotMatch(unsure.report, /\*\*Complete\*\*|\*\*PASS\*\*/);
+		assert.match(unsure.report, /\*\*GAP\*\*[^]*\/swarm resume/);
+		const litter = await swarm("litter", ["one"], 1, silent(`fs.writeFileSync("report.txt", "x"); return verdict();`), { left: 1 });
+		assert.doesNotMatch(litter.report, /\*\*Complete\*\*/);
 		assert.ok(readFileSync(join(/- cópia comum: .* em (.+)$/m.exec(litter.report)[1], "report.txt"), "utf8"));
 
 		// What a resumed swarm reads from disk is checked: a commit that is not one, or a folder that is not its copy, stops it untouched.
@@ -273,12 +277,12 @@ require("node:readline").createInterface({ input: process.stdin }).once("line", 
 		unsure.git("worktree", "remove", join(tmpdir(), `swarm-${unsure.branch.slice(6)}`));
 		// Names and paths in the file are ignored: a normal resume only asks the verifier again.
 		writeFileSync(state, JSON.stringify({ ...JSON.parse(good), lanes: [{ ...JSON.parse(good).lanes[0], name: "x", wt: join(temp, "elsewhere") }] }));
-		assert.match((await unsure.resume(silent(`return '{"missing":[]}';`))).report, /Todas as tarefas confirmadas/);
+		assert.match((await unsure.resume(silent(`return verdict();`))).report, /\*\*Complete\*\*/);
 
 		// An agent's note is stored as it was written.
 		const note = `don't "quote" me: 50% of $PRICE, a\\b and  two spaces (more) #1 — é!`;
-		const literal = await swarm("literal", ["one"], 1, `async ({ lane, criteria, fs }) => {
-			if (!lane) return JSON.stringify({ missing: criteria.filter(n => !fs.existsSync("t" + n)).map(Number) });
+		const literal = await swarm("literal", ["one"], 1, `async ({ lane, criteria, fs, verdict }) => {
+			if (!lane) return verdict(criteria.filter(n => !fs.existsSync("t" + n)).map(Number));
 			fs.writeFileSync("t1", ""); return "NOTE: " + ${JSON.stringify(note)} + "\\nDONE: 1";
 		}`);
 		assert.equal(literal.git("log", "-1", "--format=%s", literal.branch), `A1: ${note}`);

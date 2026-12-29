@@ -64,7 +64,7 @@ try {
   chmodSync(join(home, '.local/bin/agent'), 0o755);
   const links = join(home, '.agents/skills'); mkdirSync(links, { recursive: true });
   symlinkSync(join(home, '.local/share/pi-overlay/skills/megamind'), join(links, 'megamind'), 'junction');
-  symlinkSync(join(home, '.local/share/pi-overlay/skills/prometheus'), join(links, 'prometheus'), 'junction');
+  symlinkSync(join(home, '.local/share/pi-overlay/skills/retired-skill'), join(links, 'retired-skill'), 'junction');
   symlinkSync('/unrelated', join(links, 'custom'), 'junction');
   const durable = join(source, 'durable-sessions/12345678-1234-4234-8234-123456789abc');
   // SQLite can flush the mapped -shm file after the first snapshot. Keep the WAL
@@ -125,7 +125,7 @@ try {
     assert.equal(forwarded.status, 0, forwarded.stderr);
     assert.equal(forwarded.stdout, expected);
   }
-  assert.ok(!existsSync(join(links, 'prometheus'))); assert.equal(readlinkSync(join(links, 'custom')), '/unrelated');
+  assert.ok(!existsSync(join(links, 'retired-skill'))); assert.equal(readlinkSync(join(links, 'custom')), '/unrelated');
   put(join(dest, personalResources[0]), 'Agent skill edited locally');
   const after = snapshot(home), repeated = run();
   assert.equal(repeated.copied.length, 0);

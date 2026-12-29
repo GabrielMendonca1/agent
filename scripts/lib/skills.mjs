@@ -1,8 +1,7 @@
 /**
  * Skills padrão do Agent.
  *
- * O Agent leva as skills de `skills/` deste repositório (contrato:
- * prometheus/docs/reference/skills-distribution.md). A cada ativação o updater copia essas skills
+ * O Agent leva as skills de `skills/` deste repositório. A cada ativação o updater copia essas skills
  * para `<store>/skills` e garante que esse caminho esteja em `skills[]` do `settings.json` do Pi.
  * É a única entrada que o Agent escreve ali; ele nunca mexe em `~/.pi/agent/skills`,
  * `~/.agents/skills` nem `~/.claude/skills`.

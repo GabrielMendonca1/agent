@@ -42,7 +42,8 @@ export function pinEntry(entry, pin) {
   const sign = /^[+\-!]/.test(entry) ? entry[0] : '';
   const raw = entry.slice(sign.length);
   const path = raw === '~' || raw.startsWith('~/') ? join(homedir(), raw.slice(1)) : raw;
-  if (!isAbsolute(path)) return entry;
+  // Most settings already point at this physical release; avoid resolving its parents for each entry.
+  if (!isAbsolute(path) || under(path, pin.artifactRoot) !== null) return entry;
   let mapped = null;
   for (const releases of new Set([pin.releasesDir, real(pin.releasesDir)])) {
     const rest = under(path, releases);
@@ -61,6 +62,12 @@ export function pinEntry(entry, pin) {
     }
   }
   if (mapped === null) return entry;
+  // A session opened on this build can reread settings after a rollback to the old filenames.
+  if (dirname(mapped) === join(pin.agentRoot, 'extensions', 'agent')) {
+    const file = basename(mapped);
+    if (file === 'child.ts') mapped = join(dirname(mapped), 'subagents.ts');
+    if (file === 'meter.ts') mapped = join(dirname(mapped), 'limits.ts');
+  }
   // Something the newer artifact added does not exist here: it is not this build's to load.
   if ((sign === '' || sign === '+') && !existsSync(mapped)) return null;
   return sign + mapped;

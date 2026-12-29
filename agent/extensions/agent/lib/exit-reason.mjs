@@ -1,14 +1,14 @@
 // Why a run ended, read from its event stream (Pi `--mode json` or RPC). One word per cause,
 // so the bench and the parent of a child can tell a finished answer from a run that was stopped.
 //   done        the model ended its turn with an answer
-//   budget      the meter refused tool calls because the USD budget was spent
-//   time-limit  the meter refused tool calls because the time limit was over
+//   budget      the host refused tool calls because the USD budget was spent
+//   time-limit  the host refused tool calls because the time limit was over
 //   length      the last response hit the output token limit
 //   error       the provider failed after Pi's retries
 //   aborted     the run was cancelled
 //   incomplete  the stream ended without any of the above (process died or was killed)
 
-// The meter's refusals. Their opening words are what the tracker matches.
+// The host's refusals. Their opening words are what the tracker matches.
 export const budgetRefusal = (usd) => `Budget reached: the budget of $${usd.toFixed(2)} for this run is spent. Only the user can raise it.`;
 export const timeRefusal = (minutes) => `Time limit reached: the limit of ${formatMinutes(minutes)} for this run is over. Only the user can raise it.`;
 const LIMITS = [["budget", /^Budget reached: /], ["time-limit", /^Time limit reached: /]];

@@ -59,7 +59,8 @@ export const AGENT_TREE = "agent";
  * é a mesma extensão que `tui`: tratar como nome distinto carregaria as duas.
  */
 // Read-only alias for existing personal extension paths/settings.
-export const LEGACY_EXTENSION_NAMES = { "project-prompt": ["juice"], tui: ["garime-tui"], megamind: ["arca-megamind"] };
+export const RENAMED_AGENT_FILES = { limits: ["meter"], subagents: ["child"] };
+export const LEGACY_EXTENSION_NAMES = { ...RENAMED_AGENT_FILES, "project-prompt": ["juice"], tui: ["garime-tui"], megamind: ["arca-megamind"] };
 export const legacyNamesOf = (name) => LEGACY_EXTENSION_NAMES[name] ?? [];
 /** Marcador da pasta de papéis: diz quais `.md` são do Agent e podem ser atualizados. */
 export const AGENTS_MARKER = ".agent-agents.json";

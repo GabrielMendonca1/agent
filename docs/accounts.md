@@ -65,7 +65,7 @@ For separate histories, use separate profiles or OS accounts, not just different
 2. **Check what already happened.** Inspect the diff, job status or external receipt before retrying. A failed stream does not imply that a command, charge or deployment failed. Never blindly replay a side effect.
 3. **Resume deliberately.** In the same directory use `agent -r` or `/resume` to select the saved conversation with the same authorized account. Ask: *“Check which steps completed. Report any uncertain side effects before continuing.”* If policy requires a new account or provider, decide first whether the **entire history** can go there. If not, start a new conversation with an approved summary. `--no-session` runs have no saved conversation to resume.
 
-`/budget 5` sets a local USD estimate for the run. The [meter](../agent/extensions/agent/meter.ts) checks spending at tool calls, so a request can overshoot. It isn't a provider billing cap, an account balance or a reservation across concurrent runs. `/cache` reports cache activity, not remaining subscription quota. The provider is authoritative for charges and resets.
+`/budget 5` sets a local USD estimate for the run. The [limits extension](../agent/extensions/agent/limits.ts) checks spending at tool calls, so a request can overshoot. It isn't a provider billing cap, an account balance or a reservation across concurrent runs. `/cache` reports cache activity, not remaining subscription quota. The provider is authoritative for charges and resets.
 
 ## Credential mirroring
 

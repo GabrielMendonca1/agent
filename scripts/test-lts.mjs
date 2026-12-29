@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Gate for the LTS harness: the prompt, the meter, the boundary rules and the skills line.
+// Gate for the LTS harness: the prompt, usage accounting, the boundary rules and the skills line.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLOSED_LINES, OPEN_LINE, canonical, fileDenial, parseGrants, quietEnv, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
 import { budgetRefusal, exitTracker, timeRefusal } from "../agent/extensions/agent/lib/exit-reason.mjs";
-import { addUsage, meterLine } from "../agent/extensions/agent/lib/meter-line.mjs";
+import { addUsage } from "../agent/extensions/agent/lib/usage.mjs";
 import { runChild } from "../agent/extensions/agent/lib/run-child.mjs";
 import { compactAt, withCompactAt } from "../agent/core/compact-at.mjs";
 import { headAndTail } from "../agent/extensions/agent/lib/shell-output.mjs";
@@ -21,12 +21,9 @@ const home = realpathSync(homedir());
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "lts-gate-")));
 const outside = join(home, ".lts-gate-probe-" + process.pid);
 try {
-	// Meter: one line of facts; the budget appears only when one is set.
+	// Usage accounting is independent of model-visible tool results.
 	const total = addUsage({ input: 0, cached: 0, output: 0, cost: 0 }, { input: 1200, cacheRead: 48000, cacheWrite: 800, output: 950, cost: { total: 1.416 } });
 	assert.deepEqual(total, { input: 50000, cached: 48000, output: 950, cost: 1.416 });
-	assert.equal(meterLine({ turn: 3, context: 48200, ...total, minutes: 6.6 }), "[harness] turn 3 | context 48.2k tokens | total in 50.0k (cached 48.0k) out 950 | $1.42 | 7 min elapsed");
-	assert.match(meterLine({ turn: 3, context: null, ...total, minutes: 0, budget: 5 }), /context \? tokens.*\| budget \$3\.58 left$/);
-	assert.match(meterLine({ turn: 1, context: 1, ...total, minutes: 4.2, timeLimit: 10 }), /\| time limit 6 min left$/);
 
 	// How a run ended, from its events: a limit refusal wins over the answer the model gives after it.
 	const ended = (...events) => { const t = exitTracker(); for (const e of events) t.record(e); return t.reason(); };
@@ -135,14 +132,14 @@ try {
 	assert.equal(skillsLine([]), "");
 
 	const harness = readFileSync(join(repo, "agent", "extensions", "agent", "lib", "harness-prompt.md"), "utf8").trim();
-	assert.ok(harness.length < 700 && harness.split("\n").length === 8 && harness.includes(OPEN_LINE));
+	assert.ok(harness.length < 700 && harness.split("\n").length === 6 && harness.includes(OPEN_LINE));
 	assert.equal(harnessPrompt("", false), harness);
 	assert.equal(harnessPrompt("", true), harness.replace(OPEN_LINE, CLOSED_LINES));
 	const personal = `<skills>My own rules.</skills> ${OPEN_LINE}`;
 	assert.equal(harnessPrompt(personal, true), harnessPrompt("", true) + "\n\n" + personal);
 	// What ships is what the two extension trees contain.
 	const tree = (dir) => readdirSync(join(repo, "agent", "extensions", dir)).sort();
-	assert.deepEqual(tree("agent"), ["accounts.ts", "boundary.ts", "child.ts", "lib", "meter.ts", "mm.ts", "prompt.ts", "tui", "whimsical.ts"]);
+	assert.deepEqual(tree("agent"), ["accounts.ts", "boundary.ts", "lib", "limits.ts", "mm.ts", "prompt.ts", "subagents.ts", "tui", "whimsical.ts"]);
 	assert.deepEqual(tree("brain-live"), ["cache-keeper.ts", "lib"]);
 	// Megamind: every item reaches the model labelled with sender, kind, company, project and whether a reply is awaited.
 	const ask = hubMessage({ kind: "request", id: "r1", author_kind: "agent", from_label: "pi sushi@B", from_owner_name: "Bernardo", project_id: "sushi", title: "Get In", body: "answer each point" }, "omni");

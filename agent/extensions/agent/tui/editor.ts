@@ -229,6 +229,16 @@ export class AgentEditor extends CustomEditor {
 	 * normal (aborta streaming/bash se houver); o segundo, dentro da janela, limpa.
 	 */
 	handleInput(data: string): void {
+		// Pi routes keys to the focused editor. Keep our image markers atomic without
+		// intercepting Backspace in dialogs or walking the private TUI layout tree.
+		if (data === "\x7f" || data === "\x08") {
+			const { line, col } = this.getCursor();
+			const marker = /\[Image #\d+\]$/.exec(this.getLines()[line]?.slice(0, col) ?? "");
+			if (marker) {
+				for (let i = 0; i < marker[0].length; i++) super.handleInput("\x7f");
+				return;
+			}
+		}
 		try {
 			if (!this.picker && !isKeyRelease(data) && matchesKey(data, Key.tab) && /^\/sk(?:ill)?$/.test(this.getText())) {
 				this.setText("/skill:");

@@ -11,6 +11,11 @@ import { isChild } from "../../core/client.mjs";
 import { CompactionEpoch, branchOf } from "./lib/compaction-epoch.ts";
 
 const MAX_IDLE_PINGS = 3;
+// Persist only numerical totals by refresh number. Never store prompts, paths or pause history.
+function pingTotals() {
+  return { attempts: 0, hits: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, costUsd: 0, returns: 0, reused: 0 };
+}
+type PingTotals = ReturnType<typeof pingTotals>;
 const SPEND_RETENTION_MS = 30 * 24 * 3600 * 1000;
 
 type Payload = Record<string, any>;
@@ -88,6 +93,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   let idleSince: number | undefined;
   let warmUntil: number | undefined;
   let stats = { pings: 0, misses: 0, cost: 0, estimatedCost: 0 };
+  let byPing = Array.from({ length: MAX_IDLE_PINGS }, pingTotals);
+  // Each refresh extends only the interval *after* the preceding TTL would have expired.
+  const windows: { from: number; until: number; totals: PingTotals }[] = [];
+  let returning: PingTotals | undefined;
   let sessionId: string | undefined;
   let lastSkip: string | undefined;
   let ctxRef: ExtensionContext | undefined;
@@ -106,28 +115,41 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   // Fim REAL da compactação: o host durável não emite `session_compact`, então o orçamento de
   // adiamento é liberado ao ver a entrada de compactação confirmada no branch ativo.
   const epoch = new CompactionEpoch();
-  // Uma leitura do branch por decisão de compactação (nunca em laço nem por timer).
-  function noteCompactionDone(ctx: ExtensionContext) {
-    if (!epoch.observe(branchOf(ctx))) return;
+  let checkBeforeRequest = false;
+  // The keeper's own idle compaction already called forget(). Don't cancel its completion callback.
+  function compacted() {
+    checkBeforeRequest = false;
     deferredTurns = 0;
+    if (last) forget();
+  }
+  function noteCompactionDone(ctx: ExtensionContext) {
+    if (epoch.observe(branchOf(ctx))) compacted();
   }
 
   const keeperDir = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".agent"), "cache-keeper");
   const spendDir = join(keeperDir, "spend");
   const spendPath = (id: string) => join(spendDir, createHash("sha256").update(id).digest("hex") + ".json");
   const loadSpend = (id: string | undefined): number => {
+    byPing = Array.from({ length: MAX_IDLE_PINGS }, pingTotals);
     if (id === undefined) return 0;
     try {
-      const { estimatedCost } = JSON.parse(readFileSync(spendPath(id), "utf8"));
+      const { estimatedCost, byPing: saved } = JSON.parse(readFileSync(spendPath(id), "utf8"));
+      byPing.forEach((row, i) => {
+        for (const k of Object.keys(row) as (keyof PingTotals)[]) {
+          const value = saved?.[i]?.[k];
+          if (Number.isFinite(value) && value >= 0) row[k] = value;
+        }
+      });
       return Number.isFinite(estimatedCost) && estimatedCost >= 0 ? estimatedCost : 0;
     } catch { return 0; }
   };
-  const saveSpend = (id: string, estimatedCost: number) => {
-    const path = spendPath(id);
+  const saveSpend = () => {
+    if (sessionId === undefined) return;
+    const path = spendPath(sessionId);
     const tmp = `${path}.${randomUUID()}.tmp`;
     try {
       mkdirSync(spendDir, { recursive: true });
-      writeFileSync(tmp, JSON.stringify({ estimatedCost }) + "\n");
+      writeFileSync(tmp, JSON.stringify({ estimatedCost: stats.estimatedCost, byPing }) + "\n");
       renameSync(tmp, path);
     } catch {
       try { unlinkSync(tmp); } catch { /* best-effort */ }
@@ -202,6 +224,17 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   pi.on("before_provider_request", ({ payload: p }, ctx) => {
     if (ctx) syncSession(ctx);
     if (refreshController || !isPayload(p)) return;
+    // A new request after a durable compaction belongs to the new prefix; don't
+    // discard it at the next refresh just because the host skipped session_compact.
+    if (checkBeforeRequest && ctx) {
+      checkBeforeRequest = false;
+      noteCompactionDone(ctx);
+    }
+    if (windows.length) {
+      const now = Date.now();
+      returning = sameModel(last?.model, ctx?.model) ? windows.find(w => w.from <= now && now < w.until)?.totals : undefined;
+      windows.length = 0;
+    }
     const next = fingerprint(p);
     requestBreak = prevFp ? firstChangedSegment(prevFp, next) : undefined;
     prevFp = next;
@@ -227,6 +260,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   function forget() {
     endCycle();
     last = undefined;
+    captureFinal = false;
+    windows.length = 0;
+    returning = undefined;
     warmUntil = undefined;
     status(undefined);
   }
@@ -251,7 +287,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   }
   const sessionCapLabel = "teto da sessão";
 
-  async function refresh(ctx: ExtensionContext): Promise<boolean> {
+  async function refresh(ctx: ExtensionContext, index = 0): Promise<boolean> {
+    // Durable hosts may not emit session_compact. Check the committed branch before replaying.
+    noteCompactionDone(ctx);
     const model: any = ctx.model;
     if (!last || !model) return false;
     // Guarda no momento do ping (ctx é mutável): mesmo provider/modelo/API do request guardado.
@@ -273,7 +311,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
     }
     // Reserve before sending: even a failed request may have reached the provider.
     stats.estimatedCost += plan.worstCaseUsd;
-    if (sessionId !== undefined) saveSpend(sessionId, stats.estimatedCost);
+    const totals = byPing[index];
+    totals.attempts++;
+    saveSpend();
     const refreshCycle = cycle;
     let kill: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -300,6 +340,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
       const hit = prompt > 0 && (u.cacheRead ?? 0) >= 0.9 * prompt;
       if (process.env.AGENT_CACHE_KEEPER_TEST === "1") process.stderr.write(`cache-keeper usage: ${JSON.stringify(u)} stop=${response?.stopReason} err=${response?.errorMessage ?? ""}\n`);
       if (!hit) stats.misses += 1;
+      else totals.hits++;
+      for (const key of ["input", "cacheRead", "cacheWrite", "output"] as const) totals[key] += u[key] ?? 0;
+      totals.costUsd += u.cost?.total ?? 0;
+      // A miss can cost more than the reservation. Don't spend that difference twice.
+      stats.estimatedCost += Math.max(0, (u.cost?.total ?? 0) - plan.worstCaseUsd);
+      saveSpend();
       return hit;
     } catch (error) {
       if (refreshCycle !== cycle) return false;
@@ -331,7 +377,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
       syncSession(ctx);
       if (scheduledCycle !== cycle || idleSince === undefined) return;
       // A sleeping laptop can wake long after the TTL. Don't pay for a cold write.
-      const ok = Date.now() < base && await refresh(ctx);
+      const index = MAX_IDLE_PINGS - remaining;
+      const ok = Date.now() < base && await refresh(ctx, index);
       if (scheduledCycle !== cycle) return;
       if (!ok) {
         planIdleCompaction(ctx, Date.now());
@@ -340,6 +387,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
         return;
       }
       warmUntil = Date.now() + ttl * 1000;
+      windows.push({ from: base, until: warmUntil, totals: byPing[index] });
       schedule(ctx, remaining - 1);
     }, Math.max(1000, at - Date.now()));
     timer.unref?.();
@@ -361,6 +409,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
     requestBreak = undefined;
     deferredTurns = 0;
     idleCompacting = false;
+    checkBeforeRequest = false;
     decidido = new WeakMap();
     sessionId = ctx.sessionManager?.getSessionId?.();
     stats = { pings: 0, misses: 0, cost: 0, estimatedCost: loadSpend(sessionId) };
@@ -377,10 +426,18 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   // J — quebra de cache com causa: resposta que leu < 50% do prompt depois de um request anterior.
   pi.on("message_end", (event: any) => {
     const m = event?.message;
-    if (refreshController || m?.role !== "assistant" || !m.usage || !requestBreak) return;
+    if (refreshController || m?.role !== "assistant") return;
+    const row = returning;
+    returning = undefined;
+    if (!m.usage) return;
     const u = m.usage;
     const prompt = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
-    if (prompt < 2048 || (u.cacheRead ?? 0) >= 0.5 * prompt) return;
+    if (row && prompt > 0) {
+      row.returns++;
+      if ((u.cacheRead ?? 0) >= 0.9 * prompt) row.reused++;
+      saveSpend();
+    }
+    if (!requestBreak || prompt < 2048 || (u.cacheRead ?? 0) >= 0.5 * prompt) return;
     lastDrop = requestBreak;
     status();
   });
@@ -433,11 +490,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
   const deferCompaction = (event: any, ctx: ExtensionContext) => gateCompaction(event, ctx).action === "defer";
   pi.on("session_before_compact", (event: any, ctx: ExtensionContext) => {
     if (deferCompaction(event, ctx)) return { cancel: true };
+    checkBeforeRequest = true;
   });
   // Host clássico: o evento chega. `sync` adota a entrada já gravada para a observação não
   // contar a MESMA compactação de novo no próximo gate.
   pi.on("session_compact", (_e: any, ctx: ExtensionContext) => {
-    deferredTurns = 0;
+    compacted();
     epoch.sync(branchOf(ctx));
   });
 
@@ -501,8 +559,14 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 
   pi.registerCommand("cache", {
     description: "Estado do cache-keeper: prazo, pings e orçamento",
-    handler: async (_args: string, ctx: ExtensionContext) => {
+    handler: async (args: string, ctx: ExtensionContext) => {
       syncSession(ctx);
+      if (args?.trim() === "details") {
+        ctx.ui.notify(byPing.map((p, i) =>
+          `#${i + 1}: ${p.attempts} attempts, ${p.hits} hits, $${p.costUsd.toFixed(4)} reported · ${p.reused}/${p.returns} returns ≥90% cached in extended window`
+        ).join("\n"), "info");
+        return;
+      }
       const ttl = last && ttlOf(last.payload);
       ctx.ui.notify([
         ttl ? `TTL ${ttl === 3600 ? "1 h" : "5 min"} · até ${MAX_IDLE_PINGS} pings por pausa` : "Sem payload Anthropic em cache",

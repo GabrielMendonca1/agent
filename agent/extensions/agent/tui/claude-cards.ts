@@ -275,7 +275,7 @@ export function describeResult(
 	st: Styles,
 	context: { isError: boolean; cwd?: string },
 ): ResultBody {
-	// Pi returns file contents in the first block. The meter appends a separate block,
+	// Pi returns file contents in the first block. Older sessions may have a meter block,
 	// which is neither a source line nor part of the file preview.
 	const text = toolName === "read" && !context.isError ? result?.content?.[0]?.text ?? "" : resultText(result);
 	const lines = textLines(text);
@@ -374,9 +374,9 @@ function thinkingLines(width: number, st: Styles, text: string, cardPad: number)
 class Live implements Renderable {
 	#key = "";
 	#lines: string[] = [];
-	constructor(private readonly build: (width: number) => string[]) {}
+	constructor(private readonly id: string, private readonly build: (width: number) => string[]) {}
 	render(width: number): string[] {
-		const key = `${width}:${activityVersion()}`;
+		const key = `${width}:${activityVersion(this.id)}`;
 		if (key !== this.#key) {
 			this.#lines = this.build(width);
 			this.#key = key;
@@ -405,11 +405,11 @@ export function claudeRenderers(): {
 				isError: Boolean(context?.isError),
 			};
 			cards.set(id, card);
-			touchActivity();
+			touchActivity(id);
 			if (!expanded) {
 				// A card inside a run is drawn by the run's first card; it shows nothing itself
 				// (an empty card also skips the blank line Pi puts above every card).
-				return new Live((width) => {
+				return new Live(id, (width) => {
 					if (followsTool(id)) return [];
 					const st = stylesFor(theme);
 					const { cardPad, gapTool } = layoutFor();
@@ -444,7 +444,7 @@ export function claudeRenderers(): {
 			const expanded = Boolean(options?.expanded ?? context?.expanded);
 			const known = cards.get(id);
 			if (known) cards.set(id, { ...known, result, isError: Boolean(context?.isError), status: statusOf(context) });
-			touchActivity();
+			touchActivity(id);
 			// Collapsed, the header (and an error line) come from renderCall.
 			if (!expanded) return new Lines(() => []);
 			return new Lines((width) => {
