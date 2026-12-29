@@ -67,12 +67,12 @@ export function modelSwitchEstimate({ from, to, tokens, ttlSeconds = 300, warm =
  */
 export function warmPlan(payload, { model, promptTokens = 0, ttlSeconds = 300, capShare = 0.25, maxPingUsd = 0.5, sessionSpentUsd = 0, maxSessionUsd = 5 } = {}) {
   if (!payload || typeof payload !== 'object') return { action: 'skip', reason: 'no-payload' };
-  const sessionCap = { action: 'skip', reason: 'session-cost-cap' };
+  const sessionCap = /** @type {const} */ ({ action: 'skip', reason: 'session-cost-cap' });
   if (sessionSpentUsd >= maxSessionUsd) return sessionCap;
   // Context usage is unknown just after compaction. Never price a replay as an empty prompt.
   if (!Number.isFinite(promptTokens) || promptTokens <= 0) return { action: 'skip', reason: 'unknown-usage' };
   const replay = (maxTokens, worstCaseUsd) => sessionSpentUsd + worstCaseUsd > maxSessionUsd
-    ? sessionCap : { action: 'replay', maxTokens, worstCaseUsd };
+    ? sessionCap : /** @type {const} */ ({ action: 'replay', maxTokens, worstCaseUsd });
   const thinking = payload.thinking;
   const read = readCost(model, promptTokens) ?? 0;
   const out = perToken(model, 'output');
@@ -81,9 +81,10 @@ export function warmPlan(payload, { model, promptTokens = 0, ttlSeconds = 300, c
     if (worst > maxPingUsd) return { action: 'skip', reason: 'cost-cap' };
     return replay(1, worst);
   }
-  if (thinking.type === 'enabled' && Number.isSafeInteger(thinking.budget_tokens) && thinking.budget_tokens > 0) {
+  const budget = thinking.budget_tokens ?? 0;
+  if (thinking.type === 'enabled' && Number.isSafeInteger(budget) && budget > 0) {
     if (out === undefined) return { action: 'skip', reason: 'thinking-budget' };
-    const maxTokens = thinking.budget_tokens + 1;
+    const maxTokens = budget + 1;
     const worst = read + maxTokens * out;
     const avoided = rebuildCost(model, promptTokens, ttlSeconds).usd ?? 0;
     if (worst > maxPingUsd) return { action: 'skip', reason: 'cost-cap' };

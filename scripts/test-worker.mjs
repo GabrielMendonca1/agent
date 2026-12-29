@@ -2,7 +2,7 @@
 // Delegated runs on Pi Durable: they survive a kill, repeat no command, respect limits and return to their session.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeAnthropic } from "./lib/fake-anthropic.mjs";
@@ -58,6 +58,22 @@ try {
 		assert.equal(next.exit, "done");
 		assert.match(JSON.stringify(fake.requests[3].payload.messages), /finished.*and now\?/);
 		assert.equal(next.usage.input, 10, "usage counts this turn only");
+	}
+
+	// The system gave a leftover command's pid to another program: that one is not ours to stop.
+	{
+		const { cwd, dir } = place("recycled");
+		await model([{ text: "fine" }]);
+		const other = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+		const file = join(dir, "running", "1");
+		mkdirSync(join(dir, "running"), { recursive: true });
+		writeFileSync(file, String(other.pid));
+		const before = new Date(Date.now() - 3_600_000);
+		utimesSync(file, before, before);
+		assert.equal((await runWorker({ dir, job: job(cwd) })).exit, "done");
+		const alive = other.exitCode === null && other.signalCode === null;
+		other.kill("SIGKILL");
+		assert.ok(alive, "an unrelated process was killed");
 	}
 
 	// Cancelling stops the command; a budget lets the model answer once and then ends the run.

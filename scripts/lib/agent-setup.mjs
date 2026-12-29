@@ -170,12 +170,12 @@ export function themesIn(dir) {
 }
 
 /** Nomes que o usuário já carrega por uma lista de settings, ignorando o que o Agent instalou. */
-function namesFromSettings(entries, ownRoot) {
+function namesFromSettings(entries, ownPrefix) {
 	const names = new Set();
 	for (const entry of entries) {
 		if (typeof entry !== "string" || DISABLED.test(entry)) continue;
 		const path = entry.startsWith("+") ? entry.slice(1) : entry;
-		if (resolve(path).startsWith(ownRoot)) continue;
+		if (resolve(path).startsWith(ownPrefix)) continue;
 		names.add(entryName(path));
 	}
 	return names;
@@ -416,14 +416,14 @@ export function syncAgentSetup({ sourceRoot, store, agentDir, homeDir, log = con
 
 	const target = resolve(join(store, AGENT_DIR));
 	replaceTree(source, target);
-	const ownRoot = `${target}${sep}`;
+	const ownPrefix = `${target}${sep}`;
 
 	const originalExtensions = asList(settings.extensions);
 	const settingsExtensions = originalExtensions.filter((entry) =>
-		typeof entry !== "string" || !resolve(entry).startsWith(ownRoot));
+		typeof entry !== "string" || !resolve(entry).startsWith(ownPrefix));
 	const taken = new Set([
 		...extensionsIn(join(agentDir, EXTENSIONS_SUBDIR)).map((extension) => extension.name),
-		...namesFromSettings(settingsExtensions, ownRoot),
+		...namesFromSettings(settingsExtensions, ownPrefix),
 		...disabledNames(settingsExtensions),
 	]);
 	// Entrada já presente (ativação anterior) não é recolocada: a lista não cresce a cada update.
@@ -440,7 +440,7 @@ export function syncAgentSetup({ sourceRoot, store, agentDir, homeDir, log = con
 	const themesDir = join(target, THEMES_SUBDIR);
 	const originalThemes = asList(settings.themes);
 	const settingsThemes = originalThemes.filter((entry) =>
-		typeof entry !== "string" || !resolve(entry).startsWith(ownRoot));
+		typeof entry !== "string" || !resolve(entry).startsWith(ownPrefix));
 	const themeInstall = installThemes({ source: themesDir, agentDir, settingsThemes, homeDir, log });
 	const skippedThemes = themeInstall.skipped;
 	const newThemeEntries = themeInstall.installed;

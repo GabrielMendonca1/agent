@@ -143,7 +143,7 @@ function fixtureStore(name, currentTarget) {
 	writeFileSync(join(store, "current", "bin", "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 	if (currentTarget) {
 		rmSync(join(store, "current"), { recursive: true, force: true });
-		symlinkSync(currentTarget, join(store, "current"));
+		symlinkSync(currentTarget, join(store, "current"), "junction");
 	}
 	return store;
 }
@@ -231,8 +231,8 @@ test("prepare instala o artefato completo, com agentRoot=artifactRoot/agent e ma
 });
 
 test("o artefato é imutável no disco e não cria configuração, ledger nem launcher", () => {
-	assert.equal(statSync(join(prepared.agentRoot, RUNTIME_PRELOAD)).mode & 0o222, 0, "arquivo do artefato não pode ser gravável");
-	assert.equal(statSync(prepared.manifestPath).mode & 0o222, 0);
+	if (process.platform !== "win32") assert.equal(statSync(join(prepared.agentRoot, RUNTIME_PRELOAD)).mode & 0o222, 0, "arquivo do artefato não pode ser gravável");
+	if (process.platform !== "win32") assert.equal(statSync(prepared.manifestPath).mode & 0o222, 0);
 	assert.equal(readAgentConfig(store), null, "prepare não escreve configuração");
 	assert.ok(!existsSync(agentConfigPath(store)));
 	assert.equal(JSON.parse(readFileSync(join(juiceHome, "run.json"), "utf8")).runId, "pre-existente");
@@ -257,7 +257,7 @@ test("o artefato identifica o PAR Pi+Agent: outra release Pi é outro artefato",
 test("prepare recusa piRoot mutável (current), sem ModelRuntime, e origem sem preload", () => {
 	const link = join(root, "pi-roots", "current-link");
 	rmSync(link, { recursive: true, force: true });
-	symlinkSync(piRoot, link);
+	symlinkSync(piRoot, link, "junction");
 	assert.throws(() => prepareAgentArtifact({ sourceRoot: source, store, piRoot: link, ...quiet }), /caminho físico/);
 	const classic = join(root, "pi-roots", "classic");
 	mkdirSync(join(classic, "dist"), { recursive: true });
@@ -313,7 +313,7 @@ test("validate recusa travessia, link no store, id inválido e broker removido",
 	const fakeId = "b".repeat(64);
 	const outside = join(root, "fora-do-store");
 	mkdirSync(outside, { recursive: true });
-	symlinkSync(outside, join(releases, fakeId));
+	symlinkSync(outside, join(releases, fakeId), "junction");
 	assert.throws(() => validateAgentArtifact({ store, artifactId: fakeId }), /link simbólico/);
 	rmSync(join(releases, fakeId), { force: true });
 	assert.throws(() => validateAgentArtifact({ store, artifactId: "c".repeat(64) }), /não está instalado/);
@@ -499,7 +499,7 @@ test("config ilegível ou que é link não cai em fallback silencioso", () => {
 	assert.throws(() => readAgentConfig(fresh), /não é JSON válido/);
 	rmSync(agentConfigPath(fresh));
 	writeFileSync(join(root, "config-alheia.json"), JSON.stringify(enabledConfig));
-	symlinkSync(join(root, "config-alheia.json"), agentConfigPath(fresh));
+	symlinkSync(join(root, "config-alheia.json"), agentConfigPath(fresh), "file");
 	assert.throws(() => readAgentConfig(fresh), /arquivo regular/);
 });
 
@@ -626,7 +626,7 @@ test("versão fixa por processo: promover outra release não muda a especificaç
 	const before = buildAgentLaunch({ store, env: baseEnv, args: [] });
 	const other = fakePiRoot("release-c");
 	rmSync(join(store, "current"), { recursive: true, force: true });
-	symlinkSync(other, join(store, "current"));
+	symlinkSync(other, join(store, "current"), "junction");
 	const after = buildAgentLaunch({ store, env: baseEnv, args: [] });
 	assert.deepEqual(after.args, before.args);
 	assert.equal(after.env.AGENT_PI_ROOT, before.env.AGENT_PI_ROOT);
@@ -650,7 +650,7 @@ test("habilitado com artefato/ledger/config quebrado: erro, nunca lançamento se
 	// ponteiro trocaria de versão no meio da sessão, então o lançamento é recusado.
 	const link = join(root, "pi-roots", "current-cfg");
 	rmSync(link, { recursive: true, force: true });
-	symlinkSync(piRoot, link);
+	symlinkSync(piRoot, link, "junction");
 	writeAgentConfig({ store: fresh, config: { ...enabledConfig, artifactId: victim.artifactId, piRoot: link } });
 	assert.throws(() => buildAgentLaunch({ store: fresh, env: baseEnv, args: [] }), /caminho físico/);
 	// Artefato apagado embaixo da configuração.

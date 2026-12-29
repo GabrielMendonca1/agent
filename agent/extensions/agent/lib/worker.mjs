@@ -31,13 +31,14 @@ for (const file of readdirSync(running).map(name => join(running, name))) {
 	rmSync(file, { force: true });
 }
 
-const load = path => import(pathToFileURL(join(process.env.AGENT_PI_ROOT, path)));
+const load = path => import(pathToFileURL(join(process.env.AGENT_PI_ROOT ?? "", path)).href);
 const pi = path => load(`node_modules/@earendil-works/${path}`);
 const [{ ModelRuntime }, D, { createBashTool, createEditTool, createReadTool, createWriteTool }, { NodeExecutionEnv }, { openNodeSqliteStorage }, { createCodemodeExtension }, { CodemodeSandbox }, { BACKGROUND_CONTEXT: C }] = await Promise.all([
 	load("dist/core/model-runtime.js"), pi("pi-durable/dist/index.js"), pi("pi-durable/dist/tools/index.js"), pi("pi-durable/dist/env/node.js"),
 	pi("pi-durable/dist/storage/sqlite/node.js"), pi("pi-durable/dist/codemode/index.js"), pi("pi-codemode/dist/index.js"), pi("chord/dist/context/index.js"),
 ]);
 
+// static-ok: home-at-load a worker is its own process: its environment is final before it loads
 const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".agent");
 const read = name => { try { return readFileSync(join(agentDir, name), "utf8").replace(/^\uFEFF/, ""); } catch { return ""; } };
 const settings = JSON.parse(read("settings.json") || "{}");

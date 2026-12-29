@@ -53,7 +53,7 @@ try {
   for (const name of ['subagent-jobs/one', 'keybindings.json', 'project-overviews/repo', 'session-list-index.json']) put(join(source, name), 'profile data');
   const personalResources = ['skills/personal/SKILL.md', 'agents/personal.md', 'prompts/personal.md', 'themes/personal.json'];
   for (const name of personalResources) put(join(source, name), 'Mark personal resource');
-  symlinkSync(join(a, 'megamind'), join(source, 'skills/megamind'));
+  symlinkSync(join(a, 'megamind'), join(source, 'skills/megamind'), 'junction');
   json(join(source, 'settings.json'), { defaultProvider: 'mark-provider', defaultModel: 'mark-model', theme: 'dark', extensions: ['mark-ii'], skills: ['pi-overlay'], 'mark-ii': true });
   json(join(dest, 'settings.json'), { defaultModel: 'agent-model', extensions: ['receipt'], skills: ['receipt'] });
   put(join(source, 'superagent/state'), 'not migrated');
@@ -63,9 +63,9 @@ try {
   env.PATH = [managedNodeDir, dirname(process.execPath), env.PATH].join(':');
   chmodSync(join(home, '.local/bin/agent'), 0o755);
   const links = join(home, '.agents/skills'); mkdirSync(links, { recursive: true });
-  symlinkSync(join(home, '.local/share/pi-overlay/skills/megamind'), join(links, 'megamind'));
-  symlinkSync(join(home, '.local/share/pi-overlay/skills/retired-skill'), join(links, 'retired-skill'));
-  symlinkSync('/unrelated', join(links, 'custom'));
+  symlinkSync(join(home, '.local/share/pi-overlay/skills/megamind'), join(links, 'megamind'), 'junction');
+  symlinkSync(join(home, '.local/share/pi-overlay/skills/retired-skill'), join(links, 'retired-skill'), 'junction');
+  symlinkSync('/unrelated', join(links, 'custom'), 'junction');
   const durable = join(source, 'durable-sessions/12345678-1234-4234-8234-123456789abc');
   // SQLite can flush the mapped -shm file after the first snapshot. Keep the WAL
   // and shared-memory bytes, but don't let the writer touch either fixture profile.
@@ -107,7 +107,7 @@ try {
   for (const name of credentialFiles.filter(name => !['accounts.json', 'mcp.json', 'models-store.json'].includes(name))) {
     for (const report of [dry, migrated]) assert.ok(report.copied.some(e => e.path === join(dest, name)), name);
     assert.equal(readFileSync(join(dest, name), 'utf8'), 'SECRET_VALUE');
-    assert.equal(statSync(join(dest, name)).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(statSync(join(dest, name)).mode & 0o777, 0o600);
   }
   assert.ok(migrated.alreadyExisted.some(e => e.path === join(dest, 'accounts.json')));
   for (const name of ['mcp.json', 'models-store.json']) assert.ok(!existsSync(join(dest, name)));
@@ -137,17 +137,17 @@ try {
   const relativeMarkPi = '../share/pi-overlay/current/bin/pi';
   put(markPi, '#!/bin/bash\nprintf "Mark\\n"\n');
   chmodSync(markPi, 0o755);
-  symlinkSync('releases/demo', join(home, '.local/share/pi-overlay/current'));
+  symlinkSync('releases/demo', join(home, '.local/share/pi-overlay/current'), 'junction');
   put(join(home, '.local/bin/agent'), '#!/bin/bash\nprintf "Agent %s %s\\n" "$1" "$PI_CODING_AGENT_DIR"\n');
   rmSync(pi);
   // A link lexically in pi-overlay but resolving outside it is not a Mark launcher.
-  symlinkSync(join(home, '.local/bin/agent'), join(dirname(markPi), 'unrelated'));
-  symlinkSync('../share/pi-overlay/current/bin/unrelated', pi);
+  symlinkSync(join(home, '.local/bin/agent'), join(dirname(markPi), 'unrelated'), 'file');
+  symlinkSync('../share/pi-overlay/current/bin/unrelated', pi, 'file');
   const beforeUnrelated = snapshot(home);
   assert.deepEqual(migrateCli(1).launchers[0], { path: pi, status: 'skipped', backup: null, probe: null });
   assert.deepEqual(snapshot(home), beforeUnrelated);
   rmSync(pi);
-  symlinkSync(relativeMarkPi, pi);
+  symlinkSync(relativeMarkPi, pi, "file");
   const beforeSymlinkMigration = snapshot(home);
   const plannedLauncher = run('--dry-run').launchers[0];
   assert.equal(plannedLauncher.status, 'planned');
@@ -193,7 +193,7 @@ try {
   rmSync(join(dest, 'sessions'), { recursive: true });
   for (const redirected of [join(dest, 'sessions'), dirname(planned)]) {
     mkdirSync(dirname(redirected), { recursive: true });
-    symlinkSync(join(source, 'sessions'), redirected);
+    symlinkSync(join(source, 'sessions'), redirected, 'junction');
     const originBefore = snapshot(source), homeBefore = snapshot(home);
     const rootRedirected = redirected === join(dest, 'sessions');
     for (const args of [['--dry-run'], []]) {
@@ -216,7 +216,7 @@ try {
   assert.equal(readFileSync(join(badArchiveDest, 'mark-archive/durable-sessions'), 'utf8'), 'not a directory');
   // A destination symlink must never redirect credentials outside the fixture profile.
   rmSync(join(dest, 'auth.json'));
-  symlinkSync(join(root, 'outside'), join(dest, 'auth.json'));
+  symlinkSync(join(root, 'outside'), join(dest, 'auth.json'), 'file');
   assert.ok(run('--include-credentials').alreadyExisted.some(e => e.path === join(dest, 'auth.json')));
   assert.ok(!existsSync(join(root, 'outside')));
   // Simulate the Windows branch without touching the host profile or requiring symlink privileges.
@@ -233,7 +233,7 @@ try {
   mkdirSync(dirname(winSkill), {recursive:true});
   const markTarget=join(winHome, '.local/share/pi-overlay/skills/demo');
   mkdirSync(markTarget, {recursive:true});
-  symlinkSync(markTarget, winSkill);
+  symlinkSync(markTarget, winSkill, "junction");
   const options={home:winHome,store:winStore,destination:join(winHome,'.agent'),platform:'win32'};
   const cmdPath = join(winHome, '.local/bin/pi.cmd'), psPath = join(winHome, '.local/bin/pi.ps1');
   const markText = '# pi-overlay Mark launcher';
@@ -244,7 +244,7 @@ try {
   const probes = [];
   const failedWinProbe = migrateFromMark({ ...options, createSymlink: (target, path, type) => {
     junctions.push(type);
-    symlinkSync(target, path);
+    symlinkSync(target, path, "junction");
   }, probeLauncher: path => {
     const restored = readFileSync(path, 'utf8') === markText;
     assert.equal(realpathSync(winSkill), realpathSync(join(winStore, 'skills/demo')));

@@ -11,9 +11,9 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { applyAgentResources, autoDiscoveredExtensions, agentExtensionCandidates, planAgentResources, rollbackAgentResources } from "./lib/agent-resources.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "agent-resources-test-"));
@@ -77,7 +77,7 @@ function makeFixture(label, { themesLink = false, settings } = {}) {
 		const outside = join(base, "personal-themes");
 		mkdirSync(outside, { recursive: true });
 		writeJson(join(outside, "pessoal.json"), { name: "pessoal", colors: { text: "#000" } });
-		symlinkSync(outside, themesDir);
+		symlinkSync(outside, themesDir, "junction");
 	} else {
 		mkdirSync(themesDir, { recursive: true });
 		writeJson(join(themesDir, "pessoal.json"), { name: "pessoal", colors: { text: "#000" } });
@@ -275,7 +275,7 @@ try {
 	test("apply: backup seletivo em CAS, só das chaves alteradas", () => {
 		const receipt = readJson(applied.receiptPath);
 		assert.deepEqual(receipt.settings.map((entry) => entry.key), ["extensions", "skills"]);
-		assert.equal(statSync(applied.receiptPath).mode & 0o777, 0o600);
+		if (process.platform !== "win32") assert.equal(statSync(applied.receiptPath).mode & 0o777, 0o600);
 		for (const entry of receipt.settings) {
 			const backup = readJson(entry.casPath);
 			assert.equal(backup.key, entry.key);
@@ -511,7 +511,7 @@ try {
 		const applied = applyAgentResources({ plan, backupDir: f.backupDir });
 		assert.equal(applied.changed, true);
 		assert.deepEqual(readJson(join(f.agentDir, "keybindings.json")), { "app.thinking.cycle": [] });
-		assert.equal(statSync(join(f.agentDir, "keybindings.json")).mode & 0o777, 0o600);
+		if (process.platform !== "win32") assert.equal(statSync(join(f.agentDir, "keybindings.json")).mode & 0o777, 0o600);
 		assert.deepEqual(rollbackAgentResources({ receiptPath: applied.receiptPath }).conflicts, []);
 		assert.ok(!existsSync(join(f.agentDir, "keybindings.json")));
 	});
@@ -795,6 +795,55 @@ try {
 			});
 		});
 	}
+
+	// A switch between artifacts may remove only what the receipt proves the Agent added. The user's edits made
+	// in between, resources beside the old artifact and disables stay, whatever state the receipt's backup is in.
+	for (const backup of ["intact", "missing", "changed"]) {
+		test(`switching artifacts keeps the user's resources with the receipt backup ${backup}`, () => {
+			const f = makeFixture(`switch-${backup}`);
+			const release = join(f.base, "store/runtime/releases/old"), agentRoot = join(release, "agent");
+			mkdirSync(dirname(agentRoot), { recursive: true });
+			cpSync(f.agentRoot, agentRoot, { recursive: true });
+			const settingsPath = join(f.agentDir, "settings.json");
+			const plan = planAgentResources({ agentRoot, agentDir: f.agentDir, homeDir: f.home });
+			const { receiptPath } = applyAgentResources({ plan, backupDir: f.backupDir });
+			// Personal files beside the old artifact, inside its release and elsewhere in the store.
+			const personal = [join(release, "mine"), join(f.base, "store/mine"), join(f.home, "mine")].map(dir => {
+				mkdirSync(dir, { recursive: true });
+				writeFileSync(join(dir, "index.ts"), tool("mine", "personal"));
+				return dir;
+			});
+			const settings = readJson(settingsPath);
+			const relay = join(f.personal, "relay");
+			const disabled = [`-${join(personal[2], "index.ts")}`, `-${join(relay, "index.ts")}`];
+			const managed = settings.extensions.filter(entry => entry.startsWith(agentRoot));
+			assert.ok(managed.length > 0);
+			settings.extensions.push(...personal, ...disabled);
+			writeJson(settingsPath, settings);
+			const receipt = readJson(receiptPath);
+			for (const { casPath } of receipt.settings) {
+				if (!casPath) continue;
+				if (backup === "missing") rmSync(casPath, { force: true });
+				if (backup === "changed") { chmodSync(casPath, 0o600); writeJson(casPath, { value: ["other"] }); }
+			}
+			const result = rollbackAgentResources({ receiptPath, switchTo: { agentRoot: f.agentRoot, agentDir: f.agentDir, homeDir: f.home } });
+			assert.deepEqual(result.conflicts, []);
+			const after = readJson(settingsPath).extensions;
+			for (const entry of [relay, ...personal, ...disabled]) assert.ok(after.includes(entry), `lost ${entry}`);
+			for (const entry of managed) assert.ok(!after.includes(entry), `kept ${entry}`);
+		});
+	}
+
+	test("a disable made after activation survives a switch with unchanged entries", () => {
+		const f = makeFixture("switch-disable");
+		const { receiptPath } = applyAgentResources({ plan: planAgentResources({ agentRoot: f.agentRoot, agentDir: f.agentDir, homeDir: f.home }), backupDir: f.backupDir });
+		const settingsPath = join(f.agentDir, "settings.json"), settings = readJson(settingsPath);
+		const disable = `-${join(f.personal, "relay", "index.ts")}`;
+		if (!settings.extensions.includes(disable)) settings.extensions.push(disable);
+		writeJson(settingsPath, settings);
+		rollbackAgentResources({ receiptPath, switchTo: { agentRoot: f.agentRoot, agentDir: f.agentDir, homeDir: f.home } });
+		assert.ok(readJson(settingsPath).extensions.includes(disable));
+	});
 
 	console.log(`${checks} checks passed`);
 } finally {

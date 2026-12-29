@@ -147,6 +147,48 @@ function run(command, args, options = {}) {
 	return options.capture ? result.stdout.trim() : "";
 }
 
+// npm downloads and extraction overlap. Count completed registry GETs, not
+// pacote's optimistic cache-hit messages. Never echo URLs or raw debug logs.
+function npmFetchStats(logDir) {
+	let gets = 0, getMs = 0, longestGetMs = 0;
+	try {
+		const logs = readdirSync(logDir).filter((file) => /-debug-\d+\.log$/.test(file));
+		if (!logs.length) return { httpStats: "unavailable" };
+		for (const file of logs) {
+			const log = readFileSync(join(logDir, file), "utf8");
+			for (const [, elapsed] of log.matchAll(/^\d+ http fetch GET \d+ .*? (\d+)ms\b/gm)) {
+				gets++;
+				getMs += Number(elapsed);
+				longestGetMs = Math.max(longestGetMs, Number(elapsed));
+			}
+		}
+		return { gets, getMs, longestGetMs };
+	} catch {
+		return { httpStats: "unavailable" };
+	}
+}
+
+function stageTimer(enabled, stageRoot, store) {
+	if (!enabled) return (_stage, action) => action();
+	// Report only drive letters from resolved roots, never paths or UNC share names.
+	const drive = (root) => /^[a-z]:(?=\\)/i.exec(root)?.[0].toUpperCase() ?? "unknown";
+	const sourceDrive = drive(stageRoot);
+	const storeDrive = drive(realpathSync.native(store));
+	return (stage, action, logDir) => {
+		const start = performance.now();
+		let ok = false;
+		try {
+			const result = action();
+			ok = true;
+			return result;
+		} finally {
+			const wallMs = Math.round(performance.now() - start);
+			const stats = logDir ? npmFetchStats(logDir) : {};
+			console.log(`[agent-dist] ${JSON.stringify({ stage, ok, wallMs, sourceDrive, storeDrive, ...stats })}`);
+		}
+	};
+}
+
 /**
  * Onde mora o binário instalado de uma release.
  *
@@ -2326,7 +2368,7 @@ function liveProcesses() {
 	if (isWindows) return undefined;
 	// Sem locale UTF-8 (ex.: `env -i`), o ps escapa bytes não ASCII (`ç` vira `M-CM-'` no macOS,
 	// `?` no procps) e um caminho com acento deixa de casar: forçar UTF-8 mantém o texto literal.
-	const result = spawnSync("ps", ["eww", "-ax", "-o", "pid=,command="], {
+	const result = spawnSync("ps", ["axeww", "-o", "pid=", "-o", "command="], { // one BSD group: Linux refuses "eww -ax"
 		encoding: "utf8", maxBuffer: 32 * 1024 * 1024, timeout: 10000,
 		env: { ...process.env, LC_ALL: "C.UTF-8" },
 	});
@@ -2481,7 +2523,7 @@ function planOverlayGc(store, keep = 1, { sizeReports = true, getProcesses = liv
 	} else if (artifacts.length > 0) {
 		const activeIds = new Set([config.artifactId, active?.agent?.artifactId].filter(Boolean));
 		const previousRoot = linkTarget(join(store, "previous"));
-		const inPrevious = (piRoot) => previousRoot !== undefined && typeof piRoot === "string" && resolvedPath(piRoot).startsWith(previousRoot);
+		const inPrevious = (piRoot) => previousRoot !== undefined && typeof piRoot === "string" && `${resolvedPath(piRoot)}${sep}`.startsWith(`${previousRoot}${sep}`);
 		// Keep the exact recorded rollback pair, not just the newest artifact for that Pi.
 		try {
 			for (const [piRoot, id] of Object.entries(agentPairHistory(store))) {
@@ -2569,7 +2611,7 @@ function planOverlayGc(store, keep = 1, { sizeReports = true, getProcesses = liv
 function overlayGc(options) {
 	const { store, dryRun, keep } = options;
 	const items = planOverlayGc(store, keep, { getProcesses: options.getProcesses });
-	const root = `${resolvedPath(store)}${sep}`;
+	const rootPrefix = `${resolvedPath(store)}${sep}`;
 	const deletes = items.filter((item) => item.action === "delete");
 	console.log(`${productDisplayName} overlay-gc${dryRun ? " (dry run: nothing is deleted)" : ""} — store ${store}, keep ${keep}`);
 	for (const item of items) {
@@ -2586,7 +2628,7 @@ function overlayGc(options) {
 		// Um symlink é só desligado: vale onde ele está, não para onde aponta.
 		const isLink = lstatSync(item.path, { throwIfNoEntry: false })?.isSymbolicLink();
 		const where = isLink ? join(resolvedPath(dirname(resolve(item.path))), basename(item.path)) : resolvedPath(resolve(item.path));
-		if (!where.startsWith(root)) fail(`Refusing to delete ${item.path}: outside ${store}`);
+		if (!where.startsWith(rootPrefix)) fail(`Refusing to delete ${item.path}: outside ${store}`);
 		if (portableNodeProtected(store, where)) fail(`Refusing to delete ${item.path}: portable Node runtime`);
 		if (isLink) removeLink(item.path);
 		else rmSync(item.path, { recursive: true, force: true });
@@ -2637,7 +2679,7 @@ async function main() {
 		if (options.releaseBaseUrl !== undefined) options.releaseBaseUrl = normalizeReleaseBaseUrl(options.releaseBaseUrl);
 	}
 	if (options.installArtifact !== undefined && (options.installArtifact === "latest" || !existsSync(resolve(options.installArtifact)) || !lstatSync(resolve(options.installArtifact)).isDirectory())) {
-		const temporary = mkdtempSync(join(tmpdir(), "agent-download-"));
+		const temporary = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-download-")));
 		try {
 			const remote = options.installArtifact === "latest" || !existsSync(resolve(options.installArtifact));
 			if (remote && process.env.AGENT_RELEASE_BASE_URL === undefined) {
@@ -2763,6 +2805,14 @@ async function build(options, currentAtStart) {
 	// native: expande nomes 8.3 do Windows (RUNNER~1); senão o tsc vê o mesmo módulo por dois caminhos.
 	const stageRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-update-")));
 	const sourceDir = join(stageRoot, "source");
+	const windowsDist = isWindows && options.prepare && process.env.AGENT_DIST === "1";
+	const timed = stageTimer(windowsDist, stageRoot, options.store);
+	function install(stage, args, cwd) {
+		if (!windowsDist) return run("npm", args, { cwd });
+		const logDir = join(stageRoot, stage);
+		const env = { npm_config_logs_dir: logDir };
+		timed(stage, () => run("npm", [...args, "--prefer-offline"], { cwd, env }), logDir);
+	}
 	// O staging dentro do store (`releases/.staging-<pid>`) é desta tentativa e de mais ninguém: só ele
 	// é removido no catch, e só pelo caminho que esta execução criou. Varrer `.staging-*` por prefixo
 	// apagaria o staging vivo de outro updater (outro store compartilhado, outro pid).
@@ -2807,7 +2857,7 @@ async function build(options, currentAtStart) {
 
 		for (const patch of patches) applyOverlayPatch(sourceDir, patch);
 		const { pkg, layout } = verifyOfficialIdentity(sourceDir);
-		run("npm", ["ci", "--ignore-scripts"], { cwd: sourceDir });
+		install("npm-ci", ["ci", "--ignore-scripts"], sourceDir);
 		const vendoredData = options.hydrate ? undefined : vendoredModelData(pkg.version);
 		if (vendoredData) {
 			installVendoredModelData(sourceDir, vendoredData);
@@ -2815,11 +2865,11 @@ async function build(options, currentAtStart) {
 		} else {
 			run("npm", ["-w", "packages/ai", "run", "hydrate-model-data"], { cwd: sourceDir });
 		}
-		run("npm", ["run", "check"], { cwd: sourceDir });
+		timed("check", () => run("npm", ["run", "check"], { cwd: sourceDir }));
 		// The default build regenerates the catalog from the network, which would overwrite the
 		// snapshot (and the provider shards pinned by this tag) mid-build; build:offline is upstream's
 		// path for a dataset that is already present and validated.
-		run("npm", ["run", vendoredData ? "build:offline" : "build"], { cwd: sourceDir });
+		timed("build", () => run("npm", ["run", vendoredData ? "build:offline" : "build"], { cwd: sourceDir }));
 
 		const overlayTests = [];
 		for (const patch of patches) {
@@ -2842,13 +2892,13 @@ async function build(options, currentAtStart) {
 		const inherited = Object.keys(process.env).filter((key) => /^(PI_|MARK_)/.test(key) || key === "NODE_OPTIONS");
 		// --retry: some upstream tests race the disk (a file read right after it appears) and fail on a
 		// busy host; a test that fails three times in a row still fails the build.
-		run("node", [join(sourceDir, "node_modules", "vitest", "dist", "cli.js"), "--run", "--retry=2", ...skipArgs, ...overlayTests], {
+		timed("overlay-tests", () => run("node", [join(sourceDir, "node_modules", "vitest", "dist", "cli.js"), "--run", "--retry=2", ...skipArgs, ...overlayTests], {
 			cwd: sourceDir,
 			env: Object.fromEntries(inherited.map((key) => [key, undefined])),
-		});
+		}));
 
 		const internalVersions = pinInternalPackages(sourceDir, manifest.officialPackage, ["@earendil-works/pi-durable"]);
-		const tarball = packWorkspace(sourceDir, "packages/coding-agent", join(stageRoot, "artifacts"));
+		const tarball = timed("pack", () => packWorkspace(sourceDir, "packages/coding-agent", join(stageRoot, "artifacts")));
 		const packedFiles = run(tarCommand(), ["-tzf", tarball], { capture: true }).split(/\r?\n/).map((entry) => entry.trim().replaceAll("\\", "/")).filter(Boolean);
 		const packedEntrypoint = `package/${pkg.bin.pi}`;
 		if (!packedFiles.includes(packedEntrypoint)) {
@@ -2885,15 +2935,15 @@ async function build(options, currentAtStart) {
 			fail("Unsafe releases directory");
 		}
 		rmSync(installDir, { recursive: true, force: true });
-		run("npm", ["install", "--global", "--prefix", installDir, "--ignore-scripts", tarball]);
+		install("npm-global", ["install", "--global", "--prefix", installDir, "--ignore-scripts", tarball]);
 		const installedPi = releaseBinary(installDir);
 		if (!existsSync(installedPi)) {
 			fail(`Installed pi entrypoint is missing; looked for ${releaseBinaryCandidates(installDir).join(", ")}`);
 		}
-		applyReleaseOverlays(sourceDir, installDir, stageRoot);
-		verifyInstalledInternalPackages(installDir, manifest.officialPackage, internalVersions, run);
+		timed("release-overlays", () => applyReleaseOverlays(sourceDir, installDir, stageRoot));
+		timed("verify-packages", () => verifyInstalledInternalPackages(installDir, manifest.officialPackage, internalVersions, run));
 		run(installedPi, ["--version"]);
-		metadata.treeDigest = digestTree(installDir);
+		metadata.treeDigest = timed("digest", () => digestTree(installDir));
 		metadata.digestAlgorithm = digestAlgorithm;
 		writeFileSync(join(installDir, releaseMetadataFile), `${JSON.stringify(metadata, null, 2)}\n`);
 
@@ -2928,10 +2978,10 @@ async function build(options, currentAtStart) {
 			renameSync(installDir, releaseDir);
 		}
 		if (options.prepare) {
-			writePrepared(options.store, releaseDir, metadata, currentAtStart, {
+			timed("verify-receipt", () => writePrepared(options.store, releaseDir, metadata, currentAtStart, {
 				repository: officialRemote, requestedRef: options.ref, refFromManifest,
 				entrypoint: pkg.bin.pi, layout: layout.name,
-			});
+			}));
 			console.log(`${productDisplayName}: prepared ${basename(releaseDir)} at ${releaseDir}; current unchanged. External package E2E not executed.`);
 			rmSync(stageRoot, { recursive: true, force: true });
 			return;

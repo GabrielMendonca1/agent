@@ -15,7 +15,7 @@ const spec = buildAgentLaunch({ store: process.env.AGENT_STORE || join(homedir()
 if (spec.mode !== "agent") throw new Error(`launcher em modo ${spec.mode}: ${spec.reason}`);
 
 const profile = mkdtempSync(join(tmpdir(), "agent-preview-"));
-for (const name of readdirSync(real)) if (name !== "settings.json") symlinkSync(join(real, name), join(profile, name));
+for (const name of readdirSync(real)) if (name !== "settings.json") symlinkSync(join(real, name), join(profile, name), "junction"); // type only matters on Windows
 const settings = readFileSync(join(real, "settings.json"), "utf8").replaceAll(spec.agentRoot, join(repo, "agent"));
 writeFileSync(join(profile, "settings.json"), settings);
 
@@ -24,5 +24,10 @@ const env = { ...spec.env, PI_CODING_AGENT_DIR: profile, NODE_OPTIONS: spec.env.
 delete env.AGENT_ARTIFACT_ROOT;
 const child = spawn(spec.command, spec.args, { stdio: "inherit", env, cwd: process.cwd() });
 const clean = () => rmSync(profile, { recursive: true, force: true });
-for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => {});
+process.on("SIGINT", () => {}); // o terminal já entrega o Ctrl+C ao Agent
+// Terminal ou tmux fechado: o Agent sai junto, sem ficar órfão.
+for (const sig of ["SIGTERM", "SIGHUP"]) process.on(sig, () => {
+  child.kill(sig);
+  setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+});
 child.on("exit", (code, signal) => { clean(); process.exit(signal ? 1 : code ?? 0); });

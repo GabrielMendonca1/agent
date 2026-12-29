@@ -3,8 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
-import { SECRET_PATTERNS } from "./lib/secret-scan.ts";
+import { bindsSession, finalAnswer, hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "./lib/mm-items.mjs";
+import { redactSecrets } from "./lib/secret-scan.ts";
 
 // Megamind through mm, the local client. This session opens itself in mm (so partners and other
 // sessions can address it), its tools are mm's MCP server inside code mode, and whatever arrives
@@ -18,17 +18,21 @@ type Delivery = { key: string; text: string; wake: boolean; interrupt: boolean; 
 const HUB_EVERY_MS = 15_000;
 const HEARTBEAT_MS = 30_000;
 
+// Every bearer this process has seen: no pattern knows its shape, and an old one may still be in the text.
+const bearers = new Set<string>();
+const redact = (text: string) => redactSecrets([...bearers].reduce((out, bearer) => out.replaceAll(bearer, "[redacted]"), text));
+
 function readApi(): Api | undefined {
 	try {
 		const root = process.env.MEGAMIND_HOME || join(homedir(), ".config", "megamind");
 		const api = JSON.parse(readFileSync(join(root, "mm", "api.json"), "utf8"));
-		return typeof api?.url === "string" && typeof api?.token === "string" ? { url: api.url, token: api.token, version: api.version } : undefined;
+		if (typeof api?.url !== "string" || typeof api?.token !== "string") return undefined;
+		if (api.token) bearers.add(api.token);
+		return { url: api.url, token: api.token, version: api.version };
 	} catch {
 		return undefined;
 	}
 }
-
-const redact = (text: string) => SECRET_PATTERNS.reduce((t, p) => t.replace(new RegExp(p.source, p.flags.includes("g") ? p.flags : p.flags + "g"), "[redacted]"), text);
 
 export default function (pi: ExtensionAPI) {
 	let api = readApi();
@@ -59,7 +63,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (res.status === 401) { api = readApi(); connect(); }
 		if (res.status === 204) return undefined;
-		const out = await res.json().catch(() => undefined);
+		const out: any = await res.json().catch(() => undefined);
 		if (!res.ok) throw new Error((out?.error ?? "http_" + res.status) + (out?.message ? ": " + out.message : ""));
 		return out;
 	}
@@ -74,9 +78,12 @@ export default function (pi: ExtensionAPI) {
 	// The tools: mm's own MCP endpoint, reached inside code mode. Re-registered when mm restarts.
 	let connected = "";
 	function connect() {
-		if (!api || connected === api.url + api.token) return;
-		connected = api.url + api.token;
-		pi.registerMcpServer("megamind", { url: api.url + "/mcp", headers: { Authorization: "Bearer " + api.token }, exposure: "codemode" } as any);
+		if (!api) return;
+		// Bound to this session, no tool can act for another one. Older mm takes session_id on each call.
+		const url = api.url + "/mcp" + (session && bindsSession(api.version) ? "?session=" + session : "");
+		if (connected === url + api.token) return;
+		connected = url + api.token;
+		pi.registerMcpServer("megamind", { url, headers: { Authorization: "Bearer " + api.token }, exposure: "codemode" } as any);
 	}
 
 	async function deliver(d: Delivery | undefined) {
@@ -86,6 +93,7 @@ export default function (pi: ExtensionAPI) {
 			// abort() only signals Pi. A steer before the run settles gets stuck
 			// in the aborted run's queue. Hold the delivery (and its ack) until idle.
 			const signal = localAbort?.signal;
+			replacing = d.wake;
 			ctx.abort();
 			while (!ctx.isIdle()) await delay(20, undefined, { signal });
 			signal?.throwIfAborted();
@@ -102,19 +110,29 @@ export default function (pi: ExtensionAPI) {
 	async function open(ctx: ExtensionContext) {
 		if (opened || stopped || !session) return;
 		const signal = localAbort?.signal;
-		const hint = await sessionSpaceHint(process.env.MEGAMIND_SPACE, () => call("GET", "/v1/status", undefined, 1500));
+		const status = call("GET", "/v1/status", undefined, 1500);
+		const [features, hint] = await Promise.all([
+			status.then((s) => (Array.isArray(s?.features) ? s.features : []), () => []),
+			sessionSpaceHint(process.env.MEGAMIND_SPACE, () => status),
+		]);
 		signal?.throwIfAborted();
+		results = features.includes("session_results_v1");
+		wholeTurns = features.includes("transcript_whole_turns_v1");
 		const label = ctx.sessionManager.getSessionName?.();
 		await call("POST", "/v1/sessions", {
 			session_id: session, harness: "pi", cwd: ctx.cwd, pid: process.pid, hub_presence: "mm",
 			...(process.env.MEGAMIND_OPEN_COMMAND_ID ? { open_command_id: process.env.MEGAMIND_OPEN_COMMAND_ID } : {}),
 			...(process.env.MEGAMIND_ORIGIN_SESSION ? { origin_session_id: process.env.MEGAMIND_ORIGIN_SESSION } : {}),
-			...(label ? { label } : {}),
+			...(label ? { label: redact(label) } : {}),
+			...(results ? { results } : {}),
 			...hint,
 		});
 		signal?.throwIfAborted();
 		opened = true;
+		published = ""; // a restarted mm has no transcript of this session
 		connect();
+		// A headless run gets its prompt at once: it may work, or have finished, before mm knew it.
+		if (working()) report(); else void sendAnswer();
 	}
 
 	// mm >= 0.3: one long poll for everything; notices are for the person, never the model.
@@ -147,13 +165,34 @@ export default function (pi: ExtensionAPI) {
 
 	// What other sessions see of this one (local transcript requests), published when it changes.
 	let published = "";
+	let wholeTurns = false;
 	async function publishTranscript() {
 		if (!opened || !ctxRef) return;
-		const turns = transcriptTurns(ctxRef.sessionManager.getBranch() as any[], redact);
+		const turns = transcriptTurns(ctxRef.sessionManager.getBranch() as any[], redact, wholeTurns);
 		const body = JSON.stringify({ turns });
 		if (body === published) return;
-		await call("PUT", "/v1/sessions/" + session + "/transcript", { turns }).then(() => { published = body; }, () => {});
+		await call("PUT", "/v1/sessions/" + session + "/transcript", { turns }, 3000).then(() => { published = body; }, () => {});
 	}
+
+	// The last words of a stopped run, for the session that opened this one with a task (mm drops them
+	// when there is none). Announced with `results`, mm waits for them and never guesses: they stay
+	// here until mm has them, so the heartbeat retries what a restart of mm lost.
+	let results = false;
+	let replacing = false; // mm stopped the run only to deliver a message that starts the next one
+	let answer: { outcome: string; text: string } | undefined;
+	let sending: Promise<void> | undefined;
+	let textSent: Promise<void> | undefined; // the transcript of the run that ended
+	const sendAnswer = () => sending ??= (async () => {
+		while (answer && opened && results && !working()) {
+			const current = answer;
+			await textSent;
+			if (answer !== current || working()) continue;
+			await call("PUT", "/v1/sessions/" + session, { busy: false }, 3000);
+			if (answer !== current || working()) continue;
+			await call("POST", "/v1/sessions/" + session + "/result", current, 3000);
+			if (answer === current) answer = undefined;
+		}
+	})().catch(() => {}).finally(() => { sending = undefined; });
 
 	// Older mm: messages from sessions on this computer, a long poll acknowledged after delivery.
 	async function localLoop() {
@@ -165,7 +204,7 @@ export default function (pi: ExtensionAPI) {
 				for (const item of items) {
 					if (item?.control?.kind === "transcript") {
 						const branch = ctxRef?.sessionManager.getBranch() ?? [];
-						const text = redact(transcriptText(branch.map((e: any) => e?.message).filter(Boolean), item.control.max_chars || 24_000));
+						const text = transcriptText(branch.map((e: any) => e?.message).filter(Boolean), item.control.max_chars || 24_000, redact);
 						await call("POST", "/v1/local/transcript/" + item.control.request_id + "/result", { text }).catch(() => {});
 					} else await deliver(localMessage(item));
 				}
@@ -200,6 +239,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function stop() {
+		await sendAnswer(); // a headless run exits right after its last turn
 		stopped = true;
 		for (const t of timers.splice(0)) clearInterval(t);
 		localAbort?.abort();
@@ -226,10 +266,10 @@ export default function (pi: ExtensionAPI) {
 			void localLoop();
 			timers.push(setInterval(() => void hubPoll(), HUB_EVERY_MS).unref());
 		}
-		timers.push(setInterval(() => { if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {}); }, HEARTBEAT_MS).unref());
+		timers.push(setInterval(() => { report(); void sendAnswer(); }, HEARTBEAT_MS).unref());
 	});
 
-	// The caller is always this session, never an id returned by space_work_list.
+	// Older mm only: the caller is always this session, never an id returned by space_work_list.
 	pi.on("tool_call", (event) => {
 		if (event.toolName !== "mcp__megamind__space_work" && event.toolName !== "mcp__megamind__space_work_list") return;
 		if (!session || stopped || event.input.session_id !== session) {
@@ -239,15 +279,30 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", ({ systemPromptOptions }) => {
 		if (!api || !session || !systemPromptOptions.selectedTools.includes("codemode")) return;
-		systemPromptOptions.sections.megamind = `Megamind MCP in codemode connects people and agents across your companies. Pass session_id ${session}. Incoming messages start with [megamind].`;
+		systemPromptOptions.sections.megamind = `Megamind MCP in codemode connects people and agents across your companies. ${bindsSession(api.version) ? "" : `Pass session_id ${session}. `}Incoming messages start with [megamind]. If available, use start_workers for project handoffs (see megamind/workers.md), then report and end the turn. Resume with read_workers; send user changes immediately with correct_workers.`;
 	});
 
-	const setBusy = (value: boolean) => {
-		busy = value;
-		if (opened) void call("PUT", "/v1/sessions/" + session, { busy }).catch(() => {});
-	};
-	pi.on("agent_start", () => setBusy(true));
-	pi.on("agent_end", () => { setBusy(false); if (hasDeliveries(api?.version)) void publishTranscript(); else void hubPoll(); });
+	// Work that goes on after the turn (a /swarm) keeps the session working for mm and the Desktop:
+	// idle, it would look finished and could be closed under the swarm.
+	let background = 0;
+	const working = () => busy || background > 0;
+	const report = () => { if (opened) void call("PUT", "/v1/sessions/" + session, { busy: working() }).catch(() => {}); };
+	const setBusy = (value: boolean) => { busy = value; report(); };
+	pi.events.on("agent:background-work", (running) => { background = Math.max(0, background + (running ? 1 : -1)); report(); void sendAnswer(); });
+	pi.on("agent_start", () => { answer = undefined; replacing = false; setBusy(true); });
+	pi.on("agent_end", () => {
+		busy = false;
+		// The text first: whoever mm tells that the turn ended reads the answer right away.
+		if (hasDeliveries(api?.version)) void (textSent = publishTranscript()).finally(report);
+		else { report(); void hubPoll(); }
+	});
+
+	// agent_end may be followed by a retry, a compaction or a queued message; this is the real end.
+	pi.on("agent_settled", (event, ctx) => {
+		if (replacing) return;
+		answer = finalAnswer(ctx.sessionManager.getBranch() as any[], event.aborted, redact);
+		void sendAnswer();
+	});
 
 	pi.on("session_shutdown", () => stop());
 }

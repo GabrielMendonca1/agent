@@ -54,7 +54,7 @@ try {
 			assert.ok(head.includes(`name: ${name}\n`));
 			assert.equal(/^disable-model-invocation: true$/m.test(head), name !== "megamind");
 		}
-		for (const path of ["megamind/goal.md", "megamind/audit.md", "humanizer/patterns.md", "humanizer/LICENSE", "teach/LICENSE"]) assert.ok(files.includes(`skills/${path}`));
+		for (const path of ["megamind/workers.md", "megamind/goal.md", "megamind/audit.md", "humanizer/patterns.md", "humanizer/LICENSE", "teach/LICENSE"]) assert.ok(files.includes(`skills/${path}`));
 	});
 
 	test("a categoria system é automática; design ficam sob demanda", () => {
@@ -127,7 +127,7 @@ try {
 
 	test("app links in ~/.agents/skills pointing at <store>/skills are not collisions", () => {
 		mkdirSync(join(homeDir, ".agents", "skills"), { recursive: true });
-		symlinkSync(join(store, "skills", "grill"), join(homeDir, ".agents", "skills", "grill"));
+		symlinkSync(join(store, "skills", "grill"), join(homeDir, ".agents", "skills", "grill"), "junction");
 		const result = syncAgentSkills({ sourceRoot: source, store, agentDir, homeDir, ...quiet });
 		assert.deepEqual(result.installed, ["grill", "review"]);
 		assert.ok(existsSync(join(homeDir, ".agents", "skills", "grill", "SKILL.md")));
@@ -158,7 +158,7 @@ try {
     test("categorias descobrem nomes do frontmatter recursivamente, sem ciclos", () => {
         const grouped = join(root, 'grouped');
         skill(join(grouped, 'design', 'nested', 'deeper'), 'palette');
-        symlinkSync(grouped, join(grouped, 'design', 'cycle'));
+        symlinkSync(grouped, join(grouped, 'design', 'cycle'), 'junction');
         assert.deepEqual(loadSkillCategories(grouped), [{ name: 'design', skills: ['palette'] }]);
     });
     test("skills de empresa: escopo pelo enrollment, fora de agent/skills", () => {

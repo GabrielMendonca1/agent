@@ -14,6 +14,7 @@ export const durable = () => process.env.AGENT_WORKER !== "pi" && process.platfo
 	&& process.env.MM_RESOURCE_GOVERNOR !== "1" && existsSync(join(process.env.AGENT_PI_ROOT ?? "", "node_modules/@earendil-works/pi-durable"));
 
 /** `job` starts a turn; without it, the turn already in `dir` continues (or its stored result returns). */
+/** @param {{dir: string, job?: any, env?: Record<string, string | undefined>, signal?: AbortSignal, start?: number}} options */
 export async function runWorker({ dir, job, env = {}, signal, start = performance.now() }) {
 	const file = join(dir, "job.json"), saved = json(file);
 	if (job && saved?.turn !== job.turn) {
@@ -23,6 +24,7 @@ export async function runWorker({ dir, job, env = {}, signal, start = performanc
 	const { turn } = json(file);
 	const result = () => { const r = json(join(dir, "result.json")); return r?.turn === turn ? r : undefined; };
 	// Durable loads ModelRuntime and enforces limits itself. It never opens Pi's UI or extension loader.
+	/** @type {NodeJS.ProcessEnv} */
 	const childEnv = { ...process.env, ...env, AGENT_RUNTIME_ENABLED: "0", AGENT_CHILD: "1", AGENT_NO_DELEGATE: "1" };
 	// Keep each worker's young generation small without capping its heap or overriding NODE_OPTIONS.
 	const args = [worker, dir];

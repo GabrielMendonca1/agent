@@ -16,6 +16,11 @@ on:
         default: auto
         type: choice
         options: [auto, hosted]
+      windows_staging:
+        description: Windows build staging drive (C or D requires runners=hosted and publish=false)
+        type: choice
+        default: default
+        options: [default, C, D]
   push:
     branches: [ci/agent-dist]
 
@@ -33,25 +38,12 @@ permissions:
 # no step may write outside the workspace, RUNNER_TEMP or a directory it removes.
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - hosted: macos-latest
-            runner: AGENT_RUNNER_MAC
-            platform: darwin-arm64
-          - hosted: ubuntu-24.04
-            runner: AGENT_RUNNER_LINUX_X64
-            platform: linux-x64
-          - hosted: ubuntu-24.04-arm
-            runner: AGENT_RUNNER_LINUX_ARM64
-            platform: linux-arm64
-          - hosted: windows-2022
-            runner: AGENT_RUNNER_WINDOWS
-            platform: win32-x64
-    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars[matrix.runner] || format('"{0}"', matrix.hosted)) }}
-    steps:
+  # Separate job IDs let each smoke depend on just its native artifact.
+  build-linux:
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
+    env:
+      AGENT_DIST_PLATFORM: linux-x64
+    steps: &build-steps
       # The job's own global git config: the runner owner's ~/.gitconfig is never written.
       # On a kept machine the build stages under RUNNER_TEMP, which the runner empties itself.
       - shell: bash
@@ -69,18 +61,54 @@ jobs:
       - name: Short Windows build root
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          STAGING_DRIVE: ${{ inputs.windows_staging || 'default' }}
+          ALLOW_BENCHMARK: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish && inputs.runners == 'hosted' && runner.environment == 'github-hosted' }}
         run: |
-          New-Item -ItemType Directory -Force C:\adtmp | Out-Null
-          'AGENT_DIST_TMP=C:\adtmp' >> $env:GITHUB_ENV
+          $ErrorActionPreference = 'Stop'
+          $root = 'C:\adtmp'
+          $benchmark = $env:STAGING_DRIVE -cne 'default'
+          if ($benchmark) {
+            if ($env:ALLOW_BENCHMARK -ne 'true') { throw 'Drive comparison requires a nonpublishing hosted dispatch' }
+            if ($env:STAGING_DRIVE -cnotin 'C', 'D') { throw 'Expected staging drive C or D' }
+            $drive = "${env:STAGING_DRIVE}:\"
+            if (!(Test-Path -LiteralPath $drive -PathType Container)) { throw 'Selected staging drive is unavailable' }
+            $root = "${drive}adtmp"
+          }
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          "AGENT_DIST_TMP=$root" >> $env:GITHUB_ENV
+          # Upstream checkout uses Node's os.tmpdir(), not AGENT_DIST_TMP.
+          if ($benchmark) {
+            "TEMP=$root" >> $env:GITHUB_ENV
+            "TMP=$root" >> $env:GITHUB_ENV
+          }
       - run: node scripts/agent-dist.mjs --out dist
       - uses: actions/upload-artifact@v7
         with:
-          name: agent-${{ matrix.platform }}
+          name: agent-${{ env.AGENT_DIST_PLATFORM }}
           path: dist/
           if-no-files-found: error
 
+  build-windows:
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_WINDOWS || '"windows-2022"') }}
+    env:
+      AGENT_DIST_PLATFORM: win32-x64
+    steps: *build-steps
+
+  build-linux-arm64:
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_ARM64 || '"ubuntu-24.04-arm"') }}
+    env:
+      AGENT_DIST_PLATFORM: linux-arm64
+    steps: *build-steps
+
+  build-macos:
+    runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_MAC || '"macos-latest"') }}
+    env:
+      AGENT_DIST_PLATFORM: darwin-arm64
+    steps: *build-steps
+
   smoke-linux:
-    needs: build
+    needs: build-linux
     runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/setup-node@v7
@@ -117,7 +145,7 @@ jobs:
           if [ -e "$PI_CODING_AGENT_DIR/auth.json" ]; then echo 'Unexpected credentials' >&2; exit 1; fi
 
   smoke-windows:
-    needs: build
+    needs: build-windows
     runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_WINDOWS || '"windows-2022"') }}
     steps:
       - uses: actions/setup-node@v7
@@ -165,7 +193,7 @@ jobs:
 
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [build, smoke-linux, smoke-windows]
+    needs: [build-linux, build-windows, build-linux-arm64, build-macos, smoke-linux, smoke-windows]
     runs-on: ${{ fromJSON(inputs.runners != 'hosted' && vars.AGENT_RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     permissions:
       contents: write

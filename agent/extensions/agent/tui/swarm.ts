@@ -7,7 +7,7 @@
  * quem está livre. Com um comando de score, todos trabalham no mesmo objetivo e a nota é a do branch comum.
  */
 import { exec, execFile } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -26,6 +26,8 @@ export type Spec = { objective: string; command: string; direction: string; targ
 type Id = keyof Draft | "start";
 type FieldDef = { id: Id; label: string; options?: [string, string][]; unit?: string; hint?: string; help: string };
 
+const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 // label curto · hint (exemplo quando vazio) · help (explicação sob o campo ativo)
 const FIELDS: FieldDef[] = [
 	{ id: "objective", label: "Objetivo", hint: "ex.: deixar o parser 2x mais rápido sem quebrar os testes", help: "Em uma frase, o que deve melhorar. Os agentes leem isto como a tarefa." },
@@ -34,7 +36,7 @@ const FIELDS: FieldDef[] = [
 	{ id: "target", label: "Meta", hint: "opcional · ex.: 0", help: "Opcional, só para comando. O swarm para quando a nota chegar aqui. No checklist, a meta é 0." },
 	{ id: "kMax", label: "Agentes", unit: "até", help: "Agentes trabalhando ao mesmo tempo, cada um com sua cópia do projeto e sua parte do trabalho." },
 	{ id: "time", label: "Tempo máximo", hint: "opcional · em minutos", help: "Opcional, em minutos. Sem valor, para quando tudo estiver feito ou com /swarm stop." },
-	{ id: "models", label: "Modelos", hint: "opcional · modelo da sessão", help: "Opcional. Vários separados por vírgula se alternam entre os agentes. Ex.: opus-5.5, gpt" },
+	{ id: "models", label: "Modelos", hint: "opcional · modelo da sessão", help: `Alterne modelos por agente. Ex.: opus-5.6:high,gpt-6.3-astra:high. Esforço opcional: ${EFFORTS.join(", ")} (padrão: medium).` },
 	{ id: "start", label: "Iniciar swarm", help: "Enter inicia. Tudo é integrado no branch swarm/<id> para você revisar." },
 ];
 const FLAGS: Record<string, keyof Draft> = { score: "command", target: "target", "k-max": "kMax", time: "time", models: "models", tasks: "tasks" };
@@ -162,11 +164,37 @@ export class SwarmForm {
 // ---------------------------------------------------------------------------
 // Executor
 
-type Lane = { name: string; wt: string; session: string; tasks: number[]; turns: number; news: string[]; open?: boolean; dropout?: string; attempt?: number };
+type Lane = { name: string; wt: string; session: string; tasks: number[]; turns: number; news: string[]; open?: boolean; dropout?: string; attempt?: number; saved?: string };
 const sh = promisify(exec);
-const git = async (cwd: string, cmd: string) => (await sh(`git -c user.name=swarm -c user.email=swarm@agent ${cmd}`, { cwd, maxBuffer: 16 << 20 })).stdout.trim();
+const execFileP = promisify(execFile);
+// Argumentos separados, sem shell: caminhos com espaço, notas dos agentes e o que foi lido do disco são só texto.
+const git = async (cwd: string, ...args: string[]) => (await execFileP("git", ["-c", "user.name=swarm", "-c", "user.email=swarm@agent", ...args], { cwd, maxBuffer: 16 << 20 })).stdout.trim();
 
-export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, spec: Spec, id: string, signal: AbortSignal) {
+// Resolva a lista inteira antes de dividir o trabalho, inclusive ao retomar um swarm.
+function swarmModels(ctx: ExtensionCommandContext, names: string[]) {
+	if (!ctx.model) throw new Error("Selecione um modelo para a sessão.");
+	const choice = (m: ReturnType<typeof resolveModel>, effort = m.reasoning ? "medium" : "off") => ({ model: `${m.provider}/${m.id}`, effort });
+	const session = choice(ctx.model);
+	const available = names.length ? ctx.modelRegistry.getAvailable() : [];
+	const agents = names.map(entry => {
+		// O próprio ID pode terminar em :0 (Bedrock). Só separe esforços conhecidos.
+		const colon = entry.lastIndexOf(":");
+		const suffix = entry.slice(colon + 1);
+		const effort = colon >= 0 && EFFORTS.includes(suffix) ? suffix : undefined;
+		const name = effort ? entry.slice(0, colon) : entry;
+		let model;
+		try { model = resolveModel(available, name, ctx.model?.provider); }
+		catch {
+			if (colon >= 0 && !effort) throw new Error(`Esforço inválido em “${entry}”. Use ${EFFORTS.join(", ")}.`);
+			throw new Error(`Modelo desconhecido ou ambíguo: “${name}”. Use provedor/modelo disponível em /model.`);
+		}
+		if (effort !== undefined && !model.reasoning) throw new Error(`O modelo “${name}” não aceita esforço de raciocínio. Remova :${effort}.`);
+		return choice(model, effort);
+	});
+	return { session, agents: agents.length ? agents : [session] };
+}
+
+export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, spec: Spec, id: string, signal: AbortSignal, models = swarmModels(ctx, spec.models)) {
 	const dir = join(ctx.cwd, ".pi", "swarm", id);
 	const root = process.env.AGENT_PI_ROOT;
 	if (!root) throw new Error("Inicie com o Agent para os agentes usarem o mesmo runtime.");
@@ -192,15 +220,14 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 	const status = () => { save(); show(); };
 	const show = () => ctx.ui.setStatus("swarm", `✻ swarm ${id} · ${lanes.filter((l) => !l.dropout && (l.tasks.length || !checklist)).length} agentes · ${merges} integrações · US$ ${spent.toFixed(2)} · ${checklist ? `faltam ${missing.length} de ${criteria.length}` : `nota ${score ?? "—"}`}`);
 
-	const agent = async (cwd: string, message: string, name?: string, session?: { dir: string; turn: number }) => {
-		const model = name ? resolveModel(ctx.modelRegistry.getAvailable(), name, ctx.model?.provider) : ctx.model!;
+	const agent = async (cwd: string, message: string, { model, effort: reasoning } = models.session, session?: { dir: string; turn: number }) => {
 		const env: Record<string, string> = { AGENT_CHILD: "1", AGENT_NO_DELEGATE: "1" };
 		pi.events.emit("agent:child-env", env);
 		if (deadline < Infinity) env.AGENT_TIME_LIMIT_MIN = String(Math.max(1, (deadline - Date.now()) / 60_000));
-		const full = `${model.provider}/${model.id}`, reasoning = model.reasoning ? "medium" : "off", start = performance.now();
-		const args = childArgs(root, full, reasoning, pi.getActiveTools(), session ? ["--session-dir", session.dir, ...(session.turn > 1 ? ["--continue"] : [])] : undefined);
+		const start = performance.now();
+		const args = childArgs(root, model, reasoning, pi.getActiveTools(), session ? ["--session-dir", session.dir, ...(session.turn > 1 ? ["--continue"] : [])] : undefined);
 		const r = durable()
-			? await runWorker({ dir: session?.dir ?? join(dir, `check-${Date.now()}`), env, signal, start, job: { turn: session?.turn ?? 1, model: full, reasoning, tools: delegated(pi.getActiveTools()), cwd, message, parent: process.pid } })
+			? await runWorker({ dir: session?.dir ?? join(dir, `check-${Date.now()}`), env, signal, start, job: { turn: session?.turn ?? 1, model, reasoning, tools: delegated(pi.getActiveTools()), cwd, message, parent: process.pid } })
 			: await runChild({ args, cwd, env, message, images: [], signal, start });
 		spent += r.metrics.costUsd;
 		return r;
@@ -210,7 +237,7 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 	const readyTasks = () => missing.filter((t) => (!checks.length || checks[t - 1].status === "ISSUES") && deps[t - 1].every((d) => !missing.includes(d)));
 	// Avalia o branch comum (só se mudou): critérios que faltam, ou a nota do comando.
 	const evaluate = () => serial(async () => {
-		const head = await git(shared, "rev-parse HEAD");
+		const head = await git(shared, "rev-parse", "HEAD");
 		if (head === evaluated || stopped()) return;
 		if (!checklist) {
 			const out = await sh(spec.command, { cwd: shared, timeout: 20 * 60_000, maxBuffer: 64 << 20 }).then((r) => r.stdout + r.stderr, () => "");
@@ -224,9 +251,17 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 			finished ||= !readyTasks().length;
 		}
 		evaluated = head;
-		log({ evaluated: head, missing, checks, score, spent });
+		log({ evaluated: head, missing, checks, score, spent, ...(checklist ? models.session : {}) });
 		status();
 	});
+
+	// Conflitos ainda abertos na cópia de um agente: os que o Git marca e os dados como resolvidos com as marcas dentro.
+	const unresolved = async (wt: string) => {
+		const open = (await git(wt, "diff", "--name-only", "--diff-filter=U", "-z")).split("\0");
+		const settled = (await git(wt, "ls-files", "--resolve-undo", "-z")).split("\0").map((l) => l.slice(l.indexOf("\t") + 1));
+		const marked = settled.filter((f) => { try { return /^<{7}(?: |\r?$)[^]*^>{7}(?: |\r?$)/m.test(readFileSync(join(wt, f), "utf8")); } catch { return false; } });
+		return [...new Set([...open, ...marked])].filter(Boolean);
+	};
 
 	const team = (lane: Lane) => lanes.filter((l) => l !== lane).map((l) => `${l.name}: ${checklist ? `tasks ${l.tasks.join(", ") || "none"}` : "same objective"}`).join("\n");
 	const intro = (lane: Lane) => [
@@ -278,8 +313,8 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 			].join("\n\n");
 			if (!restarting) briefed.add(lane);
 			save();
-			const model = spec.models[lanes.indexOf(lane) % (spec.models.length || 1)];
-			const r = await agent(lane.wt, message, model, { dir: lane.session, turn: lane.turns }).catch(failedRun);
+			const choice = models.agents[lanes.indexOf(lane) % models.agents.length];
+			const r = await agent(lane.wt, message, choice, { dir: lane.session, turn: lane.turns }).catch(failedRun);
 			lane.open = false;
 			if (r.error || r.exit !== "done") {
 				// Never publish a failed turn. Release its tasks and leave the worktree for inspection.
@@ -291,23 +326,28 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 			}
 			const note = (/NOTE:\s*(.+)/.exec(r.text)?.[1] ?? r.text.slice(-160)).trim();
 			const claimed = (/DONE:\s*(.+)/.exec(r.text)?.[1] ?? "").match(/\d+/g)?.map(Number) ?? [];
-			if (await git(lane.wt, "status --porcelain")) {
-				await git(lane.wt, "add -A");
-				await promisify(execFile)("git", ["-c", "user.name=swarm", "-c", "user.email=swarm@agent", "commit", "-qm", `${lane.name}: ${note}`.slice(0, 200)], { cwd: lane.wt });
-			}
-			const head = await git(lane.wt, "rev-parse HEAD");
-			const merged = await serial(async () => {
-				if ((await git(shared, `merge-base --is-ancestor ${head} HEAD`).then(() => true, () => false))) return "nothing new";
-				return git(shared, `merge --no-edit ${head}`).then(() => { merges++; return "merged"; }, async () => { await git(shared, "merge --abort").catch(() => {}); return "conflict"; });
+			const conflicts = await unresolved(lane.wt);
+			// Um hook do projeto pode recusar o commit. É assunto deste agente: os outros seguem.
+			let refused = false;
+			if (!conflicts.length && await git(lane.wt, "status", "--porcelain")) await git(lane.wt, "add", "-A")
+				.then(() => git(lane.wt, "commit", "-qm", `${lane.name}: ${note}`.slice(0, 200)))
+				.catch(() => { refused = true; });
+			const held = conflicts.length ? "unresolved" : refused && "refused";
+			const head = await git(lane.wt, "rev-parse", "HEAD");
+			const merged = held || await serial(async () => {
+				if ((await git(shared, "merge-base", "--is-ancestor", head, "HEAD").then(() => true, () => false))) return "nothing new";
+				return git(shared, "merge", "--no-edit", head).then(() => { merges++; return "merged"; }, async () => { await git(shared, "merge", "--abort").catch(() => {}); return "conflict"; });
 			});
 			// Fim por falta de progresso: o time inteiro, duas voltas sem integrar nada.
 			quiet = merged === "merged" ? 0 : quiet + 1;
 			if (quiet >= 2 * lanes.length) finished = true;
-			log({ lane: lane.name, turn: lane.turns, tasks: lane.tasks, commit: head, merged, note, claimed, costUsd: r.metrics.costUsd, error: r.error });
+			log({ lane: lane.name, turn: lane.turns, ...choice, tasks: lane.tasks, commit: head, merged, note, claimed, costUsd: r.metrics.costUsd, error: r.error });
 			if (merged === "merged") for (const other of lanes) if (other !== lane) other.news.push(`${lane.name}: ${note}`);
-			// Traz o branch comum; se conflitar, o próprio agente resolve no próximo turno.
-			const back = await git(lane.wt, `merge --no-edit ${branch}`).then(() => "", async () => { await git(lane.wt, "merge --abort").catch(() => {}); return "conflict"; });
-			if (merged === "conflict" || back) lane.news.unshift(`Your work conflicts with ${branch}. Start by running \`git merge ${branch}\` here and resolving the conflicts, keeping both sides' intent.`);
+			// Traz o branch comum; se conflitar, o próprio agente resolve no próximo turno. O que não foi commitado fica como está.
+			const back = held ? "" : await git(lane.wt, "merge", "--no-edit", branch).then(() => "", async () => { await git(lane.wt, "merge", "--abort").catch(() => {}); return "conflict"; });
+			if (merged === "conflict" || back) lane.news.unshift(`Your work conflicts with ${branch}. Start by running \`git merge ${branch}\` here and resolving the conflicts, keeping both sides' intent. Run \`git add\` on each file you resolve.`);
+			if (conflicts.length) lane.news.unshift(`Not integrated: your merge still has conflicts in ${conflicts.join(", ")}. It is as you left it. Resolve each file keeping both sides' intent, leave no <<<<<<< or >>>>>>> lines, and run \`git add\` on it. The swarm commits.`);
+			if (refused) lane.news.unshift(`Not integrated: Git refused the commit of your work. Your changes are as you left them. Run \`git commit\` here to see why, fix the cause and commit. Never bypass the project's hooks.`);
 			// Quem diz que terminou dispara a verificação; o que falta é redistribuído pelo pick.
 			if (claimed.length || (merged === "merged" && !checklist)) await evaluate();
 			status();
@@ -325,6 +365,7 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 		ctx.ui.setStatus("swarm", `✻ swarm ${id} · dividindo o trabalho`);
 		// `--tasks <arquivo>` reaproveita uma lista (por exemplo, de outro swarm) e pula a divisão.
 		const { text } = spec.tasksFile ? { text: readFileSync(resolve(ctx.cwd, spec.tasksFile), "utf8") } : await agent(ctx.cwd, `Do not modify any file. Read this repository and split the objective below into 5 to 15 tasks that together complete it, each one verifiable by reading the code and running commands here. Order them so a task comes after the ones it needs, and end a task that needs others with (depends on N, M). Write them in the objective's language, one per line, numbered, with no other text.\n\nObjective: ${spec.objective}`);
+		if (!spec.tasksFile) log({ planning: true, ...models.session });
 		ctx.ui.setStatus("swarm", `✻ swarm ${id} · confira as tarefas`);
 		const edited = spec.tasksFile ? text : await ctx.ui.editor("Tarefas do swarm: edite, apague ou acrescente, uma por linha. Confirme para começar.", text.trim());
 		criteria = (edited ?? "").split("\n").map((l) => l.replace(/^\s*\d+[.)]\s*/, "").trim()).filter(Boolean);
@@ -334,32 +375,64 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 		deps = criteria.map((c) => /\(depends on:?\s*([\d,\s]+)\)/i.exec(c)?.[1].match(/\d+/g)?.map(Number) ?? []);
 	}
 	// O node_modules copiado nunca entra num commit, ignorado ou não pelo .gitignore.
-	const exclude = join(await git(ctx.cwd, "rev-parse --path-format=absolute --git-common-dir"), "info", "exclude");
+	const exclude = join(await git(ctx.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"), "info", "exclude");
 	if (!existsSync(exclude) || !readFileSync(exclude, "utf8").split("\n").includes("/node_modules")) { mkdirSync(join(exclude, ".."), { recursive: true }); appendFileSync(exclude, "\n/node_modules\n"); }
-	await git(ctx.cwd, "worktree prune");
-	if (!existsSync(shared)) await git(ctx.cwd, old ? `worktree add -q ${shared} ${branch}` : `worktree add -q -B ${branch} ${shared} HEAD`);
+	await git(ctx.cwd, "worktree", "prune");
+	if (!existsSync(shared)) await git(ctx.cwd, "worktree", "add", "-q", ...(old ? [shared, branch] : ["-b", branch, shared, "HEAD"]));
+	// Uma pasta que já estava lá só serve se for a cópia deste repositório nesse caminho.
+	const common = await git(ctx.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
+	const ours = async (path: string, ref = "HEAD") => {
+		const at = await git(path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--symbolic-full-name", "HEAD").catch(() => "");
+		if (at !== [realpathSync(path), common, ref].join("\n")) throw new Error(`${path} não é a cópia deste swarm. Nada foi alterado nela.`);
+	};
+	await ours(shared, `refs/heads/${branch}`);
 	const count = checklist ? Math.min(spec.kMax, criteria.length) : spec.kMax;
 	for (let i = 0; i < count; i++) {
 		const name = `A${i + 1}`;
 		// A replacement must never inherit and commit a dropped worker's partial edits.
 		const previous: Lane | undefined = old?.lanes[i];
+		if (previous?.attempt !== undefined && (!Number.isSafeInteger(previous.attempt) || previous.attempt < 0)) throw new Error(`Invalid attempt for ${name}.`);
 		const attempt = (previous?.attempt ?? 0) + (previous?.dropout ? 1 : 0);
 		const slot = attempt ? `${name}-${attempt}` : name;
 		const wt = join(tmpdir(), `swarm-${id}-${slot}`);
-		if (!existsSync(wt)) await git(ctx.cwd, `worktree add -q --detach ${wt} ${branch}`);
+		const before = previous?.dropout ? undefined : previous;
+		if (before?.saved !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(before.saved)) throw new Error(`Estado inválido em ${stateFile}: commit de ${name}.`);
+		if (!existsSync(wt)) await git(ctx.cwd, "worktree", "add", "-q", "--detach", wt, before?.saved ?? branch);
+		await ours(wt);
 		// Cópia própria das dependências (clone copy-on-write: instantânea no APFS/btrfs). Um link deixava um
 		// `npm ci` de um agente apagar o node_modules do projeto.
-		for (const w of [wt, shared]) if (existsSync(join(ctx.cwd, "node_modules")) && !existsSync(join(w, "node_modules"))) await sh(`cp ${process.platform === "darwin" ? "-cR" : "-R --reflink=auto"} node_modules ${JSON.stringify(w)}/`, { cwd: ctx.cwd });
-		lanes.push(previous && !previous.dropout ? previous : { name, wt, attempt, session: join(dir, slot), tasks: [], turns: 0, news: [] });
+		for (const w of [wt, shared]) if (existsSync(join(ctx.cwd, "node_modules")) && !existsSync(join(w, "node_modules"))) await execFileP("cp", [...(process.platform === "darwin" ? ["-cR"] : ["-R", "--reflink=auto"]), "node_modules", `${w}/`], { cwd: ctx.cwd });
+		// Nome e caminhos são desta execução, nunca os que estão no estado salvo.
+		const lane: Lane = { tasks: [], turns: 0, news: [], ...before, name, wt, attempt, session: join(dir, slot) };
+		lanes.push(lane);
 	}
 	if (old?.evaluated && checklist) await evaluate();
+	// Restore every owner before assigning free tasks. On resume, a later lane may still own one.
 	for (const lane of lanes) if (!lane.open) lane.tasks = pick(lane);
 	status();
 	await Promise.all(lanes.map(run));
-	await evaluate();
-	const head = await git(shared, "rev-parse HEAD");
+	if (!signal.aborted) await evaluate();
+	// O que ficou fora do branch comum não se perde: commits ganham um branch, mudanças sem commit ficam na cópia do agente.
+	const outside: string[] = [];
+	for (const lane of lanes) {
+		if (lane.dropout) continue;
+		const head = await git(lane.wt, "rev-parse", "HEAD");
+		const merged = await git(shared, "merge-base", "--is-ancestor", head, "HEAD").then(() => true, () => false);
+		const pending = !!(await git(lane.wt, "status", "--porcelain"));
+		const own = `${branch}-${lane.name}-${head.slice(0, 10)}`;
+		lane.saved = merged ? undefined : head;
+		// O branch pode já existir de uma parada anterior; o nome leva o commit.
+		const kept = merged || await git(ctx.cwd, "branch", own, head).catch(() => {}).then(() => git(ctx.cwd, "rev-parse", "--verify", `refs/heads/${own}`)).then((at) => at === head, () => false);
+		if (kept && !pending) await git(ctx.cwd, "worktree", "remove", lane.wt).catch(() => {});
+		if (!merged || pending) outside.push(`- ${lane.name}: ${[!merged && (kept ? `em conflito com o branch comum, no branch ${own}` : `commit ${head}, na cópia ${lane.wt}`), pending && `mudanças sem commit na cópia ${lane.wt}`].filter(Boolean).join("; ")}`);
+	}
+	const head = await git(shared, "rev-parse", "HEAD");
+	save();
+	// Sem --force: o Git recusa apagar uma cópia com mudanças, também a comum.
+	await git(ctx.cwd, "worktree", "remove", shared).catch(() => { if (existsSync(shared)) outside.push(`- cópia comum: mudanças sem commit em ${shared}`); });
+	ctx.ui.setStatus("swarm", undefined);
 	const current = evaluated === head;
-	const complete = current && (checklist ? !missing.length : targetMet());
+	const complete = current && !outside.length && (checklist ? !missing.length : targetMet());
 	const outcome = complete ? "Complete" : !checklist && current && score !== null && spec.target === undefined ? "Scored" : "Incomplete";
 	const report = [
 		`Swarm ${id} · **${outcome}** · ${lanes.length} agent${lanes.length === 1 ? "" : "s"} · ${merges} merge${merges === 1 ? "" : "s"} · $${spent.toFixed(2)} · ${Math.round((Date.now() - started) / 60_000)} min`,
@@ -373,10 +446,9 @@ export async function runSwarm(pi: ExtensionAPI, ctx: ExtensionCommandContext, s
 		report.push(score === null ? "**GAP** · No score returned." : `Score: ${score}${target}`);
 	}
 	for (const lane of lanes) if (lane.dropout) report.push(`Dropped: ${lane.name} (${lane.dropout}) · worktree kept at ${lane.wt}`);
+	if (outside.length) report.push("Work outside the shared branch:", ...outside);
 	report.push(`Log: .pi/swarm/${id}/log.jsonl`);
 	if (!complete) report.push(`Resume: \`/swarm resume ${id}\``);
-	for (const w of [...lanes.filter((l) => !l.dropout).map((l) => l.wt), shared]) await git(ctx.cwd, `worktree remove --force ${w}`).catch(() => {});
-	ctx.ui.setStatus("swarm", undefined);
 	pi.sendMessage({ customType: "swarm", display: true, content: [{ type: "text", text: report.join("\n") }] });
 }
 
@@ -394,12 +466,16 @@ export default function swarm(pi: ExtensionAPI) {
 			if (verb === "resume" && !(last && existsSync(join(base, last, "state.json")))) return ctx.ui.notify("Nenhum swarm para continuar aqui.", "warning");
 			const draft = parseArgs(args);
 			const spec = last ? JSON.parse(readFileSync(join(base, last, "spec.json"), "utf8")) as Spec : ctx.mode === "tui" ? await ctx.ui.custom<Spec | undefined>((tui, theme, _kb, done) => new SwarmForm(tui, theme, draft, done)) : validate(draft).spec;
-			if (!spec) return ctx.mode === "tui" ? undefined : ctx.ui.notify(`Uso: /swarm <objetivo> [--score "<cmd>"] [--k-max 4] [--time <min>] [--target <n>] [--max] [--models a,b]`, "warning");
+			if (!spec) return ctx.mode === "tui" ? undefined : ctx.ui.notify(`Uso: /swarm <objetivo> [--score "<cmd>"] [--k-max 4] [--time <min>] [--target <n>] [--max] [--models modelo[:esforço],...]`, "warning");
+			let models;
+			try { models = swarmModels(ctx, spec.models); }
+			catch (e) { return ctx.ui.notify((e as Error).message, "error"); }
 			const id = last ?? new Date().toISOString().replace(/\D/g, "").slice(0, 14);
 			const controller = (running = new AbortController());
-			runSwarm(pi, ctx, spec, id, controller.signal)
+			pi.events.emit("agent:background-work", true);
+			runSwarm(pi, ctx, spec, id, controller.signal, models)
 				.catch((e) => ctx.ui.notify(`Swarm ${id} falhou: ${e.message}`, "error"))
-				.finally(() => { running = undefined; ctx.ui.setStatus("swarm", undefined); });
+				.finally(() => { running = undefined; pi.events.emit("agent:background-work", false); ctx.ui.setStatus("swarm", undefined); });
 		},
 	});
 }

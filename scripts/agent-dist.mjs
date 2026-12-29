@@ -36,7 +36,7 @@ for (let i=0;i<args.length;i++) {
 requireNode();
 if (keygen) {
  if (buildOption) throw new Error('--keygen cannot be combined with build or merge options');
- const dir = !pubPath || !privPath ? mkdtempSync(join(tmpdir(), 'agent-release-keys-')) : undefined;
+ const dir = !pubPath || !privPath ? realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-release-keys-'))) : undefined;
  pubPath ??= join(dir, 'release-public.pem');
  privPath ??= join(dir, 'release-private.pem');
  const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
@@ -118,6 +118,11 @@ try {
  // Preserve OS essentials (SystemRoot, ComSpec, PATHEXT, windir, PATH).
  for (const key of Object.keys(inherited)) if (/TOKEN|SECRET|API_KEY|AUTH|NODE_OPTIONS|^AGENT_|^PI_CODING_AGENT_DIR$/i.test(key)) delete inherited[key];
  const env={...inherited,HOME:home,USERPROFILE:home,PI_CODING_AGENT_DIR:join(home,'.agent'),AGENT_STORE:store,AGENT_DIST:'1',AGENT_WARM_START:'0'};
+ if (process.platform === 'win32') {
+  // Keep downloads and local tarballs in this build, not LOCALAPPDATA or an inherited cache.
+  for (const key of Object.keys(env)) if (key.toLowerCase() === 'npm_config_cache') delete env[key];
+  env.npm_config_cache = join(home, 'npm-cache');
+ }
  // No inherited authentication/profile state is copied. --prepare never launches inference.
  if (!release) {
   const result=spawnSync(process.execPath,[join(repo,'scripts/agent-update.mjs'),'--prepare','--store',store],{env,stdio:'inherit'});

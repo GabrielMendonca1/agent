@@ -69,36 +69,60 @@ export function localMessage(raw) {
 	};
 }
 
-/** The latest conversation text, newest last, within max characters. */
-export function transcriptText(messages, max) {
+/** The latest conversation text, newest last, within max characters. Redacted before it is cut. */
+export function transcriptText(messages, max, redact = (t) => t) {
 	const parts = [];
 	for (const m of messages) {
 		if (m?.role !== "user" && m?.role !== "assistant") continue;
 		const text = typeof m.content === "string" ? m.content
 			: Array.isArray(m.content) ? m.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n") : "";
-		if (text.trim()) parts.push(m.role + ": " + text.trim());
+		if (text.trim()) parts.push(m.role + ": " + redact(text.trim()));
 	}
 	const all = parts.join("\n\n");
 	return all.length > max ? all.slice(all.length - max) : all;
 }
 
 /** The transcript snapshot mm keeps for this session (PUT /v1/sessions/{id}/transcript): the last 20
- *  user and assistant turns, each clipped to its last 400 code points. */
-export function transcriptTurns(entries, redact = (t) => t) {
+ *  user and assistant turns. mm with transcript_whole_turns_v1 takes `whole` turns, 24,000 code points
+ *  each and 48,000 in all, and refuses a larger snapshot; older mm takes the last 400 of each. */
+export function transcriptTurns(entries, redact = (t) => t, whole = false) {
 	const turns = [];
-	for (const e of entries) {
-		const m = e?.message;
+	let left = 48_000;
+	for (let i = entries.length - 1; i >= 0 && turns.length < 20; i--) {
+		const e = entries[i], m = e?.message;
 		if (m?.role !== "user" && m?.role !== "assistant") continue;
 		const text = typeof m.content === "string" ? m.content
 			: Array.isArray(m.content) ? m.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n") : "";
 		if (!text.trim()) continue;
-		const points = [...redact(text.trim())];
-		turns.push({ role: m.role, at: new Date(e.timestamp ?? m.timestamp ?? Date.now()).toISOString(), text: (points.length > 400 ? points.slice(-400) : points).join("") });
+		const all = [...redact(text.trim())];
+		const points = whole ? all.slice(0, 24_000) : all.slice(-400);
+		if ((left -= points.length) < 0) break;
+		turns.unshift({ role: m.role, at: new Date(e.timestamp ?? m.timestamp ?? Date.now()).toISOString(), text: points.join("") });
 	}
-	return turns.slice(-20);
+	return turns;
+}
+
+/** How the last run ended and its last message. An error without text says why. */
+export function finalAnswer(entries, aborted, redact = (t) => t) {
+	let outcome = aborted ? "interrupted" : "ended", text = "", last = true;
+	for (let i = entries.length - 1; i >= 0 && !text; i--) {
+		const m = entries[i]?.message;
+		if (entries[i]?.type === "custom_message" || m?.role === "user") break; // an older answer is not this one's
+		if (m?.role !== "assistant") continue;
+		text = (Array.isArray(m.content) ? m.content.filter((c) => c?.type === "text").map((c) => c.text).join("\n") : String(m.content ?? "")).trim();
+		if (last && m.stopReason === "error" && !aborted) { outcome = "error"; text ||= m.errorMessage ?? ""; }
+		last = false;
+	}
+	return { outcome, text: redact(text).slice(0, 64_000) }; // far above what mm keeps, below what it accepts
 }
 
 /** mm 0.3 delivers local and hub items through one door, labelled by mm. */
+/** mm >= 0.6 binds an MCP connection to its session (`/mcp?session=`): the tools take no session_id. */
+export function bindsSession(version) {
+	const [major = 0, minor = 0] = String(version ?? "").replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+	return major > 0 || minor >= 6;
+}
+
 export function hasDeliveries(version) {
 	const [major = 0, minor = 0] = String(version ?? "").replace(/^v/, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
 	return major > 0 || minor >= 3;

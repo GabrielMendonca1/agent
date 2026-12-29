@@ -2,18 +2,18 @@
 // Gate for the LTS harness: the prompt, usage accounting, the boundary rules and the skills line.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLOSED_LINES, OPEN_LINE, fileDenial, parseGrants, quietEnv, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
+import { CLOSED_LINES, OPEN_LINE, canonical, fileDenial, parseGrants, quietEnv, scrubEnv, seatbeltProfile, userEnv, writableRoots } from "../agent/extensions/agent/lib/boundary.mjs";
 import { budgetRefusal, exitTracker, timeRefusal } from "../agent/extensions/agent/lib/exit-reason.mjs";
 import { addUsage } from "../agent/extensions/agent/lib/usage.mjs";
 import { runChild } from "../agent/extensions/agent/lib/run-child.mjs";
 import { compactAt, withCompactAt } from "../agent/core/compact-at.mjs";
 import { headAndTail } from "../agent/extensions/agent/lib/shell-output.mjs";
 import { harnessPrompt } from "../agent/extensions/agent/lib/harness-prompt.mjs";
-import { hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "../agent/extensions/agent/lib/mm-items.mjs";
+import { bindsSession, finalAnswer, hasDeliveries, hubMessage, localMessage, sessionSpaceHint, transcriptText, transcriptTurns } from "../agent/extensions/agent/lib/mm-items.mjs";
 import { skillsLine } from "../agent/extensions/agent/lib/skills-line.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -91,9 +91,22 @@ try {
 	assert.equal(deny("write", "src/a.ts"), undefined);
 	assert.equal(deny("read", "/etc/hosts"), undefined);
 	assert.match(deny("write", "~/.zshrc"), /outside the writable roots/);
+	// Package managers and compilers fail without their caches.
+	for (const cache of ["go/pkg/mod/cache/lock", ".npm/x", ".cache/x", ".cargo/registry/x", "Library/Caches/go-build/x"]) assert.equal(deny("write", join(home, cache)), undefined, cache);
 	assert.match(deny("edit", join(home, "escape.txt")), /outside the writable roots/);
+	// Paths are compared where they really are: through a link, past `..`, and never by a shared prefix.
+	mkdirSync(join(temp, "repo/sub"), { recursive: true }); mkdirSync(join(temp, "repo-2")); mkdirSync(join(temp, "home/.ssh"), { recursive: true });
+	symlinkSync(join(temp, "home/.ssh"), join(temp, "repo/keys"), "junction");
+	symlinkSync(join(temp, "repo-2"), join(temp, "repo/away"), "junction");
+	const narrow = path => fileDenial({ tool: "write", path, cwd: join(temp, "repo"), home, agentDirs, writable: [canonical(join(temp, "repo"))], credentials: false });
+	assert.equal(narrow("sub/new.txt"), undefined);
+	for (const path of ["../repo-2/x", "away/x", "sub/../../x"]) assert.match(narrow(path) ?? "", /outside the writable roots/, path);
+	assert.match(fileDenial({ tool: "read", path: "keys/id_ed25519", cwd: join(temp, "repo"), home: join(temp, "home"), agentDirs, writable, credentials: false }) ?? "", /holds credentials/);
 	assert.match(deny("read", "~/.ssh/id_ed25519"), /holds credentials/);
 	assert.equal(deny("read", "~/.ssh/id_ed25519", true), undefined);
+	for (const file of [".aws/credentials", ".gnupg/key", ".config/gh/hosts.yml", ".config/gcloud/x", ".kube/config", ".netrc", ".git-credentials", "Library/Keychains/login.keychain-db"]) {
+		assert.match(deny("read", join(home, file)) ?? "", /holds credentials/, file);
+	}
 	assert.match(deny("read", "~/.agent-lts/auth.json", true), /holds credentials/);
 
 	// Seatbelt profile: credentials are closed until granted; the agent's own tokens always are.
@@ -155,7 +168,20 @@ try {
 	assert.equal(localMessage({ id: "L2", control: { kind: "transcript" } }), undefined);
 	assert.deepEqual(transcriptTurns([{ timestamp: "2026-12-10T00:00:00Z", message: { role: "user", content: "a".repeat(450) } }, { message: { role: "toolResult", content: "x" } }], (t) => t.replace("aaa", "b")).map((t) => [t.role, t.text.length, t.at]), [["user", 400, "2026-12-10T00:00:00.000Z"]]);
 	assert.equal(transcriptTurns(Array.from({ length: 30 }, (_, i) => ({ message: { role: "assistant", content: [{ type: "text", text: "t" + i }] } }))).length, 20);
+	// What the opener of this session hears: the last message of this run, never an older one.
+	const did = (text, extra) => ({ message: { role: "assistant", content: text ? [{ type: "text", text }] : [{ type: "toolCall" }], ...extra } });
+	const asked = { message: { role: "user", content: "q" } }, result = { message: { role: "toolResult", content: "r" } };
+	assert.deepEqual(finalAnswer([asked, did("old"), asked, did("a key"), result, did("")], false, (t) => t.replace("key", "[redacted]")), { outcome: "ended", text: "a [redacted]" });
+	assert.deepEqual(finalAnswer([did("old"), { type: "custom_message" }, did("", { stopReason: "aborted" })], true), { outcome: "interrupted", text: "" });
+	assert.deepEqual(finalAnswer([asked, did("", { stopReason: "error", errorMessage: "overloaded" })], false), { outcome: "error", text: "overloaded" });
+	// mm with whole turns: complete answers, the oldest left out, a huge one keeps its beginning.
+	const long = (n, c = "x") => ({ message: { role: "assistant", content: "A" + c.repeat(n - 1) } });
+	const sizes = (...entries) => transcriptTurns(entries, undefined, true).map((t) => [...t.text].length);
+	assert.deepEqual(sizes(long(5000), long(20_000), long(28_000), long(4000)), [20_000, 24_000, 4000]);
+	assert.deepEqual(sizes(long(24_000, "\u{1F600}"), long(24_000)), [24_000, 24_000]);
+	assert.equal(transcriptTurns([long(30_000)], undefined, true)[0].text[0], "A");
 	assert.deepEqual(["0.2.2", "0.3.0", "v0.3.1", "1.0.0", undefined].map(hasDeliveries), [false, true, true, true, false]);
+	assert.deepEqual(["0.5.0", "0.5.9", "0.6.0", "v0.10.0", "1.0.0", "dev", undefined].map(bindsSession), [false, false, true, true, true, false, false]);
 	assert.equal(transcriptText([{ role: "user", content: "a" }, { role: "toolResult", content: "x" }, { role: "assistant", content: [{ type: "text", text: "b" }] }], 100), "user: a\n\nassistant: b");
 	// Commands get the user's environment, without the harness preload.
 	const env = userEnv({ NODE_OPTIONS: "--max-old-space-size=4096 --import=file:///s/core/runtime.mjs", AGENT_RUNTIME_ENABLED: "1", AGENT_PI_ROOT: "/p", HOME: "/h" });

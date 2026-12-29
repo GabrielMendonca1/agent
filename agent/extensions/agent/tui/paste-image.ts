@@ -34,12 +34,13 @@ const PATH_RE =
 
 const PASTE_RE = /\x1b\[200~([\s\S]*?)\x1b\[201~/g;
 const PLACEHOLDER_RE = /\[Image #(\d+)\]/g;
-const LOG = `${homedir()}/.pi/agent/garime-debug.log`;
+
+const log = () => `${homedir()}/.pi/agent/garime-debug.log`;
 function dbg(msg: string): void {
 	// Sync append on every click/paste: opt-in only.
 	if (process.env.GARIME_DEBUG !== "1") return;
 	try {
-		appendFileSync(LOG, `${new Date().toISOString()} [paste-image] ${msg}\n`);
+		appendFileSync(log(), `${new Date().toISOString()} [paste-image] ${msg}\n`);
 	} catch {}
 }
 
