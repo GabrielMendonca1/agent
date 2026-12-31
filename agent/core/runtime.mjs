@@ -6,7 +6,7 @@ import { isMainThread } from 'node:worker_threads';
 import { artifactPin, installSettingsPin, installSkillTwinFilter } from './artifact-pin.mjs';
 import { runtimeEnabled } from './client.mjs';
 import { CALL_KIND } from './cache-policy.mjs';
-import { compactAt, installCompactAt } from './compact-at.mjs';
+import { compactAt, installCompactAt, installCompactionModel } from './compact-at.mjs';
 
 const installed = Symbol.for('agent.runtime.v2');
 export function installAgentRuntime(ModelRuntime) {
@@ -52,13 +52,15 @@ if (isMainThread && runtimeEnabled()) {
     const path = join(root, 'dist/core', `${name}.js`);
     if (!optional || existsSync(path)) return import(pathToFileURL(path).href);
   };
-  const [{ ModelRuntime }, settings, loader] = await Promise.all([
+  const [{ ModelRuntime }, settings, loader, session] = await Promise.all([
     load('model-runtime'),
     (compactTokens || pin) && load('settings-manager', !compactTokens),
     pin && load('resource-loader', true),
+    load('agent-session', true),
   ]);
   if (typeof ModelRuntime !== 'function') throw new Error('Agent: ModelRuntime export missing');
   installAgentRuntime(ModelRuntime);
+  if (session) installCompactionModel(session.AgentSession);
   if (compactTokens) installCompactAt(settings.SettingsManager, compactTokens);
   // Later settings reads (/new, /resume, /reload, children) stay on this artifact after a deploy.
   if (pin) {

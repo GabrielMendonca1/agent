@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_TIMEOUT_S, quietEnv, userEnv } from "./boundary.mjs";
 import { budgetRefusal, timeRefusal } from "./exit-reason.mjs";
+import { routeWorkerCompaction } from "../../../core/compact-at.mjs";
 import { harnessPrompt } from "./harness-prompt.mjs";
 
 const dir = process.argv[2];
@@ -86,8 +87,11 @@ const limits = D.defineExtension({
 const registry = D.createRegistry();
 registry.install(limits);
 if (job.tools.includes("codemode")) registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox() }));
+const models = await ModelRuntime.create();
+const { SUMMARIZATION_SYSTEM_PROMPT } = await load("dist/core/compaction/utils.js");
+routeWorkerCompaction(models, SUMMARIZATION_SYSTEM_PROMPT);
 const harness = await D.Harness.open(await openNodeSqliteStorage(join(dir, "session.sqlite")), {
-	models: await ModelRuntime.create(),
+	models,
 	registry,
 	env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? job.cwd, shellPath: settings.shellPath?.replace(/^~(?=\/)/, homedir()), shellEnv: { ...quietEnv(userEnv(process.env)), AGENT_WORKTREES: join(agentDir, "worktrees") } }),
 }, C);

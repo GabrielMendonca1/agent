@@ -43,3 +43,51 @@ export function installCompactAt(SettingsManager, tokens) {
   Object.defineProperty(proto, installed, { value: true });
   return true;
 }
+
+// Keep summaries on the provider already trusted with this conversation.
+export function summaryModelId(provider) {
+  if (provider === 'openai-codex') return 'gpt-6-luna';
+  if (provider === 'anthropic') return 'claude-haiku-5-5';
+}
+
+function compactionRoute(runtime, active, scoped, effort) {
+  const id = summaryModelId(active?.provider);
+  if (!id || active.api === 'pi-virtual' || effort === 'native') return;
+  const model = runtime?.getPhysicalModel?.(active.provider, id);
+  if (!model || model.provider !== active.provider || !(model.contextWindow >= active.contextWindow)) return;
+  if (scoped?.length && !scoped.some(s => s.model.provider === model.provider && s.model.id === id)) return;
+  return { model, thinkingLevel: effort === 'low' || effort === 'medium' ? effort : 'off' };
+}
+
+const routed = Symbol.for('agent.compaction-model.v1');
+
+// This is Pi's common entry *after* cancellation/deferral, including ctx.compact()
+// from the idle keeper. Don't change session selection or branch summarization.
+export function installCompactionModel(AgentSession, effort = process.env.AGENT_COMPACT_EFFORT) {
+  const proto = AgentSession?.prototype;
+  const original = proto?._runDefaultCompaction;
+  if (typeof original !== 'function' || proto[routed]) return;
+  proto._runDefaultCompaction = function (preparation, model, ...args) {
+    const route = compactionRoute(this.modelRuntime, model, this.scopedModels, effort);
+    if (!route) return original.call(this, preparation, model, ...args);
+    // Pi reads this.thinkingLevel during auth resolution. Scope it to this one
+    // request; switching the real session would also affect concurrent prompts.
+    const request = Object.create(this, { thinkingLevel: { value: route.thinkingLevel } });
+    return original.call(request, preparation, route.model, ...args);
+  };
+  Object.defineProperty(proto, routed, { value: true });
+}
+
+// Durable workers have no AgentSession. Compaction uses completeSimple, while
+// normal turns stream. Guard on Pi's system message as well, not user content.
+export function routeWorkerCompaction(runtime, summaryPrompt, effort = process.env.AGENT_COMPACT_EFFORT) {
+  const complete = runtime.completeSimple.bind(runtime);
+  runtime.completeSimple = (model, context, options) => {
+    const first = context.messages[0];
+    const route = first?.role === 'system' && first.content === summaryPrompt && options?.cacheRetention === 'none'
+      ? compactionRoute(runtime, model, undefined, effort) : undefined;
+    if (!route) return complete(model, context, options);
+    const reasoning = route.thinkingLevel === 'off' ? undefined : route.thinkingLevel;
+    return complete(route.model, context, { ...options, reasoning });
+  };
+}

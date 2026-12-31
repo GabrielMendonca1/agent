@@ -70,6 +70,28 @@ For work you want to hand off, tell Agent in the same chat. When Megamind offers
 
 For a local swarm, `/swarm fix the parser --models opus-5.6:high,gpt-6.3-astra:high` alternates models across agents. Use names available in `/model`. Append `:off`, `:minimal`, `:low`, `:medium`, `:high`, `:xhigh` or `:max` per reasoning model (default `medium`). Omit the suffix for models without reasoning; they run with `off`. The whole list is checked before work starts. Planning and verification use the session model. `.pi/swarm/<id>/log.jsonl` records the resolved model and effort for each turn.
 
+### Project memory
+
+In a trusted Git checkout, Agent checks the local snapshot **before the model request**. A matching path or two matching terms can surface one short hint. An agent can also look up a topic or file explicitly in Codemode:
+
+```js
+return await tools.memory({ query: "compaction threshold" })
+```
+
+The default is both. Set `AGENT_MEMORY=auto` for automatic recall only, `AGENT_MEMORY=tool` for explicit lookup only, or `AGENT_MEMORY=0` to disable the extension. Sandboxed runs, isolated children and `--no-context-files` skip project memory. Recall is independent of session compaction.
+
+- The store starts empty. `refs/agent/memory` is a JSON blob shared by linked worktrees, not a file in the checkout. A session reads it at startup. One lesson per path, newest first, at most 64 lessons and 16 KiB. Oldest records fall out on writes.
+- Recall checks the current file against its saved SHA-256. Missing, changed, oversized or linked files do not qualify. This validates the file, **not the claim**. Treat hints as untrusted data. Evidence checks time out after 20 ms. No provider or network lookup runs on this path.
+- Automatic recall adds at most three distinct hints per session branch, each up to 180 UTF-8 bytes including attribution (roughly 60 tokens; tokenization varies). Prior hints can recur in the cached prefix. Explicit searches return up to three results outside this budget. Only the tool name is advertised through Codemode, not the memory contents.
+- **Automatic learning:** trusted projects start empty unless seeded. A qualifying interactive run involving one tracked file can trigger a billable background call. Set `AGENT_MEMORY_LEARN=0` to disable learning without disabling recall. It sends a short correction or simple failed/successful build commands, the path and any existing lesson to GPT-6 Luna on OpenAI Codex or Haiku 5.5 on Anthropic. No cross-provider fallback, transcript or raw tool output. Secret filtering is best effort. The input text is capped at 2,000 bytes and the requested output at 200 tokens. Budgeted runs skip learning.
+- **Optional team sharing:** in an approved clone, run `git config --local agent.memoryRemote origin` once. This also covers linked worktrees, not other clones. A process can override it with `AGENT_MEMORY_REMOTE=origin` or force local-only mode with `AGENT_MEMORY_REMOTE=0`. Team sharing selects a separate cache (`refs/agent/shared/origin`) and fetches the remote's `refs/agent/memory` in the background on startup. The first request can precede a fresh fetch. With learning also enabled, new lessons are automatically pushed to that remote ref with a lease. Local-only lessons are not copied. The remote must support custom blob refs; ordinary clones do not fetch them. Conflicts on the same path or failed sync can skip a lesson. No branch, index or working-tree changes.
+
+### Compaction model
+
+Agent routes Pi's conversation summaries to GPT-6 Luna on OpenAI Codex and Claude Haiku 5.5 on Anthropic, with reasoning off. This covers `/compact`, threshold and overflow compaction, the existing Anthropic idle timer, and compaction in `/swarm` workers. It does not add idle requests, change the main model or its reasoning, or alter Pi's prompts, cut points, retries or branch summaries.
+
+`AGENT_COMPACT_EFFORT=low` or `medium` changes summary effort only. `AGENT_COMPACT_EFFORT=native` restores Pi's original selection. Pi keeps the original model and effort for other providers, virtual models, or if the target is missing, excluded by the session's model scope, or has a smaller context window. A failed request does not trigger a second attempt on a premium model.
+
 ## Usage and limits
 
 Usage stays in the footer and `/session`, not in tool output. `/budget` shows or sets a spending limit. `--time-limit` sets a limit in minutes per run. Both are enforced at tool calls. Timed swarms tell each worker its deadline at the start of a run. `tools.agent()` still delegates a single task; `/swarm` coordinates separate worktrees. The extension names are `limits` and `subagents`; `-meter` and `-child` remain valid opt-outs.
