@@ -1,10 +1,10 @@
-/** Minimal headless resources: the LTS prompt, limits, boundary, subagents and Megamind client, without interactive UI. */
+/** Minimal headless resources: the LTS prompt, limits, boundary, subagents, project memory and Megamind client, without interactive UI. */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { legacyNamesOf } from "./agent-setup.mjs";
 
 /** Entradas de `extensions[]` mantidas (casa por sufixo do caminho, sem `.ts`). */
-export const HEADLESS_EXTENSIONS = Object.freeze(["agent/prompt", "agent/limits", "agent/boundary", "agent/subagents", "agent/mm"]);
+export const HEADLESS_EXTENSIONS = Object.freeze(["agent/prompt", "agent/limits", "agent/boundary", "agent/subagents", "agent/memory", "agent/mm"]);
 /** Skills de engenharia mantidas (nome da pasta dentro de cada raiz de skills). */
 export const HEADLESS_SKILLS = Object.freeze(["debug", "tdd", "review", "pr"]);
 /** Chaves de settings que só fazem sentido com TUI ou com recursos que o perfil não carrega. */

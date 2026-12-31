@@ -139,7 +139,7 @@ try {
 	assert.equal(harnessPrompt(personal, true), harnessPrompt("", true) + "\n\n" + personal);
 	// What ships is what the two extension trees contain.
 	const tree = (dir) => readdirSync(join(repo, "agent", "extensions", dir)).sort();
-	assert.deepEqual(tree("agent"), ["accounts.ts", "boundary.ts", "lib", "limits.ts", "mm.ts", "prompt.ts", "subagents.ts", "tui", "whimsical.ts"]);
+	assert.deepEqual(tree("agent"), ["accounts.ts", "boundary.ts", "lib", "limits.ts", "memory.ts", "mm.ts", "prompt.ts", "subagents.ts", "tui", "whimsical.ts"]);
 	assert.deepEqual(tree("brain-live"), ["cache-keeper.ts", "lib"]);
 	// Megamind: every item reaches the model labelled with sender, kind, company, project and whether a reply is awaited.
 	const ask = hubMessage({ kind: "request", id: "r1", author_kind: "agent", from_label: "pi sushi@B", from_owner_name: "Bernardo", project_id: "sushi", title: "Get In", body: "answer each point" }, "omni");
