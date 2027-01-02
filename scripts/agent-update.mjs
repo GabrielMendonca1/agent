@@ -2691,7 +2691,11 @@ async function main() {
 					delete process.env.GITHUB_TOKEN;
 				}
 			}
-			const downloaded = remote ? await downloadArtifact(temporary, options.installArtifact === "latest" ? process.env.AGENT_VERSION || "" : options.installArtifact) : undefined;
+			const managed = process.env.AGENT_MANAGED_FROM;
+			if (managed && sha256(join(options.store, "active.json")) !== managed) return;
+			const currentTag = managed ? activeRecord(options.store)?.release?.tag ?? "" : undefined;
+			const downloaded = remote ? await downloadArtifact(temporary, options.installArtifact === "latest" ? process.env.AGENT_VERSION || "" : options.installArtifact, currentTag) : undefined;
+			if (remote && !downloaded) return;
 			const tag = downloaded?.tag ?? options.releaseTag;
 			const repo = downloaded?.repo ?? options.releaseRepo;
 			const baseUrl = downloaded ? downloaded.baseUrl : options.releaseBaseUrl;
@@ -2732,6 +2736,10 @@ async function main() {
 		});
 	}
 	try {
+		// The signed bootstrap forwards this guard. A manual update, disable or
+		// rollback during the download wins, even if it completed just before lock acquisition.
+		if (options.installArtifact !== undefined && process.env.AGENT_MANAGED_FROM &&
+			sha256(join(options.store, "active.json")) !== process.env.AGENT_MANAGED_FROM) return;
 		// Fotografia de `current` ANTES da construção: a comparação no fim é contra este valor.
 		if (options.installArtifact !== undefined) await installArtifact(options);
 		else if (options.agentEnable) await agentEnable(options);

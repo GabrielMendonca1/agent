@@ -32,7 +32,13 @@ export default function memoryExtension(pi: ExtensionAPI) {
 		if (!ctx.isProjectTrusted() || process.argv.includes("--no-context-files") || process.argv.includes("-nc")) return;
 		store = await openMemory(ctx.cwd, process.env.AGENT_MEMORY_REMOTE).catch(() => undefined);
 		if (!store) return;
-		if (store.remote && !process.env.PI_OFFLINE) void store.refresh().catch(() => {});
+		const memory = store;
+		if (memory.remote && !process.env.PI_OFFLINE) void memory.refresh().then(async () => {
+			if (memory.project && ctx.hasUI && store === memory) {
+				const { checkManagedUpdate } = await import("../../core/managed-update.mjs");
+				checkManagedUpdate();
+			}
+		}).catch(() => {});
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type === "custom" && entry.customType === KIND && entry.data && hits.length < 3) hits.push(entry.data as Hit);
 		}

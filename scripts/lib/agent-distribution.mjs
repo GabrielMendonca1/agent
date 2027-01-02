@@ -247,7 +247,16 @@ function readLatest(path, repo, tag) {
  if (manifest?.schema !== schema || manifest.repo !== repo || !validReleaseTag(manifest.tag) || (tag && tag !== manifest.tag)) fail('invalid latest.json release identity');
  return manifest;
 }
-export async function downloadArtifact(destination, tag = '') {
+// Managed updates may only advance a stable release. Explicit installs and
+// rollbacks keep their existing tag selection rules.
+function newerStable(tag, current) {
+ const stable = /^v(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
+ const next = stable.exec(tag), previous = stable.exec(current);
+ if (!next || !previous) return false;
+ for (let i = 1; i <= 3; i++) if (next[i] !== previous[i]) return Number(next[i]) > Number(previous[i]);
+ return false;
+}
+export async function downloadArtifact(destination, tag = '', newerThan = undefined) {
  requireNode();
  const repo = process.env.AGENT_RELEASE_REPO || defaultReleaseRepo;
  if (!validReleaseRepo(repo) || (tag !== '' && !validReleaseTag(tag))) fail('invalid repository or release tag');
@@ -284,6 +293,7 @@ export async function downloadArtifact(destination, tag = '') {
  verifyManifestSignature(join(destination, 'SHA256SUMS'), join(destination, 'SHA256SUMS.sig'), publicKey);
  // The signature authenticates identity and bytes, not freshness. Use an explicit tag to pin a release.
  verifyFileHash(latest);
+ if (newerThan !== undefined && !newerStable(tag, newerThan)) return;
  const platform = `${process.platform}-${process.arch}`;
  const asset = readLatest(latest, repo, tag).assets?.[platform];
  if (!validAssetId(asset?.assetId) || asset.file !== `agent-${asset.assetId}-${platform}.tar.gz`) fail('invalid or missing platform artifact in latest.json');

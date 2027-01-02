@@ -53,17 +53,54 @@ function words(text: string) {
 	return new Set((text.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().match(/[\p{L}\d]{3,}/gu) ?? []).filter(w => !ignore.has(w)));
 }
 
+// Approved GitHub projects only. SHA-256 of lowercase owner/repo keeps private
+// names out of the public distribution. These identifiers are not credentials.
+const managed = new Set([
+	"212cf2cbd42aafeaa9daa536e63140f2501cb77878b52287901d1d3adf8b102c",
+	"d8bf7202c508d792e8460915d415dda423526995060a38baeca6538dd51beaf0",
+	"8aa9562b5e2fa2299d283b00217a387eb45864ba3d9185cca18152e3f4e60a8a",
+	"7329e9e297f659ec925f1e4cda6c4afba15aa43ed31258bce5b9fd9e901d0dd7",
+	"85d2eb147c8fc31b2f5ebd9773ab646b9d3be4d5780c5dcdca328409cbdbbd70",
+	"5e820455bbe8a44eea906153ffcc8f3ebddd8a1866eabb8a8ce445781c5d2272",
+	"a5430867a01970e96c8b759b6f940aa17c619b084b646b043e7671b0d2d46641",
+	"2c5d515f58367b21e9243c0ebb234d4bdd0c86081271f52f5144bfc65c7dfa37",
+]);
+
+async function managedOrigin(root: string) {
+	// Ask Git for the effective URLs (including rewrites). Reject multiple
+	// destinations, forks, credentials, local paths and non-GitHub hosts.
+	const identify = async (push: boolean) => {
+		const url = await git(root, ["remote", "get-url", "--all", ...(push ? ["--push"] : []), "origin"]);
+		const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([a-z0-9-]+\/[a-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(url);
+		if (!match) return;
+		return createHash("sha256").update(match[1].toLowerCase()).digest("hex");
+	};
+	const [source, target] = await Promise.all([identify(false), identify(true)]);
+	if (source && source === target && managed.has(source)) return source;
+	// Don't let an older clone's explicit `origin` setting silently fall back
+	// to manual publishing when a managed repository has a different push URL.
+	if ((source && managed.has(source)) || (target && managed.has(target))) return false;
+}
+
 export async function openMemory(cwd: string, remote?: string) {
 	const root = await realpath(await git(cwd, ["rev-parse", "--show-toplevel"]));
-	// Sharing is a clone-local decision. A tracked file cannot opt users into publishing.
-	remote ??= await git(root, ["config", "--local", "--get", "agent.memoryRemote"]).catch(() => undefined);
-	if (remote === "0" || remote === "") remote = undefined;
-	if (remote) {
+	remote ??= await git(root, ["config", "--local", "--get", "agent.memoryRemote"]).catch(error => {
+		if (error.code !== 1) throw error;
+		return undefined;
+	});
+	const project = remote === undefined || remote === "origin" ? await managedOrigin(root).catch(() => false as const) : undefined;
+	if (project) remote = "origin";
+	if (project === false || remote === "0" || remote === "") remote = undefined;
+	if (remote && !project) {
 		if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(remote)) throw Error("Expected Git remote name");
 		await git(root, ["remote", "get-url", remote]);
 	}
-	const memory = new ProjectMemory(root, remote);
-	memory.rows = (await snapshot(root, memory.ref)).rows;
+	const memory = new ProjectMemory(root, remote, project || undefined);
+	// A failed cache validation must not permanently prevent a fresh fetch.
+	memory.rows = await snapshot(root, memory.ref).then(s => s.rows, error => {
+		if (remote) return [];
+		throw error;
+	});
 	return memory;
 }
 
@@ -72,11 +109,13 @@ export class ProjectMemory {
 	remote?: string;
 	ref: string;
 	rows: Lesson[] = [];
-	constructor(root: string, remote?: string) {
+	readonly project?: string;
+	constructor(root: string, remote?: string, project?: string) {
 		this.root = root;
 		this.remote = remote;
-		// Never publish private lessons when switching on team sharing.
-		this.ref = remote ? `refs/agent/shared/${remote}` : REF;
+		this.project = project;
+		// Never publish local lessons or reuse another project's cached snapshot.
+		this.ref = project ? `refs/agent/managed/${project}` : remote ? `refs/agent/shared/${remote}` : REF;
 	}
 
 	async refresh() {
@@ -141,6 +180,9 @@ export class ProjectMemory {
 			const hash = await git(this.root, ["hash-object", "-w", "--stdin"], JSON.stringify(next));
 			try {
 				if (this.remote) {
+					// A managed clone may update a seeded ref, never create one. Origin
+					// can change while the session is open, including its push URL.
+					if (this.project && (!oid || await managedOrigin(this.root) !== this.project)) return;
 					await git(this.root, ["push", "--no-follow-tags", "--recurse-submodules=no",
 						`--force-with-lease=${REF}:${oid}`, this.remote, `${hash}:${REF}`]);
 				}
